@@ -258,6 +258,59 @@ describe("MobileLandingDashboard language sync", () => {
     expect(document.querySelector("[data-mobile-card-filters]")).toBeInTheDocument();
   });
 
+  it.each([
+    ["random", "draw-cards"],
+    ["custom", "custom-card"],
+    ["groups", "card-groups"],
+  ])("opens the %s card-add overlay from the empty-language card center", async (method, layer) => {
+    const user = userEvent.setup();
+
+    render(
+      <LocaleProvider initialLocale="tr">
+        <MobileLandingDashboard />
+      </LocaleProvider>,
+    );
+
+    await user.click(document.querySelector('[data-tutorial-target="landing-card-center"]')!);
+    await waitFor(() => {
+      expect(document.querySelector("[data-mobile-empty-language-actions]")).toBeInTheDocument();
+    });
+
+    await user.click(document.querySelector(`[data-empty-language-action="${method}"]`)!);
+
+    await waitFor(() => {
+      expect(document.querySelector(`[data-tutorial-layer="${layer}"][aria-hidden="false"]`)).toBeInTheDocument();
+    });
+  });
+
+  it.each([
+    ["random", "Rastgele kart çekerek ekle", "draw-cards"],
+    ["custom", "Kelime aratarak ekle", "custom-card"],
+    ["groups", "Kelime gruplarından topluca ekle", "card-groups"],
+  ])("closes the empty learning menu before opening the %s card-add overlay", async (method, label, layer) => {
+    const user = userEvent.setup();
+
+    render(
+      <LocaleProvider initialLocale="tr">
+        <MobileLandingDashboard />
+      </LocaleProvider>,
+    );
+
+    await user.click(screen.getByRole("button", { name: /öğrenmeye başla/i }));
+    const emptyLearningMenu = await screen.findByRole("dialog", { name: "Öğrenilecek kart yok" });
+    expect(within(emptyLearningMenu).getByText("Koleksiyonuna kelimeler ekle")).toHaveClass("text-lg", "leading-7");
+    await user.click(within(emptyLearningMenu).getByRole("button", { name: label }));
+
+    await waitFor(() => {
+      expect(document.querySelector(`[data-tutorial-layer="${layer}"][aria-hidden="false"]`)).toBeInTheDocument();
+    });
+    expect(emptyLearningMenu).toHaveAttribute("aria-hidden", "true");
+    await waitFor(() => {
+      expect(document.querySelector('[data-mobile-bottom-sheet][data-mobile-presentation="centered-dialog"]')).toBeNull();
+    });
+    expect(document.querySelector(`[data-empty-language-action="${method}"]`)).not.toBeInTheDocument();
+  });
+
   it("prepares the cached quiz pool while the cloud inventory refresh is pending", async () => {
     const card = VOCABULARY_CARDS.find((candidate) => candidate.language === "en")!;
     inventoryCardsMock.value = [{

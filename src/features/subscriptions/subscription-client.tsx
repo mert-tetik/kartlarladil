@@ -21,6 +21,7 @@ import { useGooglePlayBilling } from "@/features/subscriptions/use-google-play-b
 import { useGooglePlayPricing } from "@/features/subscriptions/use-google-play-pricing";
 import { useTwaMode } from "@/features/install-app/use-twa-mode";
 import { useAuthSession } from "@/features/auth/auth-client";
+import { readLastKnownAuthUserId } from "@/features/auth/auth-identity-cache";
 import { isUsableEntitlementsSnapshot } from "@/features/subscriptions/subscription-entitlement";
 import type { AuthShellUser } from "@/features/auth/auth-types";
 import type { SubscriptionPlan, UserEntitlements } from "@/types/domain";
@@ -94,10 +95,20 @@ function writeCachedEntitlements(userId: string, entitlements: UserEntitlements 
 }
 
 export function SubscriptionProvider({ children }: { children: ReactNode }) {
-  const { user } = useAuthSession();
+  const { user, isSessionReady } = useAuthSession();
+  // This key is only used to remount the cache reader when Auth confirms a
+  // sign-out or a different account. It is never used for a server request.
+  const lastKnownUserId = readLastKnownAuthUserId();
+  const providerKey = `${user?.id ?? "guest"}:${isSessionReady ? "ready" : "pending"}:${lastKnownUserId ?? "none"}`;
 
   return (
-    <SubscriptionProviderSession key={user?.id ?? "guest"} userId={user?.id ?? null} user={user}>
+    <SubscriptionProviderSession
+      key={providerKey}
+      userId={user?.id ?? null}
+      user={user}
+      isSessionReady={isSessionReady}
+      lastKnownUserId={lastKnownUserId}
+    >
       {children}
     </SubscriptionProviderSession>
   );
@@ -107,10 +118,14 @@ function SubscriptionProviderSession({
   children,
   userId,
   user,
+  isSessionReady,
+  lastKnownUserId,
 }: {
   children: ReactNode;
   userId: string | null;
   user: AuthShellUser | null;
+  isSessionReady: boolean;
+  lastKnownUserId: string | null;
 }) {
   const pathname = usePathname();
   const isVisualTestMode = isMissionVisualTestRoute(pathname);
@@ -131,11 +146,15 @@ function SubscriptionProviderSession({
   const { showMessage } = useAppMessage();
 
   useHydrationLayoutEffect(() => {
-    const cachedEntitlements = readCachedEntitlements(userId);
+    // A last-known account ID can hydrate a paid UI while Auth is restoring.
+    // It is deliberately ignored once Auth has confirmed that there is no
+    // session, and it never authorizes a server action or protected route.
+    const cacheUserId = userId ?? (!isSessionReady ? lastKnownUserId : null);
+    const cachedEntitlements = cacheUserId ? readCachedEntitlements(cacheUserId) : null;
     entitlementsRef.current = cachedEntitlements;
     setEntitlements(cachedEntitlements);
-    setIsLoading(Boolean(userId && !cachedEntitlements));
-  }, [userId]);
+    setIsLoading(Boolean((userId || (!isSessionReady && lastKnownUserId)) && !cachedEntitlements));
+  }, [isSessionReady, lastKnownUserId, userId]);
 
   useEffect(() => {
     if (error) {
@@ -302,7 +321,7 @@ function SubscriptionProviderSession({
         />
       ) : null}
       <GooglePlayBillingSync
-        disabled={isVisualTestMode}
+        disabled={isVisualTestMode || !userId}
         entitlements={entitlements}
         refreshEntitlements={refreshEntitlements}
       />

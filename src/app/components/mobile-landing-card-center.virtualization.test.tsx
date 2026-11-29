@@ -41,6 +41,7 @@ describe("MobileLandingCardCenter card windowing", () => {
           selectedLanguage="en"
           status="active"
           isOpen
+          isLanguageInventoryReady
           onStatusChange={vi.fn()}
           onOpenChange={vi.fn()}
           onOpenDraw={vi.fn()}

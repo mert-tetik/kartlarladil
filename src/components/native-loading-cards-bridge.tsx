@@ -26,9 +26,11 @@ declare global {
     FoxiesDeckNativeLoading?: {
       setCards: (cardsJson: string) => void;
       setPreferences?: (learningLanguage: string, uiLocale: string) => void;
+      logStage?: (stage: string) => void;
       setTitle?: (title: string) => void;
       setStatusTexts?: (statusesJson: string) => void;
       setBootstrapReady?: () => void;
+      setLocalDataReady?: () => void;
       setEssentialDataReady?: () => void;
       setProfileDataReady?: () => void;
       setPerformanceDiagnosticsContext?: (enabled: boolean, ownerHash: string) => void;
@@ -58,7 +60,8 @@ export function NativeLoadingCardsBridge() {
   useEffect(() => {
     const nativeLoading = window.FoxiesDeckNativeLoading;
     if (!nativeLoading) return;
-    if (!isSessionReady) return;
+    nativeLoading.logStage?.(isSessionReady ? "session_ready" : "session_waiting");
+    nativeLoading.logStage?.(inventoryHydrated ? "inventory_hydrated" : "inventory_waiting");
 
     nativeLoading.setPreferences?.(learningLanguage, locale);
     if (user?.id) nativeLoading.setProfileDataReady?.();
@@ -66,18 +69,32 @@ export function NativeLoadingCardsBridge() {
     nativeLoading.setStatusTexts?.(JSON.stringify(localizedStatusTexts));
     const dateKey = getNativeLoadingDateKey();
     const cacheIdentity = {
-      profileId: user?.id ?? "guest",
+      // Until Supabase confirms the current identity, only the guest cache is
+      // eligible. A local account owner ID is not an authorization signal.
+      profileId: isSessionReady ? user?.id ?? "guest" : "guest",
       learningLanguage,
       locale,
       dateKey,
     };
     const cachedDeckCards = readNativeLoadingDailyDeckCards(cacheIdentity);
+    nativeLoading.logStage?.(cachedDeckCards === null ? "cached_cards_absent" : "cached_cards_present");
     const sendDeckCards = (deckCards: ReturnType<typeof selectNativeLoadingDeckCards>) => {
+      nativeLoading.logStage?.("cards_send_started");
       nativeLoading.setCards(JSON.stringify(
         completeNativeLoadingCards(deckCards, learningLanguage, locale, dateKey),
       ));
     };
     if (cachedDeckCards !== null) sendDeckCards(cachedDeckCards);
+
+    const localInventoryIsSafe = isSessionReady || ownerUserId === null;
+    const localDeckCards = cachedDeckCards ?? selectNativeLoadingDeckCards(
+      inventoryHydrated && localInventoryIsSafe ? inventory : [],
+      learningLanguage,
+      locale,
+      dateKey,
+      cacheIdentity.profileId,
+    );
+    if (cachedDeckCards === null) sendDeckCards(localDeckCards);
 
     const launchDataReady = isNativeLaunchDataReady({
       isSessionReady,
@@ -85,6 +102,7 @@ export function NativeLoadingCardsBridge() {
       inventoryHydrated,
       ownerUserId,
     });
+    nativeLoading.logStage?.(launchDataReady ? "launch_data_ready" : "launch_data_waiting");
 
     if (launchDataReady) {
       const dailyDeckCards = getOrCreateNativeLoadingDailyDeckCards(cacheIdentity, () =>
@@ -102,13 +120,26 @@ export function NativeLoadingCardsBridge() {
       return;
     }
 
+    // Release the native loader from a local-safe snapshot immediately. The
+    // authoritative account inventory continues to reconcile in the
+    // background and never travels through this readiness signal.
+    nativeLoading.logStage?.("local_data_ready");
+    if (nativeLoading.setLocalDataReady) {
+      nativeLoading.setLocalDataReady();
+    } else {
+      // Backward compatibility for an older installed shell.
+      nativeLoading.setEssentialDataReady?.();
+    }
+
     if (cachedDeckCards !== null) return;
 
     let cancelled = false;
+    nativeLoading.logStage?.("offline_snapshot_started");
     void listOfflineInventorySnapshot(cacheIdentity.profileId)
       .catch(() => null)
       .then((offlineEntries) => {
         if (cancelled) return;
+        nativeLoading.logStage?.("offline_snapshot_resolved");
         const offlineDeckCards = offlineEntries?.length
           ? selectNativeLoadingOfflineDeckCards(
             offlineEntries,

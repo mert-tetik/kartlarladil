@@ -4,6 +4,10 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { usePathname, useRouter } from "next/navigation";
 import { normalizePreferredTier } from "@/features/auth/preferred-tier";
 import { readCachedAuthProfile, writeCachedAuthProfile } from "@/features/auth/auth-profile-cache";
+import {
+  clearLastKnownAuthUserId,
+  writeLastKnownAuthUserId,
+} from "@/features/auth/auth-identity-cache";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { hasSupabaseBrowserConfig } from "@/lib/supabase/config";
 import { beginNavigationIntent } from "@/lib/navigation-intent";
@@ -217,7 +221,9 @@ export function AuthSessionProvider({
   }, [getVisibleGemBalances]);
 
   useEffect(() => {
-    if (user) writeCachedAuthProfile(user.id, user.profile);
+    if (!user) return;
+    writeCachedAuthProfile(user.id, user.profile);
+    writeLastKnownAuthUserId(user.id);
   }, [user]);
 
   const reserveGemSpend = useCallback((type: GemType, amount: number): GemSpendReservation | null => {
@@ -454,6 +460,7 @@ export function AuthSessionProvider({
     if (initialUser) {
       locallySignedOutRef.current = false;
       activeUserIdRef.current = initialUser.id;
+      writeLastKnownAuthUserId(initialUser.id);
       gemLedgerRef.current.reset(getGemBalances(initialUser.profile));
       setUser(initialUser);
       setIsSessionReady(true);
@@ -468,6 +475,7 @@ export function AuthSessionProvider({
     if (locallySignedOutRef.current || !client) {
       activeUserIdRef.current = null;
       gemLedgerRef.current.reset();
+      clearLastKnownAuthUserId();
       setUser(null);
       setIsSessionReady(true);
       return;
@@ -497,6 +505,7 @@ export function AuthSessionProvider({
 
       activeUserIdRef.current = null;
       gemLedgerRef.current.reset();
+      clearLastKnownAuthUserId();
       setUser(null);
       setIsSessionReady(true);
     }).catch(() => {
@@ -515,6 +524,7 @@ export function AuthSessionProvider({
         locallySignedOutRef.current = true;
         activeUserIdRef.current = null;
         gemLedgerRef.current.reset();
+        clearLastKnownAuthUserId();
         setUser(null);
         setIsSessionReady(true);
         return;
@@ -610,6 +620,7 @@ export function AuthSessionProvider({
     locallySignedOutRef.current = true;
     activeUserIdRef.current = null;
     gemLedgerRef.current.reset();
+    clearLastKnownAuthUserId();
     setUser(null);
     setIsSessionReady(true);
   }, []);

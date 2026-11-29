@@ -6,12 +6,13 @@ import { ChevronDown, ScanText } from "lucide-react";
 import { MobileCardPodiumOverlay } from "@/app/components/mobile-card-podium-overlay";
 import { MobileEmptyDeckPointer } from "@/app/components/mobile-empty-deck-pointer";
 import { MobileCardStatusArtwork } from "@/app/components/mobile-card-status-artwork";
+import { MobileCardAddActionButtons } from "@/app/components/mobile-card-add-action-buttons";
 import { LanguageFlag } from "@/components/language-flag";
 import { VocabularyCardView } from "@/features/cards/components/vocabulary-card-view";
 import { getLanguageDisplayName } from "@/i18n/labels";
 import { useLocale, useT } from "@/i18n/locale-provider";
 import { trackAnalyticsEvent } from "@/lib/analytics-events";
-import { formatSuperWaterText } from "@/lib/super-water";
+import { canUseSuperWater, formatSuperWaterText } from "@/lib/super-water";
 import { cn } from "@/lib/utils";
 import type { InventoryCardView } from "@/features/inventory/inventory-selectors";
 import type { LanguageCode } from "@/types/domain";
@@ -192,6 +193,7 @@ export function MobileLandingCardCenter({
   selectedLanguage,
   status,
   isOpen,
+  isLanguageInventoryReady,
   onStatusChange,
   onOpenChange,
   onOpenDraw,
@@ -205,6 +207,7 @@ export function MobileLandingCardCenter({
   selectedLanguage: LanguageCode;
   status: CardStatusFilter;
   isOpen: boolean;
+  isLanguageInventoryReady: boolean;
   onStatusChange: (status: CardStatusFilter) => void;
   onOpenChange: (isOpen: boolean) => void;
   onOpenDraw: () => void;
@@ -215,6 +218,7 @@ export function MobileLandingCardCenter({
 }) {
   const { locale } = useLocale();
   const t = useT();
+  const useSuperWater = canUseSuperWater(locale);
   const [selectedCardId, setSelectedCardId] = useState<string | null>(null);
   const [podiumOpen, setPodiumOpen] = useState(false);
   const [podiumMode, setPodiumMode] = useState<"collection" | "review">("collection");
@@ -323,6 +327,38 @@ export function MobileLandingCardCenter({
 
           {cards.length ? (
             <VirtualizedMobileLandingCardGrid cards={cards} onSelectCard={handleCardSelect} />
+          ) : isLanguageInventoryReady && activeCards.length === 0 && learnedCards.length === 0 ? (
+            <div
+              aria-label={t("tutorial.cardModes.title")}
+              data-mobile-empty-language-actions
+              role="group"
+              className="col-span-3 grid gap-2 px-2 py-4"
+            >
+              <h2 className={cn("px-2 text-center text-2xl font-bold leading-tight text-white", useSuperWater && "font-super-water")}>
+                {formatSuperWaterText(locale, t("home.mobile.emptyLanguageActions.title"))}
+              </h2>
+              <p className="px-2 pb-1 text-center text-lg font-medium leading-snug text-white">
+                {t("home.mobile.noWordsInLanguage", {
+                  language: getLanguageDisplayName(selectedLanguage, locale),
+                })}
+              </p>
+              <MobileCardAddActionButtons
+                onOpenDraw={onOpenDraw}
+                onOpenCreate={onOpenCreate}
+                onOpenGroups={onOpenGroups}
+              />
+            </div>
+          ) : status === "learned" && activeCards.length > 0 && learnedCards.length === 0 ? (
+            <div className="col-span-3 px-4 py-10 text-center">
+              <p className="text-base font-semibold text-foreground">
+                {t("home.mobile.noLearnedWordsInLanguage", {
+                  language: getLanguageDisplayName(selectedLanguage, locale),
+                })}
+              </p>
+              <p className="mt-2 text-sm text-foreground-secondary">
+                {t("home.mobile.noLearnedWordsInLanguageDescription")}
+              </p>
+            </div>
           ) : (
               <p className="col-span-3 px-4 py-10 text-center text-sm text-foreground-secondary">
                 {t("home.mobile.noWordsInLanguage", {

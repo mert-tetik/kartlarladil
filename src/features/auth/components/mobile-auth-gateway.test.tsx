@@ -706,6 +706,7 @@ describe("MobileAuthGateway login and onboarding flow", () => {
     mocks.authUser = null;
     mocks.isSessionReady = false;
     window.history.replaceState({}, "", "/");
+    window.sessionStorage.setItem("foxiesdeck:google-auth-pending", String(Date.now()));
 
     const view = render(<MobileAuthGateway countryCode="US" />);
     const verificationScreen = screen.getByTestId("mobile-google-auth-loading");
@@ -749,6 +750,7 @@ describe("MobileAuthGateway login and onboarding flow", () => {
     mocks.authUser = null;
     mocks.isSessionReady = false;
     window.history.replaceState({}, "", "/");
+    window.sessionStorage.setItem("foxiesdeck:google-auth-pending", String(Date.now()));
 
     const view = render(<MobileAuthGateway countryCode="US" />);
     const verificationScreen = screen.getByTestId("mobile-google-auth-loading");
@@ -797,7 +799,6 @@ describe("MobileAuthGateway login and onboarding flow", () => {
     mocks.isSessionReady = false;
     view.rerender(<MobileAuthGateway countryCode="US" />);
 
-    expect(await screen.findByTestId("mobile-google-auth-loading")).toBeInTheDocument();
     expect(screen.queryByTestId("mobile-auth-screen")).not.toBeInTheDocument();
     await waitFor(
       () => expect(window.location.search).toBe(""),

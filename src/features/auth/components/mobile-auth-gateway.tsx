@@ -705,7 +705,10 @@ export function MobileAuthGateway({ countryCode }: { countryCode: string | null 
   const hasNativeGoogleAuthCallback =
     searchParams.has("nativeAuthCode") || searchParams.has("nativeAuthError");
   const isGoogleAuthHandoffPending = isGoogleAuthCompleting || hasNativeGoogleAuthCallback;
-  const isAuthSessionPending = !user && !isSessionReady;
+  const isExplicitAuthEntryPending =
+    !user &&
+    !isSessionReady &&
+    (shouldOpenMobileGatewayLogin || logoutLoginRequested);
   // The logout marker can survive a native OAuth handoff in the WebView URL.
   // It must not override a session that is still being restored or cover the callback loader.
   const isForcedMobileLogin =
@@ -858,15 +861,17 @@ export function MobileAuthGateway({ countryCode }: { countryCode: string | null 
     (isMobileViewport && (
       isGoogleAuthCompleting ||
       hasNativeGoogleAuthCallback ||
-      isAuthSessionPending ||
-      needsAuth ||
-      needsOnboarding ||
-      shouldRefreshLoginLanguages ||
-      shouldShowOffer ||
-      isMobileResetPasswordPath ||
-      isMobileUpdatePasswordPath ||
-      isMobilePasswordRecoveryPath ||
-      isMobilePasswordRecoveryError
+      isExplicitAuthEntryPending ||
+      (isSessionReady && (
+        needsAuth ||
+        needsOnboarding ||
+        shouldRefreshLoginLanguages ||
+        shouldShowOffer ||
+        isMobileResetPasswordPath ||
+        isMobileUpdatePasswordPath ||
+        isMobilePasswordRecoveryPath ||
+        isMobilePasswordRecoveryError
+      ))
     ));
 
   const isAuthButtonSoundFlowActive = Boolean(
@@ -1085,7 +1090,7 @@ export function MobileAuthGateway({ countryCode }: { countryCode: string | null 
           />
         </GatewayShell>
       );
-    } else if ((isGoogleAuthCompleting || hasNativeGoogleAuthCallback || isAuthSessionPending) && needsAuth) {
+    } else if ((isGoogleAuthCompleting || hasNativeGoogleAuthCallback || isExplicitAuthEntryPending) && needsAuth) {
       gateway = (
         <GatewayShell
           centered

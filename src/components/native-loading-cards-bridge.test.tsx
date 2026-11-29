@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
     ownerUserId: null as string | null,
   },
   setCards: vi.fn(),
+  setLocalDataReady: vi.fn(),
   setEssentialDataReady: vi.fn(),
   deckCards: [] as unknown[],
   getOrCreateDailyCards: vi.fn((_: unknown, selectDeckCards: () => unknown[]) => selectDeckCards()),
@@ -68,12 +69,14 @@ describe("NativeLoadingCardsBridge", () => {
       ownerUserId: "user-1",
     };
     mocks.setCards.mockReset();
+    mocks.setLocalDataReady.mockReset();
     mocks.setEssentialDataReady.mockReset();
     mocks.deckCards = [];
     mocks.getOrCreateDailyCards.mockClear().mockImplementation((_, selectDeckCards) => selectDeckCards());
     mocks.readDailyCards.mockReset().mockReturnValue(null);
     window.FoxiesDeckNativeLoading = {
       setCards: mocks.setCards,
+      setLocalDataReady: mocks.setLocalDataReady,
       setEssentialDataReady: mocks.setEssentialDataReady,
     };
   });
@@ -86,6 +89,24 @@ describe("NativeLoadingCardsBridge", () => {
   it("marks the loader ready from this user's local inventory without waiting for cloud", async () => {
     render(<NativeLoadingCardsBridge />);
     await waitFor(() => expect(mocks.setEssentialDataReady).toHaveBeenCalledOnce());
+  });
+
+  it("releases a pending Auth launch from a safe guest fallback", async () => {
+    mocks.user = null;
+    mocks.isSessionReady = false;
+    mocks.inventoryState = {
+      cards: [{ cardId: "account-card", status: "active" }],
+      hydrated: true,
+      ownerUserId: "another-user",
+    };
+    mocks.deckCards = [{ sourceKey: "catalog-card" }];
+
+    render(<NativeLoadingCardsBridge />);
+
+    await waitFor(() => expect(mocks.setLocalDataReady).toHaveBeenCalledOnce());
+    expect(mocks.getOrCreateDailyCards).not.toHaveBeenCalled();
+    expect(mocks.setCards).toHaveBeenCalledWith(JSON.stringify(mocks.deckCards));
+    expect(mocks.setEssentialDataReady).not.toHaveBeenCalled();
   });
 
   it("reuses cached deck cards and marks readiness immediately while cloud data is pending", async () => {

@@ -26,6 +26,7 @@ function renderSheet(overrides: Partial<React.ComponentProps<typeof MobileLocked
     variant: "active" as const,
     onOpenDraw: vi.fn(),
     onOpenCreate: vi.fn(),
+    onOpenGroups: vi.fn(),
     onStartLearning: vi.fn(),
     canStartLearning: true,
     ...overrides,
@@ -40,14 +41,12 @@ describe("MobileLockedActionSheet", () => {
     {
       variant: "active" as const,
       title: "home.mobile.noActiveCardsTitle",
-      accentClass: "bg-action-learn",
     },
     {
       variant: "learned" as const,
       title: "home.mobile.noLearnedCardsTitle",
-      accentClass: "bg-action-learned",
     },
-  ])("renders the $variant empty-deck menu as a centered dark dialog", async ({ variant, title, accentClass }) => {
+  ])("renders the $variant empty-deck menu as a centered dark dialog without an outline", async ({ variant, title }) => {
     renderSheet({ variant });
 
     const dialog = await screen.findByRole("dialog", { name: title });
@@ -56,25 +55,32 @@ describe("MobileLockedActionSheet", () => {
     expect(dialog).toHaveAttribute("data-mobile-presentation", "centered-dialog");
     expect(dialog).toHaveClass("items-center", "justify-center");
     expect(panel).toHaveClass("rounded-2xl", "bg-[#191919]");
-    expect(dialog.querySelector("[data-mobile-dialog-accent]")).toHaveClass(accentClass);
+    expect(panel).not.toHaveClass("border-2");
+    expect(panel).not.toHaveClass("border-action-learn");
+    expect(panel).not.toHaveClass("border-action-learned");
+    expect(dialog.querySelector("[data-mobile-dialog-accent]")).toBeNull();
     expect(dialog.querySelector("[data-mobile-bottom-sheet-drag-handle]")).toBeNull();
     if (variant === "active") {
+      expect(dialog.querySelector("p.text-white\\/75")).toHaveClass("text-lg", "leading-7");
       expect(dialog.querySelector("[data-locked-active-sheet-height-extension]")).toHaveClass("h-[30px]");
       expect(panel).toHaveStyle({ transform: "translateY(15px) scale(0.96)" });
     } else {
+      expect(dialog.querySelector("p.text-white\\/75")).toHaveClass("text-base", "leading-7");
       expect(dialog.querySelector("[data-locked-active-sheet-height-extension]")).toBeNull();
       expect(panel).toHaveStyle({ transform: "scale(0.96)" });
     }
   });
 
-  it("opens draw and create card actions from the empty learning deck sheet", async () => {
+  it("opens the three card-add actions from the empty learning deck sheet", async () => {
     const props = renderSheet();
 
-    fireEvent.click(await screen.findByRole("button", { name: "cards.randomDrawTitle" }));
-    fireEvent.click(await screen.findByRole("button", { name: "home.mobile.addCard" }));
+    fireEvent.click(await screen.findByRole("button", { name: "tutorial.cardModes.random.title" }));
+    fireEvent.click(await screen.findByRole("button", { name: "tutorial.cardModes.custom.title" }));
+    fireEvent.click(await screen.findByRole("button", { name: "tutorial.cardModes.groups.title" }));
 
     expect(props.onOpenDraw).toHaveBeenCalledTimes(1);
     expect(props.onOpenCreate).toHaveBeenCalledTimes(1);
+    expect(props.onOpenGroups).toHaveBeenCalledTimes(1);
     expect(props.onClose).not.toHaveBeenCalled();
   });
 
@@ -87,8 +93,9 @@ describe("MobileLockedActionSheet", () => {
     fireEvent.click(closeButton!);
 
     expect(props.onClose).toHaveBeenCalledTimes(1);
-    expect(screen.getByRole("button", { name: "cards.randomDrawTitle" }).closest(".mobile-primary-action-depth")).not.toBeNull();
-    expect(screen.getByRole("button", { name: "home.mobile.addCard" }).closest(".mobile-primary-action-depth")).not.toBeNull();
+    expect(screen.getByRole("button", { name: "tutorial.cardModes.random.title" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "tutorial.cardModes.custom.title" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "tutorial.cardModes.groups.title" })).toBeInTheDocument();
   });
 
   it("keeps start learning disabled when the learned deck sheet has no learning cards", async () => {

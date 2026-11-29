@@ -5,7 +5,16 @@ import {
 } from "@/features/inventory/inventory-session-cache";
 
 describe("isInventorySnapshotSafeForSession", () => {
-  it("waits until the auth identity is resolved", () => {
+  it("allows guest-owned local state while auth restores the session", () => {
+    expect(isInventorySnapshotSafeForSession({
+      sessionReady: false,
+      userId: null,
+      ownerUserId: null,
+      hasInventoryCards: true,
+    })).toBe(true);
+  });
+
+  it("does not expose account-owned state while auth restores the session", () => {
     expect(isInventorySnapshotSafeForSession({
       sessionReady: false,
       userId: null,

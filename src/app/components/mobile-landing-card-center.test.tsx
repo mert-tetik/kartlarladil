@@ -43,7 +43,7 @@ describe("MobileLandingCardCenter", () => {
     trackAnalyticsEventMock.mockClear();
   });
 
-  it("shows a localized empty message with the selected card language", () => {
+  it("shows the tutorial card-add actions when the selected language has no cards", () => {
     render(
       <AuthSessionProvider user={null}>
         <LocaleProvider initialLocale="tr">
@@ -53,6 +53,41 @@ describe("MobileLandingCardCenter", () => {
             selectedLanguage="en"
             status="all"
             isOpen
+            isLanguageInventoryReady
+            onStatusChange={vi.fn()}
+            onOpenChange={vi.fn()}
+            onOpenDraw={vi.fn()}
+            onOpenImageTranslate={vi.fn()}
+            onOpenCreate={vi.fn()}
+            onOpenGroups={vi.fn()}
+            showEmptyDeckPointer={false}
+          />
+        </LocaleProvider>
+      </AuthSessionProvider>,
+    );
+
+    expect(screen.getByRole("group", { name: "İlk kelime kartını koleksiyonuna ekle" })).toBeVisible();
+    expect(document.querySelectorAll("[data-empty-language-action]")).toHaveLength(3);
+    expect(screen.getByRole("button", { name: "Kelime gruplarından topluca ekle" })).toBeVisible();
+    expect(screen.getByRole("heading", { name: "Koleksiyonuna kelime ekle" })).toHaveClass("text-2xl", "font-super-water", "text-white");
+    expect(screen.getByText("İngilizce dilinde hiç kelimeniz yok.")).toBeVisible();
+    expect(screen.getByText("İngilizce dilinde hiç kelimeniz yok.")).toHaveClass("text-lg", "text-white");
+    for (const button of document.querySelectorAll("[data-empty-language-action]")) {
+      expect(button.querySelector("span")).toHaveClass("text-xl", "font-super-water");
+    }
+  });
+
+  it("keeps the empty message when only the selected status filter has no cards", () => {
+    render(
+      <AuthSessionProvider user={null}>
+        <LocaleProvider initialLocale="tr">
+          <MobileLandingCardCenter
+            activeCards={[]}
+            learnedCards={learnedCards}
+            selectedLanguage="en"
+            status="active"
+            isOpen
+            isLanguageInventoryReady
             onStatusChange={vi.fn()}
             onOpenChange={vi.fn()}
             onOpenDraw={vi.fn()}
@@ -66,13 +101,112 @@ describe("MobileLandingCardCenter", () => {
     );
 
     expect(screen.getByText("İngilizce dilinde hiç kelimeniz yok.")).toBeVisible();
+    expect(screen.queryByRole("group", { name: "İlk kelime kartını koleksiyonuna ekle" })).not.toBeInTheDocument();
+  });
+
+  it("explains how to start learning when the learned filter is empty but active cards exist", () => {
+    render(
+      <AuthSessionProvider user={null}>
+        <LocaleProvider initialLocale="tr">
+          <MobileLandingCardCenter
+            activeCards={activeCards}
+            learnedCards={[]}
+            selectedLanguage="en"
+            status="learned"
+            isOpen
+            isLanguageInventoryReady
+            onStatusChange={vi.fn()}
+            onOpenChange={vi.fn()}
+            onOpenDraw={vi.fn()}
+            onOpenImageTranslate={vi.fn()}
+            onOpenCreate={vi.fn()}
+            onOpenGroups={vi.fn()}
+            showEmptyDeckPointer={false}
+          />
+        </LocaleProvider>
+      </AuthSessionProvider>,
+    );
+
+    expect(screen.getByText("İngilizce dilinde hiç öğrenilen kelimeniz yok.")).toBeVisible();
+    expect(screen.getByText("Öğrenmeye başla butonuyla kelimelerinizi öğrenin.")).toBeVisible();
+    expect(screen.queryByText("İngilizce dilinde hiç kelimeniz yok.")).not.toBeInTheDocument();
+  });
+
+  it("opens the matching card-add action from each empty-language button", () => {
+    const onOpenDraw = vi.fn();
+    const onOpenCreate = vi.fn();
+    const onOpenGroups = vi.fn();
+
+    render(
+      <AuthSessionProvider user={null}>
+        <LocaleProvider initialLocale="tr">
+          <MobileLandingCardCenter
+            activeCards={[]}
+            learnedCards={[]}
+            selectedLanguage="en"
+            status="all"
+            isOpen
+            isLanguageInventoryReady
+            onStatusChange={vi.fn()}
+            onOpenChange={vi.fn()}
+            onOpenDraw={onOpenDraw}
+            onOpenImageTranslate={vi.fn()}
+            onOpenCreate={onOpenCreate}
+            onOpenGroups={onOpenGroups}
+            showEmptyDeckPointer={false}
+          />
+        </LocaleProvider>
+      </AuthSessionProvider>,
+    );
+
+    fireEvent.click(document.querySelector('[data-empty-language-action="random"]')!);
+    fireEvent.click(document.querySelector('[data-empty-language-action="custom"]')!);
+    fireEvent.click(document.querySelector('[data-empty-language-action="groups"]')!);
+
+    expect(onOpenDraw).toHaveBeenCalledOnce();
+    expect(onOpenCreate).toHaveBeenCalledOnce();
+    expect(onOpenGroups).toHaveBeenCalledOnce();
+  });
+
+  it("does not offer card-add actions before the language inventory is ready", () => {
+    render(
+      <AuthSessionProvider user={null}>
+        <LocaleProvider initialLocale="tr">
+          <MobileLandingCardCenter
+            activeCards={[]}
+            learnedCards={[]}
+            selectedLanguage="en"
+            status="all"
+            isOpen
+            isLanguageInventoryReady={false}
+            onStatusChange={vi.fn()}
+            onOpenChange={vi.fn()}
+            onOpenDraw={vi.fn()}
+            onOpenImageTranslate={vi.fn()}
+            onOpenCreate={vi.fn()}
+            onOpenGroups={vi.fn()}
+            showEmptyDeckPointer={false}
+          />
+        </LocaleProvider>
+      </AuthSessionProvider>,
+    );
+
+    expect(screen.getByText("İngilizce dilinde hiç kelimeniz yok.")).toBeVisible();
+    expect(document.querySelector("[data-mobile-empty-language-actions]")).not.toBeInTheDocument();
   });
 
   it.each(LOCALE_CODES)("provides the empty message translation for %s", (locale) => {
     const key = "home.mobile.noWordsInLanguage";
+    const titleKey = "home.mobile.emptyLanguageActions.title";
+    const noLearnedWordsKey = "home.mobile.noLearnedWordsInLanguage";
+    const noLearnedWordsDescriptionKey = "home.mobile.noLearnedWordsInLanguageDescription";
 
     expect(DICTIONARIES[locale][key]).toContain("{language}");
     expect(translate(locale, key, { language: "English" })).not.toContain("{language}");
+    expect(DICTIONARIES[locale][titleKey]).toBeTruthy();
+    expect(DICTIONARIES[locale][noLearnedWordsKey]).toContain("{language}");
+    expect(translate(locale, noLearnedWordsKey, { language: "English" })).not.toContain("{language}");
+    expect(DICTIONARIES[locale][noLearnedWordsDescriptionKey]).toBeTruthy();
   });
 
   it("keeps filters directly below the mobile navbar while the landing dashboard scrolls", () => {
@@ -85,6 +219,7 @@ describe("MobileLandingCardCenter", () => {
             selectedLanguage="en"
             status="all"
             isOpen
+            isLanguageInventoryReady
             onStatusChange={vi.fn()}
             onOpenChange={vi.fn()}
             onOpenDraw={vi.fn()}
@@ -117,6 +252,7 @@ describe("MobileLandingCardCenter", () => {
             selectedLanguage="en"
             status="all"
             isOpen
+            isLanguageInventoryReady
             onStatusChange={vi.fn()}
             onOpenChange={vi.fn()}
             onOpenDraw={vi.fn()}
@@ -146,6 +282,7 @@ describe("MobileLandingCardCenter", () => {
             selectedLanguage="en"
             status="all"
             isOpen
+            isLanguageInventoryReady
             onStatusChange={vi.fn()}
             onOpenChange={vi.fn()}
             onOpenDraw={vi.fn()}
@@ -173,6 +310,7 @@ describe("MobileLandingCardCenter", () => {
             selectedLanguage="en"
             status="all"
             isOpen
+            isLanguageInventoryReady
             onStatusChange={vi.fn()}
             onOpenChange={vi.fn()}
             onOpenDraw={vi.fn()}

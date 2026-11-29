@@ -74,8 +74,9 @@ type HomeProps = {
 
 export default async function Home({ searchParams }: HomeProps) {
   const params = await searchParams;
-  // Native TWA sessions are restored from browser storage after the server render.
-  // Do not expose the public landing while that client-side auth check is pending.
+  // Native TWA sessions are restored from browser storage after the server
+  // render. The mobile shell can render its local-safe state while that
+  // client-side Auth check continues in the background.
   const isNativeAppLaunch = params?.native === "1";
   const nativeLoadingTest = params?.["native-loading-test"];
   if (nativeLoadingTest === "1" || nativeLoadingTest === "true") {

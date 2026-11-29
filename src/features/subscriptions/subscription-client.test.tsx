@@ -9,6 +9,8 @@ const mocks = vi.hoisted(() => ({
   restorePurchases: vi.fn(),
   isSupported: false,
   isTwa: false,
+  authUser: { id: "user-1" } as { id: string } | null,
+  isSessionReady: true,
 }));
 
 vi.mock("next/navigation", () => ({
@@ -21,7 +23,7 @@ vi.mock("@/features/subscriptions/subscription-actions", () => ({
   getUserEntitlementsAction: mocks.getUserEntitlementsAction,
 }));
 vi.mock("@/features/auth/auth-client", () => ({
-  useAuthSession: () => ({ user: { id: "user-1" } }),
+  useAuthSession: () => ({ user: mocks.authUser, isSessionReady: mocks.isSessionReady }),
 }));
 vi.mock("@/features/subscriptions/use-google-play-billing", () => ({
   useGooglePlayBilling: () => ({
@@ -93,6 +95,8 @@ beforeEach(() => {
   mocks.restorePurchases.mockReset().mockResolvedValue(undefined);
   mocks.isSupported = false;
   mocks.isTwa = false;
+  mocks.authUser = { id: "user-1" };
+  mocks.isSessionReady = true;
 });
 
 afterEach(() => {
@@ -161,6 +165,26 @@ it("uses the saved subscription immediately, then replaces it with the authorita
   expect(screen.getByTestId("effective-plan")).toHaveTextContent("free");
   expect(JSON.parse(window.localStorage.getItem("foxiesdeck:entitlements:user-1") ?? "null"))
     .toMatchObject({ effectivePlan: "free" });
+});
+
+it("hydrates a pending user's cached entitlement before Auth finishes restoring", async () => {
+  window.localStorage.setItem("foxiesdeck:last-auth-user-id:v1", "user-1");
+  window.localStorage.setItem(
+    "foxiesdeck:entitlements:user-1",
+    JSON.stringify(paidEntitlements),
+  );
+  mocks.authUser = null;
+  mocks.isSessionReady = false;
+
+  render(
+    <SubscriptionProvider>
+      <EntitlementHarness />
+    </SubscriptionProvider>,
+  );
+
+  expect(screen.getByTestId("effective-plan")).toHaveTextContent("pro");
+  expect(screen.getByTestId("subscription-loading")).toHaveTextContent("false");
+  expect(mocks.getUserEntitlementsAction).not.toHaveBeenCalled();
 });
 
 it("syncs Google Play again when the TWA returns to the foreground", async () => {

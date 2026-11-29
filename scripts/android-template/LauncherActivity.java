@@ -83,6 +83,7 @@ public class LauncherActivity extends Activity {
     private boolean nativeLoadingPageCommitted;
     private boolean nativeLoadingCardsReceived;
     private boolean nativeLoadingBootstrapReady;
+    private boolean nativeLoadingLocalDataReady;
     private boolean nativeLoadingEssentialDataReady;
     private boolean nativeStartupSnapshotSaved;
     private long nativeLaunchStartedAtMs;
@@ -531,7 +532,7 @@ public class LauncherActivity extends Activity {
         if (nativeLoadingPageCommitted
                 && nativeLoadingCardsReceived
                 && nativeLoadingBootstrapReady
-                && nativeLoadingEssentialDataReady) {
+                && (nativeLoadingLocalDataReady || nativeLoadingEssentialDataReady)) {
             hideNativeLaunchOverlay();
         }
     }
@@ -660,11 +661,18 @@ public class LauncherActivity extends Activity {
     private final class NativeLoadingBridge {
         @JavascriptInterface
         public void setPreferences(String learningLanguage, String uiLocale) {
+            logNativeStartupStage("bridge_preferences");
             getSharedPreferences(NATIVE_LOADING_PREFERENCES, MODE_PRIVATE)
                     .edit()
                     .putString(NATIVE_LOADING_LEARNING_LANGUAGE, learningLanguage)
                     .putString(NATIVE_LOADING_UI_LOCALE, uiLocale)
                     .apply();
+        }
+
+        @JavascriptInterface
+        public void logStage(String stage) {
+            if (stage == null || !stage.matches("[a-z0-9_.-]{1,80}")) return;
+            logNativeStartupStage("web_" + stage);
         }
 
         @JavascriptInterface
@@ -696,6 +704,7 @@ public class LauncherActivity extends Activity {
 
         @JavascriptInterface
         public void setCards(String cardsJson) {
+            logNativeStartupStage("bridge_cards_received");
             try {
                 JSONArray cards = new JSONArray(cardsJson);
                 int count = Math.min(8, cards.length());
@@ -737,6 +746,7 @@ public class LauncherActivity extends Activity {
 
         @JavascriptInterface
         public void setEssentialDataReady() {
+            logNativeStartupStage("bridge_essential_data_ready");
             runOnUiThread(() -> {
                 nativeLoadingEssentialDataReady = true;
                 if (nativeEssentialDataReadyAtMs == 0L) {
@@ -748,7 +758,17 @@ public class LauncherActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void setLocalDataReady() {
+            logNativeStartupStage("bridge_local_data_ready");
+            runOnUiThread(() -> {
+                nativeLoadingLocalDataReady = true;
+                maybeHideNativeLaunchOverlay();
+            });
+        }
+
+        @JavascriptInterface
         public void setProfileDataReady() {
+            logNativeStartupStage("bridge_profile_data_ready");
             runOnUiThread(() -> {
                 if (nativeProfileDataReadyAtMs == 0L) {
                     nativeProfileDataReadyAtMs = SystemClock.elapsedRealtime();

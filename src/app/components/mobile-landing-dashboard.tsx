@@ -217,6 +217,7 @@ export function MobileLandingDashboard() {
   const [lastLockedSheetVariant, setLastLockedSheetVariant] = useState<"active" | "learned">(
     landingEmptyActionsTestVariant,
   );
+  const lockedSheetAfterCloseActionRef = useRef<(() => void) | null>(null);
   const [showLanguageMatchDialog, setShowLanguageMatchDialog] = useState(false);
   const [showLearnedReviewUpgrade, setShowLearnedReviewUpgrade] = useState(false);
   const [showLearnedReviewIntro, setShowLearnedReviewIntro] = useState(false);
@@ -588,8 +589,14 @@ export function MobileLandingDashboard() {
   }
 
   function closeLockedSheetThen(action: () => void) {
+    lockedSheetAfterCloseActionRef.current = action;
     setLockedSheet(null);
-    window.setTimeout(action, 220);
+  }
+
+  function handleLockedSheetExited() {
+    const action = lockedSheetAfterCloseActionRef.current;
+    lockedSheetAfterCloseActionRef.current = null;
+    action?.();
   }
 
   function openLockedSheet(variant: "active" | "learned") {
@@ -603,6 +610,10 @@ export function MobileLandingDashboard() {
 
   function handleLockedSheetCreate() {
     closeLockedSheetThen(handleCreateCard);
+  }
+
+  function handleLockedSheetGroups() {
+    closeLockedSheetThen(handleOpenCardGroups);
   }
 
   function handleLockedSheetStartLearning() {
@@ -1188,6 +1199,7 @@ export function MobileLandingDashboard() {
         selectedLanguage={selectedLanguage}
         status={cardCenterStatus}
         isOpen={cardCenterOpen}
+        isLanguageInventoryReady={!inventoryCountsPending}
         onStatusChange={setCardCenterStatus}
         onOpenChange={handleCardCenterOpenChange}
         onOpenDraw={() => handleDrawCards()}
@@ -1222,9 +1234,11 @@ export function MobileLandingDashboard() {
       <MobileLockedActionSheet
         isOpen={lockedSheet !== null}
         onClose={() => setLockedSheet(null)}
+        onExited={handleLockedSheetExited}
         variant={lockedSheet ?? lastLockedSheetVariant}
         onOpenDraw={handleLockedSheetDraw}
         onOpenCreate={handleLockedSheetCreate}
+        onOpenGroups={handleLockedSheetGroups}
         onStartLearning={handleLockedSheetStartLearning}
         canStartLearning={isLandingEmptyActionsTest ? false : activeCount > 0}
       />
