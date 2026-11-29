@@ -50,5 +50,6 @@ vi.mock("@/features/subscriptions/subscription-client", () => ({
     isLoading: false,
     error: null,
     refreshEntitlements: vi.fn(),
+    openSubscriptionDetails: vi.fn(),
   }),
 }));

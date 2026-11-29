@@ -2237,9 +2237,9 @@ describe("QuizStation sound feedback", () => {
     expect(screen.getByRole("button", { name: /German/i })).toBeVisible();
   });
 
-  it("auto-advances to the result screen when the learned-card limit blocks learning", async () => {
+  it("shows a card-flipping learned-limit screen and skips without recording an answer", async () => {
     const learnedCards = VOCABULARY_CARDS.filter((card) => card.id !== testCard.id)
-      .slice(0, 100)
+      .slice(0, 50)
       .map<InventoryCard>((card, index) => ({
         cardId: card.id,
         status: "learned",
@@ -2267,13 +2267,25 @@ describe("QuizStation sound feedback", () => {
     renderQuizStation("tr");
     fireEvent.click(screen.getByRole("button", { name: /English/i }));
 
-    const input = await screen.findByRole("textbox");
-    fireEvent.change(input, { target: { value: testCard.term } });
-    fireEvent.keyDown(input, { key: "Enter" });
+    const limitScreen = await screen.findByTestId("quiz-learned-card-limit");
+    expect(limitScreen).toBeVisible();
+    expect(screen.getByRole("heading", { name: "Kart öğrenme kotan doldu." })).toBeVisible();
+    expect(screen.getByText("Bu kartı öğrenebilmek için PREMIUM aboneliğini ücretsizce başlat!")).toBeVisible();
+    expect(limitScreen.querySelector('[data-restriction-subscription-details="basic_monthly"]')).toBeInTheDocument();
 
-    await waitFor(() => {
-      expect(document.querySelector('[data-quiz-overlay="result"]')).toBeVisible();
-    }, { timeout: 5_000 });
+    const cardButton = limitScreen.querySelector<HTMLElement>('[role="button"]');
+    const card = limitScreen.querySelector<HTMLElement>("[data-card-face]");
+    expect(card).toHaveAttribute("data-card-face", "front");
+    fireEvent.click(cardButton!);
+    expect(card).toHaveAttribute("data-card-face", "back");
+    fireEvent.click(cardButton!);
+    expect(card).toHaveAttribute("data-card-face", "front");
+
+    expect(useInventoryStore.getState().cards.filter((card) => card.status === "learned")).toHaveLength(50);
+    fireEvent.click(screen.getByRole("button", { name: "Geç" }));
+    await waitFor(() => expect(document.querySelector("[data-quiz-learned-card-limit]")).not.toBeInTheDocument());
+    expect(useInventoryStore.getState().cards.find(({ cardId }) => cardId === testCard.id)?.correctCount).toBe(3);
+    expect(useInventoryStore.getState().attempts).toHaveLength(0);
   });
 
   it("does not call AI validation when the text answer is directly correct", async () => {

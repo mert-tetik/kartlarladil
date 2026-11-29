@@ -136,6 +136,7 @@ export type {
 import { PLAN_LIMITS } from "@/features/subscriptions/subscription-limits";
 import { UpgradeDialog } from "@/features/subscriptions/components/upgrade-dialog";
 import { useSubscription } from "@/features/subscriptions/subscription-client";
+import { LearnedCardLimitQuizView } from "@/features/quiz/components/learned-card-limit-quiz-view";
 import {
   useAuthSession,
   useRequireAuthAction,
@@ -4660,6 +4661,24 @@ export function QuizStation({
             {t("quiz.backToDraw")}
           </Link>
         }
+      />
+    );
+  }
+
+  const learnedCardLimit = PLAN_LIMITS[effectivePlan].learnedCards;
+  const learnedCardCount = cards.filter((card) => card.status === "learned").length;
+  if (
+    effectivePlan === "free" &&
+    item.willLearn &&
+    typeof learnedCardLimit === "number" &&
+    learnedCardCount >= learnedCardLimit
+  ) {
+    return (
+      <LearnedCardLimitQuizView
+        key={item.card.id}
+        card={item.card}
+        inventoryCard={item.inventoryCard}
+        onSkip={() => advanceQuiz({ bypassCelebration: true, lastLearnedOverride: null })}
       />
     );
   }
