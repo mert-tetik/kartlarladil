@@ -1,11 +1,18 @@
 "use client";
 
-import { useState, type KeyboardEvent } from "react";
+import { useState, useSyncExternalStore, type KeyboardEvent } from "react";
+import { createPortal } from "react-dom";
 import { Button } from "@/components/ui/button";
+import { SuperWaterText } from "@/components/super-water-text";
+import { getCardDesignTierPalette } from "@/features/cards/card-design-tier-palette";
 import { VocabularyCardView } from "@/features/cards/components/vocabulary-card-view";
 import { SubscriptionDetailsRestrictionCta } from "@/features/subscriptions/components/subscription-details-restriction-cta";
 import { useT } from "@/i18n/locale-provider";
 import type { InventoryCard, VocabularyCard } from "@/types/domain";
+
+const subscribeToPortalTarget = () => () => {};
+const getPortalTargetSnapshot = () => document.body;
+const getServerPortalTargetSnapshot = () => null;
 
 export function LearnedCardLimitQuizView({
   card,
@@ -18,6 +25,11 @@ export function LearnedCardLimitQuizView({
 }) {
   const t = useT();
   const [face, setFace] = useState<"front" | "back">("front");
+  const portalTarget = useSyncExternalStore<HTMLElement | null>(
+    subscribeToPortalTarget,
+    getPortalTargetSnapshot,
+    getServerPortalTargetSnapshot,
+  );
 
   function handleCardKeyDown(event: KeyboardEvent<HTMLDivElement>) {
     if (event.key !== "Enter" && event.key !== " ") return;
@@ -25,15 +37,21 @@ export function LearnedCardLimitQuizView({
     setFace((currentFace) => currentFace === "front" ? "back" : "front");
   }
 
-  return (
+  if (!portalTarget) return null;
+
+  return createPortal((
     <main
-      className="fixed inset-0 z-[80] flex flex-col overflow-y-auto bg-background px-5 text-foreground"
+      className="fixed inset-0 z-[900] flex flex-col overflow-hidden bg-background px-5 text-foreground"
       data-quiz-learned-card-limit
       data-testid="quiz-learned-card-limit"
     >
-      <section className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 pb-4 pt-[max(1.5rem,env(safe-area-inset-top))] text-center">
-        <h1 className="text-2xl font-extrabold leading-tight sm:text-3xl">
-          {t("quiz.learnedCardLimitTitle")}
+      <section className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 overflow-y-auto overscroll-contain pb-4 pt-[max(1.5rem,env(safe-area-inset-top))] text-center">
+        <h1
+          aria-label={t("quiz.learnedCardLimitTitle")}
+          className="text-2xl font-bold leading-tight sm:text-3xl"
+          style={{ color: getCardDesignTierPalette(card.tier).badge }}
+        >
+          <SuperWaterText>{t("quiz.learnedCardLimitTitle")}</SuperWaterText>
         </h1>
         <p className="max-w-[34rem] text-base font-medium leading-relaxed text-muted-foreground sm:text-lg">
           {t("quiz.learnedCardLimitDescription")}
@@ -57,7 +75,7 @@ export function LearnedCardLimitQuizView({
         </div>
       </section>
 
-      <footer className="mx-auto flex w-full max-w-md shrink-0 flex-col gap-3 pb-[max(1rem,env(safe-area-inset-bottom))]">
+      <footer className="relative z-10 mx-auto flex w-full max-w-md shrink-0 flex-col gap-3 bg-background pt-3 pb-[max(1rem,env(safe-area-inset-bottom))]">
         <div className="relative w-full">
           <SubscriptionDetailsRestrictionCta restrictionCode="free_learned_card_limit" />
         </div>
@@ -71,5 +89,5 @@ export function LearnedCardLimitQuizView({
         </Button>
       </footer>
     </main>
-  );
+  ), portalTarget);
 }
