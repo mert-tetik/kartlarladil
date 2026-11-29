@@ -1,11 +1,11 @@
 "use client";
 
 import { useActionState, useEffect, useRef, useState, type FormEvent } from "react";
-import { ChevronLeft } from "lucide-react";
 import { LanguageFlagWithBrandOutline } from "@/components/language-flag";
 import { useAppMessage } from "@/components/app-message-provider";
 import { LANGUAGES } from "@/data/languages";
 import { writeLandingCardLanguage } from "@/app/components/landing-card-language";
+import type { MobilePreAuthOnboardingPreferences } from "@/features/auth/mobile-auth-paths";
 import {
   completeOnboardingAction,
   updateLanguagePreferenceAction,
@@ -13,7 +13,11 @@ import {
 } from "@/features/auth/actions";
 import { useAuthSession } from "@/features/auth/auth-client";
 import { ProfilePictureOptionGrid } from "@/features/auth/components/profile-picture-option-grid";
-import { GatewayFlowTransition } from "@/features/auth/components/gateway-flow-transition";
+import { MobileAuthBackButton } from "@/features/auth/components/mobile-auth-back-button";
+import {
+  GatewayFlowTransition,
+  type GatewayFlowDirection,
+} from "@/features/auth/components/gateway-flow-transition";
 import { AUTH_ACTION_IDLE_STATE } from "@/features/auth/auth-types";
 import { FormMessage } from "@/features/auth/components/form-message";
 import { SubmitButton } from "@/features/auth/components/submit-button";
@@ -27,7 +31,7 @@ import { trackAnalyticsEvent } from "@/lib/analytics-events";
 import type { LanguageCode, LocaleCode } from "@/types/domain";
 
 type OnboardingStep = "native" | "learning" | "picture";
-type MobileOnboardingMode = "initial" | "login-language-refresh";
+type MobileOnboardingMode = "initial" | "login-language-refresh" | "pre-auth";
 
 const TURKEY_LEARNING_LANGUAGE_PRIORITY: LanguageCode[] = [
   "en",
@@ -72,12 +76,20 @@ function getDefaultLearningLanguage(nativeLanguage: LanguageCode | LocaleCode): 
 
 export function MobileOnboardingForm({
   onComplete,
+  onBack,
   countryCode,
   mode = "initial",
+  reserveMascotHeader = false,
+  initialStep = "native",
+  initialPreferences,
 }: {
-  onComplete?: () => void;
+  onComplete?: (preferences?: MobilePreAuthOnboardingPreferences) => void;
+  onBack?: () => void;
   countryCode: string | null;
   mode?: MobileOnboardingMode;
+  reserveMascotHeader?: boolean;
+  initialStep?: OnboardingStep;
+  initialPreferences?: MobilePreAuthOnboardingPreferences;
 }) {
   const t = useT();
   const { locale, setLocale } = useLocale();
@@ -85,27 +97,36 @@ export function MobileOnboardingForm({
   const { refreshProfile, updateProfileField } = useAuthSession();
   const { showMessage } = useAppMessage();
   const initialDefaults = getOnboardingLanguageDefaults(countryCode, detectedLocale);
-  const [step, setStep] = useState<OnboardingStep>("native");
-  const [displayedStep, setDisplayedStep] = useState<OnboardingStep>("native");
-  const [preferredUiLocale, setPreferredUiLocale] = useState<LocaleCode>(initialDefaults.preferredUiLocale);
-  const [preferredLanguageCode, setPreferredLanguageCode] = useState<LanguageCode>(initialDefaults.preferredLanguageCode);
+  const [step, setStep] = useState<OnboardingStep>(initialStep);
+  const [stepTransitionDirection, setStepTransitionDirection] = useState<GatewayFlowDirection>("forward");
+  const [displayedStep, setDisplayedStep] = useState<OnboardingStep>(initialStep);
+  const [preferredUiLocale, setPreferredUiLocale] = useState<LocaleCode>(
+    initialPreferences?.preferredUiLocale ?? initialDefaults.preferredUiLocale,
+  );
+  const [preferredLanguageCode, setPreferredLanguageCode] = useState<LanguageCode>(
+    initialPreferences?.preferredLanguageCode ?? initialDefaults.preferredLanguageCode,
+  );
   const [isLoginLanguageSubmitPending, setIsLoginLanguageSubmitPending] = useState(false);
   const [languageOrders, setLanguageOrders] = useState(() => ({
-    native: getLanguageOrder(initialDefaults.preferredUiLocale, true),
+    native: getLanguageOrder(initialPreferences?.preferredUiLocale ?? initialDefaults.preferredUiLocale, true),
     learning: getLearningLanguageOrder(),
   }));
-  const [profilePictureIndex, setProfilePictureIndex] = useState(0);
+  const [profilePictureIndex, setProfilePictureIndex] = useState(
+    initialPreferences?.profilePictureIndex ?? 0,
+  );
   const [onboardingState, onboardingFormAction] = useActionState(completeOnboardingAction, AUTH_ACTION_IDLE_STATE);
   const isLoginLanguageRefresh = mode === "login-language-refresh";
-  const state = onboardingState;
+  const isPreAuth = mode === "pre-auth";
+  const state = isPreAuth ? AUTH_ACTION_IDLE_STATE : onboardingState;
   const formRef = useRef<HTMLFormElement | null>(null);
   const handledSuccessRef = useRef(false);
   const loginLanguageSubmitStartedRef = useRef(false);
   const hasSelectedLanguageRef = useRef(false);
   const hasSelectedLearningLanguageRef = useRef(false);
+  const preAuthSubmitStartedRef = useRef(false);
 
   useEffect(() => {
-    if (countryCode || hasSelectedLanguageRef.current) {
+    if (initialPreferences || countryCode || hasSelectedLanguageRef.current) {
       return;
     }
 
@@ -116,10 +137,10 @@ export function MobileOnboardingForm({
       native: getLanguageOrder(defaults.preferredUiLocale, true),
       learning: getLearningLanguageOrder(),
     });
-  }, [countryCode, detectedLocale]);
+  }, [countryCode, detectedLocale, initialPreferences]);
 
   useEffect(() => {
-    if (state.status !== "success" || handledSuccessRef.current) {
+    if (isPreAuth || state.status !== "success" || handledSuccessRef.current) {
       return;
     }
 
@@ -155,6 +176,7 @@ export function MobileOnboardingForm({
     profilePictureIndex,
     refreshProfile,
     isLoginLanguageRefresh,
+    isPreAuth,
     state.status,
     updateProfileField,
   ]);
@@ -165,7 +187,7 @@ export function MobileOnboardingForm({
     // Keep this multi-step flow mounted; the next route refresh happens after
     // the preferences have been submitted and the screen is ready to leave.
     setLocale(code, { refreshServer: false });
-    if (!isLoginLanguageRefresh) {
+    if (!isLoginLanguageRefresh && !isPreAuth) {
       void updateLanguagePreferenceAction({
         field: "preferred_ui_locale",
         value: code,
@@ -176,7 +198,7 @@ export function MobileOnboardingForm({
       const defaultLearningLanguage = getDefaultLearningLanguage(code);
       setPreferredLanguageCode(defaultLearningLanguage);
       writeLandingCardLanguage(defaultLearningLanguage, { notify: false });
-      if (!isLoginLanguageRefresh) {
+      if (!isLoginLanguageRefresh && !isPreAuth) {
         void updateLanguagePreferenceAction({
           field: "preferred_language_code",
           value: defaultLearningLanguage,
@@ -198,7 +220,7 @@ export function MobileOnboardingForm({
     hasSelectedLearningLanguageRef.current = true;
     setPreferredLanguageCode(code);
     writeLandingCardLanguage(code, { notify: false });
-    if (!isLoginLanguageRefresh) {
+    if (!isLoginLanguageRefresh && !isPreAuth) {
       void updateLanguagePreferenceAction({
         field: "preferred_language_code",
         value: code,
@@ -207,6 +229,7 @@ export function MobileOnboardingForm({
   }
 
   function advanceLanguageStep() {
+    setStepTransitionDirection("forward");
     if (step === "native") {
       setLocale(preferredUiLocale, { refreshServer: false });
       setStep("learning");
@@ -217,6 +240,12 @@ export function MobileOnboardingForm({
   }
 
   function goBack() {
+    if (step === "native") {
+      onBack?.();
+      return;
+    }
+
+    setStepTransitionDirection("backward");
     setStep((current) => (current === "picture" ? "learning" : "native"));
   }
 
@@ -271,6 +300,16 @@ export function MobileOnboardingForm({
     startLoginLanguageRefresh(event.currentTarget);
   }
 
+  function handlePreAuthSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (preAuthSubmitStartedRef.current) return;
+    preAuthSubmitStartedRef.current = true;
+
+    setLocale(preferredUiLocale, { refreshServer: false });
+    writeLandingCardLanguage(preferredLanguageCode);
+    onComplete?.({ preferredUiLocale, preferredLanguageCode, profilePictureIndex });
+  }
+
   const isLanguageStep = step === "native" || step === "learning";
   const isStepTransitioning = step !== displayedStep;
   const heading =
@@ -292,12 +331,14 @@ export function MobileOnboardingForm({
     : displayedStep === "learning"
       ? "mobile-primary-action-depth--blue"
       : "mobile-primary-action-depth--red";
+  const actionButtonShapeClass =
+    "h-14 w-full rounded-2xl px-5 font-sans text-[22px] font-bold transition-colors duration-[600ms] ease-in-out active:scale-[0.98] disabled:opacity-100";
 
   return (
     <form
       ref={formRef}
-      action={isLoginLanguageRefresh ? undefined : onboardingFormAction}
-      onSubmit={isLoginLanguageRefresh ? handleLoginLanguageRefreshSubmit : undefined}
+      action={isLoginLanguageRefresh || isPreAuth ? undefined : onboardingFormAction}
+      onSubmit={isLoginLanguageRefresh ? handleLoginLanguageRefreshSubmit : isPreAuth ? handlePreAuthSubmit : undefined}
       data-mobile-onboarding-mode={mode}
       data-mobile-onboarding-step={step}
       data-mobile-onboarding-visible-step={displayedStep}
@@ -305,6 +346,11 @@ export function MobileOnboardingForm({
       data-tap-vibration="firm"
       data-flow-button-sound="auth"
       className="mx-auto flex h-[min(76vh,44rem)] min-h-0 w-full max-w-sm flex-col overflow-visible supports-[height:100dvh]:h-[min(76dvh,44rem)]"
+      style={reserveMascotHeader
+        ? {
+          height: "min(62dvh, calc(100dvh - 15rem - env(safe-area-inset-top) - env(safe-area-inset-bottom)))",
+        }
+        : undefined}
     >
       <input type="hidden" name="preferredUiLocale" value={preferredUiLocale} />
       <input type="hidden" name="preferredLanguageCode" value={preferredLanguageCode} />
@@ -315,28 +361,17 @@ export function MobileOnboardingForm({
           <input type="hidden" name="skipRedirect" value="on" />
         </>
       ) : null}
+      <MobileAuthBackButton onClick={goBack} />
 
       <GatewayFlowTransition
         className="flex min-h-0 flex-1 flex-col"
+        direction={stepTransitionDirection}
         transitionKey={step}
         onCommit={() => setDisplayedStep(step)}
         onPhaseChange={() => undefined}
       >
         <>
           <div data-gateway-flow-item data-gateway-flow-order="0" className="relative shrink-0 pb-5 pt-1 text-center">
-            {step !== "native" ? (
-              <button
-                type="button"
-                aria-label={t("common.back")}
-                onClick={goBack}
-                className={cn(
-                  "absolute left-2 top-[-3rem] inline-flex size-10 items-center justify-center rounded-full text-white transition-transform active:scale-95",
-                  actionButtonClass,
-                )}
-              >
-                <ChevronLeft className="size-6" aria-hidden="true" />
-              </button>
-            ) : null}
             <h2 className="font-display text-3xl font-semibold leading-tight text-foreground">{heading}</h2>
           </div>
 
@@ -376,13 +411,14 @@ export function MobileOnboardingForm({
                           className="size-20"
                           imageClassName="scale-100"
                           outlineInset="-inset-1.5"
+                          outlineTone="white"
                         />
                       </span>
                       <span className={cn(
                         "text-sm font-semibold leading-tight",
                         selected
-                          ? "bg-gradient-to-r from-amber-400 to-orange-500 bg-clip-text text-transparent"
-                          : "text-foreground-secondary",
+                          ? "text-base font-bold text-white"
+                          : "text-white",
                       )}>
                         {getLanguageDisplayName(language.code, locale)}
                       </span>
@@ -393,7 +429,12 @@ export function MobileOnboardingForm({
             </div>
           ) : (
             <div data-gateway-flow-item data-gateway-flow-order="1" className="relative z-0 min-h-0 flex-1 touch-pan-y overflow-y-auto overscroll-contain px-1">
-              <ProfilePictureOptionGrid selectedIndex={profilePictureIndex} onSelect={setProfilePictureIndex} className="pb-3" />
+              <ProfilePictureOptionGrid
+                selectedIndex={profilePictureIndex}
+                onSelect={setProfilePictureIndex}
+                appearance="onboarding"
+                className="pb-3"
+              />
             </div>
           )}
         </>
@@ -407,13 +448,13 @@ export function MobileOnboardingForm({
       >
         <FormMessage state={state} />
         {!shouldSubmit ? (
-          <div className={cn("mobile-primary-action-depth w-full rounded-lg", actionDepthClass)}>
+          <div className={cn("mobile-primary-action-depth mx-auto w-[92%] rounded-2xl", actionDepthClass)}>
             <button
               type="button"
               disabled={isStepTransitioning}
               onClick={advanceLanguageStep}
               className={cn(
-                "h-14 w-full rounded-lg px-5 text-base font-bold transition-transform active:scale-[0.99] disabled:opacity-100",
+                actionButtonShapeClass,
                 actionButtonClass,
               )}
             >
@@ -421,7 +462,7 @@ export function MobileOnboardingForm({
             </button>
           </div>
         ) : (
-          <div className={cn("mobile-primary-action-depth w-full rounded-md", actionDepthClass)}>
+          <div className={cn("mobile-primary-action-depth mx-auto w-[92%] rounded-2xl", actionDepthClass)}>
             <SubmitButton
               data-onboarding-picture-submit={displayedStep === "picture" ? "true" : undefined}
               data-login-language-submit={isLoginLanguageRefresh ? "true" : undefined}
@@ -433,10 +474,10 @@ export function MobileOnboardingForm({
                   if (formRef.current) {
                     startLoginLanguageRefresh(formRef.current);
                   }
-                }
+              }
                 : undefined}
               className={cn(
-                "h-14 w-full text-base font-bold disabled:opacity-100",
+                actionButtonShapeClass,
                 actionButtonClass,
               )}
               pendingLabel={t("auth.onboarding.pending")}

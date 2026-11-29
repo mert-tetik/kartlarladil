@@ -79,10 +79,10 @@ function renderSwipeCard(item = makeItem(), onSwipe = vi.fn(), onReveal = vi.fn(
 describe("QuizPracticeSwipeCard", () => {
   afterEach(() => vi.useRealTimers());
 
-  it("keeps the card face down and blocks swipes until it is tapped", () => {
+  it("reveals the card on release after a swipe-like gesture without submitting a swipe", () => {
     vi.useFakeTimers();
     const onSwipe = vi.fn();
-    const { card: cardElement } = renderSwipeCard(makeItem(), onSwipe);
+    const { card: cardElement, onReveal } = renderSwipeCard(makeItem(), onSwipe);
 
     expect(cardElement).toHaveAttribute("data-quiz-practice-card-revealed", "false");
     expect(screen.getByTestId("vocabulary-card")).toHaveAttribute("data-card-face", "back");
@@ -91,6 +91,9 @@ describe("QuizPracticeSwipeCard", () => {
 
     expect(document.querySelector("[data-quiz-practice-card-deal]"))
       .toHaveClass("card-draw-card-deal");
+
+    fireEvent.keyDown(cardElement, { key: "ArrowRight" });
+    expect(onSwipe).not.toHaveBeenCalled();
 
     fireEvent.pointerDown(cardElement, {
       pointerId: 1,
@@ -102,13 +105,10 @@ describe("QuizPracticeSwipeCard", () => {
     fireEvent.pointerMove(cardElement, { pointerId: 1, clientX: 130, clientY: 20 });
     fireEvent.pointerUp(cardElement, { pointerId: 1, clientX: 130, clientY: 20 });
     fireEvent.click(cardElement);
-    expect(cardElement).toHaveAttribute("data-quiz-practice-card-revealed", "false");
-    fireEvent.keyDown(cardElement, { key: "ArrowRight" });
-    expect(onSwipe).not.toHaveBeenCalled();
-
-    fireEvent.click(cardElement);
     expect(cardElement).toHaveAttribute("data-quiz-practice-card-revealed", "true");
     expect(screen.getByTestId("vocabulary-card")).toHaveAttribute("data-card-face", "front");
+    expect(onReveal).toHaveBeenCalledOnce();
+    expect(onSwipe).not.toHaveBeenCalled();
 
     fireEvent.pointerDown(cardElement, {
       pointerId: 2,
@@ -132,6 +132,22 @@ describe("QuizPracticeSwipeCard", () => {
     expect(onSwipe).toHaveBeenCalledOnce();
     expect(onSwipe).toHaveBeenCalledWith(true);
     vi.useRealTimers();
+  });
+
+  it("reveals the card when a stationary press is released", () => {
+    const { card: cardElement, onReveal } = renderSwipeCard();
+
+    fireEvent.pointerDown(cardElement, {
+      pointerId: 1,
+      isPrimary: true,
+      button: 0,
+      clientX: 10,
+      clientY: 20,
+    });
+    fireEvent.pointerUp(cardElement, { pointerId: 1, clientX: 10, clientY: 20 });
+
+    expect(cardElement).toHaveAttribute("data-quiz-practice-card-revealed", "true");
+    expect(onReveal).toHaveBeenCalledOnce();
   });
 
   it("uses the learned label for a right swipe that will complete the card", () => {

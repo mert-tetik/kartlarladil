@@ -19,6 +19,7 @@ import { listOfflineInventorySnapshot } from "@/features/inventory/offline-card-
 import { getNativeLoadingStatuses, getNativeLoadingTitle } from "@/features/inventory/native-loading-copy";
 import { useInventoryStore } from "@/features/inventory/inventory-store";
 import { formatSuperWaterText, formatSuperWaterUppercaseText } from "@/lib/super-water";
+import { markNativeStartupReady } from "@/lib/startup-idle-work";
 
 declare global {
     interface Window {
@@ -60,7 +61,7 @@ export function NativeLoadingCardsBridge() {
     if (!isSessionReady) return;
 
     nativeLoading.setPreferences?.(learningLanguage, locale);
-    if (user) nativeLoading.setProfileDataReady?.();
+    if (user?.id) nativeLoading.setProfileDataReady?.();
     nativeLoading.setTitle?.(formatSuperWaterUppercaseText(locale, getNativeLoadingTitle(locale)));
     nativeLoading.setStatusTexts?.(JSON.stringify(localizedStatusTexts));
     const dateKey = getNativeLoadingDateKey();
@@ -96,6 +97,7 @@ export function NativeLoadingCardsBridge() {
         ),
       );
       sendDeckCards(dailyDeckCards);
+      markNativeStartupReady();
       nativeLoading.setEssentialDataReady?.();
       return;
     }

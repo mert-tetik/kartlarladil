@@ -45,7 +45,7 @@ function makeSubscription(
 describe("PLAN_LIMITS", () => {
   it("free plan has the advertised limits", () => {
     expect(PLAN_LIMITS.free).toEqual({
-      activeCards: 20,
+      activeCards: 50,
       learnedCards: 50,
       aiDailyMessages: 10,
       aiMonthlyMessages: 200,
@@ -93,11 +93,11 @@ describe("getEffectivePlan", () => {
 
 describe("checkLimit", () => {
   it("returns the error code when the numeric limit is reached", () => {
-    expect(checkLimit(20, 20, "free_active_card_limit")).toBe("free_active_card_limit");
+    expect(checkLimit(50, 50, "free_active_card_limit")).toBe("free_active_card_limit");
   });
 
   it("returns null when under the limit", () => {
-    expect(checkLimit(19, 20, "free_active_card_limit")).toBeNull();
+    expect(checkLimit(49, 50, "free_active_card_limit")).toBeNull();
   });
 
   it("returns null when the limit is unlimited", () => {

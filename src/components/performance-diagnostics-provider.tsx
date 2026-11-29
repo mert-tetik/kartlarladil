@@ -60,8 +60,20 @@ export function PerformanceDiagnosticsProvider() {
     enabledRef.current = false;
     setIsDiagnosticsEnabled(false);
     deviceRef.current = null;
-    setNativePerformanceConsent(false);
-    if (!isSessionReady || !userId || !getTwaMode()) return;
+    // Do not clear native snapshots while Supabase is still restoring the
+    // browser session. A snapshot from the previous launch is intentionally
+    // held in native storage until the matching account is known.
+    if (!isSessionReady) return;
+
+    const isTwa = getTwaMode();
+    if (!isTwa) return;
+
+    // Once a TWA session is definitively signed out, discard any pending
+    // account-linked diagnostics so a later account can never receive them.
+    if (!userId) {
+      setNativePerformanceConsent(false);
+      return;
+    }
 
     let disposed = false;
     const ownerHashPromise = hashPerformanceOwner(userId).catch(() => "");

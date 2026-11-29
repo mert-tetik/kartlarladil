@@ -7,7 +7,7 @@ export function AuthConsentText() {
   const t = useT();
 
   return (
-    <p className="mt-3 text-center text-xs leading-relaxed text-foreground-muted">
+    <p className="mt-3 text-center text-base font-medium leading-relaxed text-white">
       {t("auth.google.consentPrefix")}
       <Link href="/terms" className="underline hover:text-foreground-secondary">
         {t("auth.google.consentTerms")}

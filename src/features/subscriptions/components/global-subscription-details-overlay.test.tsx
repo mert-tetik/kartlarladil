@@ -59,9 +59,25 @@ it("purchases from the global details overlay, closes it, and hands success to t
   const details = screen.getByRole("dialog");
   expect(details).toHaveClass("z-[10001]");
   expect(details).toHaveAttribute("data-tutorial-subscription-overlay");
+  const fixedHeader = details.querySelector("[data-subscription-details-fixed-header]");
+  const scrollArea = details.querySelector("[data-subscription-details-scroll]");
+  const fixedCta = details.querySelector("[data-subscription-details-fixed-cta]");
+  expect(fixedHeader).not.toBeNull();
+  expect(scrollArea).toHaveClass("overflow-y-auto");
+  expect(scrollArea).toHaveClass("absolute");
+  expect(fixedCta).not.toBeNull();
+  expect(fixedHeader?.parentElement).toBe(fixedCta?.parentElement);
+  expect(scrollArea?.parentElement).not.toBe(fixedHeader?.parentElement);
+  expect(scrollArea?.parentElement).toHaveStyle({
+    "--subscription-details-scroll-origin": "0px",
+    "--subscription-details-scroll-offset": "0px",
+  });
   fireEvent.click(screen.getByRole("button", { name: /ABONE OL/i }));
 
-  await waitFor(() => expect(purchase).toHaveBeenCalledWith("basic_monthly"));
+  await waitFor(() => expect(purchase).toHaveBeenCalledWith("basic_monthly", {
+    source: undefined,
+    restrictionCode: undefined,
+  }));
   await waitFor(() => expect(details).toHaveAttribute("aria-hidden", "true"));
   expect(details).toHaveClass("pointer-events-none");
   await waitFor(() => expect(onClose).toHaveBeenCalledOnce());

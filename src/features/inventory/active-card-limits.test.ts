@@ -12,7 +12,7 @@ function inventoryCard(cardId: string, status: InventoryCard["status"] = "active
 
 describe("per-language active-card limits", () => {
   it("counts active cards within the requested language only", () => {
-    const englishCards = VOCABULARY_CARDS.filter((card) => card.language === "en").slice(0, 20);
+    const englishCards = VOCABULARY_CARDS.filter((card) => card.language === "en").slice(0, 50);
     const germanCard = VOCABULARY_CARDS.find((card) => card.language === "de")!;
     const inventory = [
       ...englishCards.map((card) => inventoryCard(card.sourceKey)),
@@ -20,23 +20,23 @@ describe("per-language active-card limits", () => {
       inventoryCard(englishCards[0]!.sourceKey, "learned"),
     ];
 
-    expect(countActiveCardsForLanguage(inventory, "en")).toBe(20);
+    expect(countActiveCardsForLanguage(inventory, "en")).toBe(50);
     expect(countActiveCardsForLanguage(inventory, "de")).toBe(1);
   });
 
   it("allocates independent slots for each language in a mixed batch", () => {
     const germanCards = VOCABULARY_CARDS.filter((card) => card.language === "de");
     const frenchCards = VOCABULARY_CARDS.filter((card) => card.language === "fr");
-    const currentCards = germanCards.slice(0, 19).map((card) => inventoryCard(card.sourceKey));
-    const requested = [germanCards[19]!, germanCards[20]!, frenchCards[0]!];
+    const currentCards = germanCards.slice(0, 49).map((card) => inventoryCard(card.sourceKey));
+    const requested = [germanCards[49]!, germanCards[50]!, frenchCards[0]!];
 
     const result = limitCardIdsByLanguage(
       requested.map((card) => card.sourceKey),
       currentCards,
-      20,
+      50,
     );
 
-    expect(result.allowedCardIds).toEqual([germanCards[19]!.sourceKey, frenchCards[0]!.sourceKey]);
-    expect(result.remainingCardIds).toEqual([germanCards[20]!.sourceKey]);
+    expect(result.allowedCardIds).toEqual([germanCards[49]!.sourceKey, frenchCards[0]!.sourceKey]);
+    expect(result.remainingCardIds).toEqual([germanCards[50]!.sourceKey]);
   });
 });

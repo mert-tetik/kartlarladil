@@ -506,6 +506,7 @@ export function MobileLandingDashboard() {
   );
 
   const activeCount = activeForLanguage.length;
+  const workedCount = activeForLanguage.filter(({ inventory }) => inventory.correctCount > 0).length;
   const learnedCount = learnedForLanguage.length;
   const inventoryCountsPending = !hydrated || !inventorySnapshotSafe || !inventoryCardDataComplete || Boolean(
     user &&
@@ -1130,8 +1131,8 @@ export function MobileLandingDashboard() {
         </span>
       </button>
 
-      {/* Active / Learned row */}
-      <div className="relative mt-2 grid shrink-0 grid-cols-2 overflow-hidden rounded-lg border border-border" data-route-transition-surface>
+      {/* Inventory progress row */}
+      <div className="mt-2 grid shrink-0 grid-cols-3 overflow-hidden rounded-lg border border-border" data-route-transition-surface data-landing-inventory-status-row>
         <StatusBlock
           title={t("home.mobile.activeCards")}
           count={inventoryCountsPending ? null : activeCount}
@@ -1139,9 +1140,12 @@ export function MobileLandingDashboard() {
           onClick={() => { if (!inventoryCountsPending) openCardCenter("active"); }}
           dataTutorialTarget="landing-learning-cards"
         />
-        <span className="pointer-events-none absolute left-1/2 top-1/2 z-10 -translate-x-1/2 -translate-y-1/2 text-sm font-semibold text-white drop-shadow-[0_1px_3px_rgba(0,0,0,0.25)]">
-          {t("nav.inventory")}
-        </span>
+        <StatusBlock
+          title={t("home.mobile.workedCards")}
+          count={inventoryCountsPending ? null : workedCount}
+          variant="worked"
+          onClick={() => { if (!inventoryCountsPending) openCardCenter("active"); }}
+        />
         <StatusBlock
           title={t("home.mobile.learnedCards")}
           count={inventoryCountsPending ? null : learnedCount}
@@ -1344,11 +1348,39 @@ function StatusBlock({
 }: {
   title: string;
   count: number | null;
-  variant: "active" | "learned";
-  onClick: () => void;
+  variant: "active" | "worked" | "learned";
+  onClick?: () => void;
   dataTutorialTarget?: string;
 }) {
-  const isActive = variant === "active";
+  const className = cn(
+    "flex min-w-0 flex-col items-center justify-center py-2 text-white",
+    onClick && "transition-transform active:scale-[0.98]",
+    variant === "active" && "bg-action-learn",
+    variant === "learned" && "bg-action-learned",
+  );
+  const style = variant === "worked"
+    ? { backgroundColor: "color-mix(in srgb, var(--action-learn) 72%, black)" }
+    : undefined;
+  const content = (
+    <>
+      <span className="max-w-full px-1 text-center text-[0.65rem] font-semibold leading-tight sm:text-xs">{title}</span>
+      <span className="mt-0.5 text-2xl font-bold leading-none">{count ?? "…"}</span>
+    </>
+  );
+
+  if (!onClick) {
+    return (
+      <div
+        role="group"
+        aria-label={`${title}: ${count ?? "…"}`}
+        data-landing-status-block={variant}
+        className={className}
+        style={style}
+      >
+        {content}
+      </div>
+    );
+  }
 
   return (
     <button
@@ -1356,13 +1388,11 @@ function StatusBlock({
       onClick={onClick}
       aria-label={title}
       data-tutorial-target={dataTutorialTarget}
-      className={cn(
-        "flex flex-col items-center justify-center py-2 text-white transition-transform active:scale-[0.98]",
-        isActive ? "bg-action-learn" : "bg-action-learned",
-      )}
+      data-landing-status-block={variant}
+      className={className}
+      style={style}
     >
-      <span className="text-xs font-semibold leading-none">{title}</span>
-      <span className="mt-0.5 text-2xl font-bold">{count ?? "…"}</span>
+      {content}
     </button>
   );
 }

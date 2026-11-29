@@ -126,6 +126,7 @@ export interface MobileBottomSheetShellProps {
   headerClassName?: string;
   titleId?: string;
   titleClassName?: string;
+  closeIconClassName?: string;
   panelLabel?: string;
   tutorialLayer?: string;
   centeredDialogOffsetY?: number;
@@ -154,6 +155,7 @@ export function MobileBottomSheetShell({
   headerClassName,
   titleId,
   titleClassName,
+  closeIconClassName,
   panelLabel,
   tutorialLayer,
   centeredDialogOffsetY = 0,
@@ -467,7 +469,7 @@ export function MobileBottomSheetShell({
                   : "right-2 top-[-2.25rem]",
             ))}
           >
-            <X className="size-7 stroke-[3]" aria-hidden="true" />
+            <X className={cn("size-7 stroke-[3]", closeIconClassName)} aria-hidden="true" />
           </button>
           <MobileEmptyDeckPointer
             enabled={open && showTutorialClosePointer}

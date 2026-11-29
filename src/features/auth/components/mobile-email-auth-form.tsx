@@ -1,7 +1,7 @@
 "use client";
 
 import { useActionState, useCallback, useEffect, useRef, useState } from "react";
-import { ChevronLeft, LockKeyhole } from "lucide-react";
+import { LockKeyhole } from "lucide-react";
 import { loginAction, registerAction } from "@/features/auth/actions";
 import { AUTH_ACTION_IDLE_STATE } from "@/features/auth/auth-types";
 import { FieldError, FormMessage, inputClassName } from "@/features/auth/components/form-message";
@@ -11,18 +11,19 @@ import { Button } from "@/components/ui/button";
 import { useT } from "@/i18n/locale-provider";
 import { cn } from "@/lib/utils";
 import { sendTwaRegistrationEvent } from "@/lib/twa-analytics";
+import { MobileAuthBackButton } from "@/features/auth/components/mobile-auth-back-button";
 
 interface MobileEmailAuthFormProps {
   authType: "login" | "register";
+  nextPath?: string;
   onToggleAuthType: () => void;
   onBack: () => void;
   onForgotPassword?: () => void;
 }
 
-const MOBILE_LOGIN_TUTORIAL_RESET_KEY = "foxiesdeck:mobile-login-tutorial-reset-requested";
-
 export function MobileEmailAuthForm({
   authType,
+  nextPath = "/?mobileTutorial=1",
   onToggleAuthType,
   onBack,
   onForgotPassword,
@@ -75,34 +76,20 @@ export function MobileEmailAuthForm({
       className="flex w-full flex-col"
       onInput={updateRegisterFormReady}
       onChange={updateRegisterFormReady}
-      onSubmit={() => {
-        if (!isRegister && typeof window !== "undefined") {
-          window.sessionStorage.setItem(MOBILE_LOGIN_TUTORIAL_RESET_KEY, "1");
-        }
-      }}
     >
       <input
         type="hidden"
         name="next"
-        value={isRegister ? "/?showOffer=1" : "/?mobileLanguageRefresh=1&showOffer=1"}
+        value={nextPath}
       />
 
-      <button
-        type="button"
-        onClick={onBack}
-        data-gateway-flow-item
-        data-gateway-flow-order="0"
-        className="mb-4 flex items-center gap-1 self-start text-sm font-semibold text-foreground-secondary transition-colors hover:text-foreground"
-      >
-        <ChevronLeft className="size-5" aria-hidden="true" />
-        {t("common.back")}
-      </button>
+      <MobileAuthBackButton onClick={onBack} />
 
-      <h2 data-gateway-flow-item data-gateway-flow-order="1" className="font-display text-2xl font-semibold text-foreground">
+      <h2 data-gateway-flow-item data-gateway-flow-order="0" className="font-display text-2xl font-semibold text-foreground">
         {isRegister ? t("auth.register.title") : t("auth.login.title")}
       </h2>
 
-      <div data-gateway-flow-item data-gateway-flow-order="2" className="mt-6 flex flex-col gap-4">
+      <div data-gateway-flow-item data-gateway-flow-order="1" className="mt-6 flex flex-col gap-4">
         <FormMessage state={state} />
 
         {isRegister ? (

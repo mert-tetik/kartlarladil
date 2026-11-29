@@ -35,4 +35,22 @@ describe("GoogleSignInButton", () => {
 
     expect(nativeTwaField).toHaveValue("1");
   });
+
+  it("allows the mobile login screen to use larger button text and icon sizing", () => {
+    render(
+      <LocaleProvider initialLocale="en">
+        <GoogleSignInButton
+          label="Sign in with Google"
+          nextPath="/"
+          showConsent={false}
+          className="h-14 text-lg font-bold"
+          iconClassName="size-6"
+        />
+      </LocaleProvider>,
+    );
+
+    const button = screen.getByRole("button", { name: "Sign in with Google" });
+    expect(button).toHaveClass("h-14", "text-lg", "font-bold");
+    expect(button.querySelector("svg")).toHaveClass("size-6");
+  });
 });

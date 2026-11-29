@@ -445,7 +445,7 @@ function createEntitlements(plan: UserEntitlements["effectivePlan"] = "basic"): 
     customerPortalUrl: null,
     endsAt: plan === "free" ? null : "2099-01-01T00:00:00.000Z",
     limits: {
-      activeCards: plan === "free" ? 20 : null,
+      activeCards: plan === "free" ? 50 : null,
       learnedCards: plan === "free" ? 50 : null,
       aiDailyMessages: 10,
       aiMonthlyMessages: 200,
@@ -482,8 +482,8 @@ describe("cloud-actions", () => {
   });
 
   it("adds a batch without duplicates and stops at the free active-card limit", async () => {
-    const existingCards = VOCABULARY_CARDS.slice(0, 19);
-    const requestedCards = VOCABULARY_CARDS.slice(18, 22);
+    const existingCards = VOCABULARY_CARDS.slice(0, 49);
+    const requestedCards = VOCABULARY_CARDS.slice(48, 52);
     const state = createState({
       userCards: existingCards.map((card) => ({
         user_id: "user-1",
@@ -500,31 +500,31 @@ describe("cloud-actions", () => {
     const result = await addCloudInventoryCardsAction(requestedCards.map((card) => card.sourceKey));
 
     expect(result.status).toBe("success");
-    expect(result.data?.addedCardIds).toEqual([VOCABULARY_CARDS[19]?.sourceKey]);
+    expect(result.data?.addedCardIds).toEqual([VOCABULARY_CARDS[49]?.sourceKey]);
     expect(result.data?.remainingCardIds).toEqual([
-      VOCABULARY_CARDS[20]?.sourceKey,
-      VOCABULARY_CARDS[21]?.sourceKey,
+      VOCABULARY_CARDS[50]?.sourceKey,
+      VOCABULARY_CARDS[51]?.sourceKey,
     ]);
-    expect(state.userCards).toHaveLength(20);
+    expect(state.userCards).toHaveLength(50);
   });
 
-  it("adds exactly the available twenty cards from a twenty-five-card Free batch", async () => {
+  it("adds exactly the available fifty cards from a fifty-five-card Free batch", async () => {
     currentSupabase = createSupabaseMock(createState());
     mockGetUserEntitlements.mockResolvedValue(createEntitlements("free"));
 
-    const requestedCards = VOCABULARY_CARDS.slice(0, 25);
+    const requestedCards = VOCABULARY_CARDS.slice(0, 55);
     const result = await addCloudInventoryCardsAction(requestedCards.map((card) => card.sourceKey));
 
     expect(result.status).toBe("success");
-    expect(result.data?.addedCardIds).toHaveLength(20);
+    expect(result.data?.addedCardIds).toHaveLength(50);
     expect(result.data?.remainingCardIds).toEqual(
-      requestedCards.slice(20).map((card) => card.sourceKey),
+      requestedCards.slice(50).map((card) => card.sourceKey),
     );
-    expect(result.data?.cards.filter((card) => card.status === "active")).toHaveLength(20);
+    expect(result.data?.cards.filter((card) => card.status === "active")).toHaveLength(50);
   });
 
-  it("gives each learning language its own twenty-card Free limit", async () => {
-    const englishCards = VOCABULARY_CARDS.filter((card) => card.language === "en").slice(0, 20);
+  it("gives each learning language its own fifty-card Free limit", async () => {
+    const englishCards = VOCABULARY_CARDS.filter((card) => card.language === "en").slice(0, 50);
     const germanCard = VOCABULARY_CARDS.find((card) => card.language === "de")!;
     const state = createState({
       userCards: englishCards.map((card) => ({
@@ -544,11 +544,11 @@ describe("cloud-actions", () => {
     expect(result.status).toBe("success");
     expect(result.data?.addedCardIds).toEqual([germanCard.sourceKey]);
     expect(result.data?.remainingCardIds).toEqual([]);
-    expect(state.userCards).toHaveLength(21);
+    expect(state.userCards).toHaveLength(51);
   });
 
   it("rejects a single offline draft before any add when its language is already at the Free limit", async () => {
-    const englishCards = VOCABULARY_CARDS.filter((card) => card.language === "en").slice(0, 20);
+    const englishCards = VOCABULARY_CARDS.filter((card) => card.language === "en").slice(0, 50);
     const state = createState({
       userCards: englishCards.map((card) => ({
         user_id: "user-1",
@@ -566,11 +566,11 @@ describe("cloud-actions", () => {
     const result = await checkOfflineDraftBatchCardLimitAction({ languages: ["en"] });
 
     expect(result).toMatchObject({ status: "error", errorCode: "free_active_card_limit" });
-    expect(state.userCards).toHaveLength(20);
+    expect(state.userCards).toHaveLength(50);
   });
 
   it("rejects a whole offline batch when any language would cross its limit", async () => {
-    const englishCards = VOCABULARY_CARDS.filter((card) => card.language === "en").slice(0, 19);
+    const englishCards = VOCABULARY_CARDS.filter((card) => card.language === "en").slice(0, 49);
     const state = createState({
       userCards: englishCards.map((card) => ({
         user_id: "user-1",
@@ -588,12 +588,12 @@ describe("cloud-actions", () => {
     const result = await checkOfflineDraftBatchCardLimitAction({ languages: ["en", "en", "de"] });
 
     expect(result).toMatchObject({ status: "error", errorCode: "free_active_card_limit" });
-    expect(state.userCards).toHaveLength(19);
+    expect(state.userCards).toHaveLength(49);
     expect(state.customCards).toHaveLength(0);
   });
 
   it("allows an offline batch that fits each language quota", async () => {
-    const englishCards = VOCABULARY_CARDS.filter((card) => card.language === "en").slice(0, 19);
+    const englishCards = VOCABULARY_CARDS.filter((card) => card.language === "en").slice(0, 49);
     const state = createState({
       userCards: englishCards.map((card) => ({
         user_id: "user-1",
@@ -611,7 +611,7 @@ describe("cloud-actions", () => {
     const result = await checkOfflineDraftBatchCardLimitAction({ languages: ["en", "de"] });
 
     expect(result).toMatchObject({ status: "success" });
-    expect(state.userCards).toHaveLength(19);
+    expect(state.userCards).toHaveLength(49);
     expect(state.customCards).toHaveLength(0);
   });
 
@@ -645,7 +645,7 @@ describe("cloud-actions", () => {
   });
 
   it("migrates cards when another language is already at its Free active-card limit", async () => {
-    const englishCards = VOCABULARY_CARDS.filter((card) => card.language === "en").slice(0, 20);
+    const englishCards = VOCABULARY_CARDS.filter((card) => card.language === "en").slice(0, 50);
     const germanCard = VOCABULARY_CARDS.find((card) => card.language === "de")!;
     const state = createState({
       userCards: englishCards.map((card) => ({
@@ -669,7 +669,7 @@ describe("cloud-actions", () => {
     }]);
 
     expect(result.status).toBe("success");
-    expect(state.userCards).toHaveLength(21);
+    expect(state.userCards).toHaveLength(51);
   });
 
   it("records practice attempts against an existing user_cards row by source key", async () => {

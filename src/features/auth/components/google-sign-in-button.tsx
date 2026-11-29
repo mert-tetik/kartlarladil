@@ -10,15 +10,16 @@ import { clearGoogleAuthPending, markGoogleAuthPending } from "@/features/auth/g
 import { getGoogleOAuthRedirectTo } from "@/features/auth/google-oauth-redirects";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { hasSupabaseBrowserConfig } from "@/lib/supabase/config";
+import { cn } from "@/lib/utils";
 import { useT } from "@/i18n/locale-provider";
 
 interface GoogleSignInButtonProps {
   nextPath: string;
   label: string;
   showConsent?: boolean;
+  className?: string;
+  iconClassName?: string;
 }
-
-const MOBILE_LOGIN_TUTORIAL_RESET_KEY = "foxiesdeck:mobile-login-tutorial-reset-requested";
 
 function isNativeTwaRuntime() {
   if (typeof window === "undefined") return false;
@@ -38,7 +39,13 @@ export function setNativeTwaFormField(form: HTMLFormElement, nativeBridge: unkno
   }
 }
 
-export function GoogleSignInButton({ nextPath, label, showConsent = true }: GoogleSignInButtonProps) {
+export function GoogleSignInButton({
+  nextPath,
+  label,
+  showConsent = true,
+  className,
+  iconClassName,
+}: GoogleSignInButtonProps) {
   const [isPending, setIsPending] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
   const t = useT();
@@ -84,10 +91,6 @@ export function GoogleSignInButton({ nextPath, label, showConsent = true }: Goog
       // the provider URL is ready so it cannot cover the initial OAuth wait.
       if (window.innerWidth < 1024) {
         markGoogleAuthPending();
-
-        if (nextPath.includes("showOffer=1")) {
-          window.sessionStorage.setItem(MOBILE_LOGIN_TUTORIAL_RESET_KEY, "1");
-        }
       }
       window.location.assign(data.url);
     } catch {
@@ -109,10 +112,10 @@ export function GoogleSignInButton({ nextPath, label, showConsent = true }: Goog
       />
       <Button
         type="submit"
-        className="flex w-full items-center justify-center gap-2 bg-foreground text-background hover:opacity-90"
+        className={cn("flex w-full items-center justify-center gap-2 bg-foreground text-background hover:opacity-90", className)}
         disabled={isPending}
       >
-        <GoogleLogo />
+        <GoogleLogo className={iconClassName} />
         {isPending ? <SuperWaterText>{t("auth.google.pending")}</SuperWaterText> : label}
       </Button>
       {showConsent ? <AuthConsentText /> : null}
@@ -120,9 +123,9 @@ export function GoogleSignInButton({ nextPath, label, showConsent = true }: Goog
   );
 }
 
-function GoogleLogo() {
+function GoogleLogo({ className }: { className?: string }) {
   return (
-    <svg className="size-5" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
+    <svg className={cn("size-5", className)} viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
       <path
         fill="#4285F4"
         d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"

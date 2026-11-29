@@ -29,3 +29,4 @@ This is the current first-use tutorial for mobile users. It deliberately replace
 - The highlighted target is revealed through a circular spotlight with a red outline. The rest of the screen is darkened.
 - For lower-screen targets, the message is directly above the spotlight and the next button is placed at the top. For upper-screen targets, those positions are reversed.
 - The final action uses the localized `Anlaşıldı` label instead of `Sonraki`.
+- Both welcome phases offer `Öğreticiyi Geç` below the primary button. Skipping marks the tutorial complete locally and records an authenticated `tutorial_skipped` event in `analytics_events` with the user's `user_id`.

@@ -12,7 +12,7 @@ const mocks = vi.hoisted(() => ({
   deactivateTutorial: vi.fn(),
   resetTutorial: vi.fn(),
   clearUser: vi.fn(),
-  preloadSeriousLearnerAssets: vi.fn(),
+  completeOnboardingAction: vi.fn(),
   authUser: { profile: { onboardingCompleted: true } } as { profile: { onboardingCompleted: boolean } } | null,
   isSessionReady: true,
   pathname: "/",
@@ -50,14 +50,14 @@ vi.mock("@/features/auth/auth-client", () => ({
   useAuthSession: () => ({
     user: mocks.authUser,
     isSessionReady: mocks.isSessionReady,
-    refreshProfile: vi.fn(),
+    refreshProfile: vi.fn().mockResolvedValue(undefined),
     updateProfileField: vi.fn(),
     clearUser: mocks.clearUser,
   }),
 }));
 
-vi.mock("@/features/auth/serious-learner-assets", () => ({
-  preloadSeriousLearnerAssets: mocks.preloadSeriousLearnerAssets,
+vi.mock("@/features/auth/actions", () => ({
+  completeOnboardingAction: mocks.completeOnboardingAction,
 }));
 
 vi.mock("@/features/subscriptions/subscription-client", () => ({
@@ -92,25 +92,38 @@ vi.mock("@/features/auth/mobile-gateway-bootstrap", () => ({
 vi.mock("@/features/auth/components/mobile-onboarding-form", () => ({
   MobileOnboardingForm: ({
     mode,
+    initialStep,
+    initialPreferences,
     onComplete,
+    onBack,
   }: {
-    mode?: "initial" | "login-language-refresh";
-    onComplete?: () => void;
+    mode?: "initial" | "login-language-refresh" | "pre-auth";
+    initialStep?: "native" | "learning" | "picture";
+    initialPreferences?: { preferredUiLocale: "tr"; preferredLanguageCode: "en"; profilePictureIndex: number };
+    onComplete?: (preferences?: { preferredUiLocale: "tr"; preferredLanguageCode: "en"; profilePictureIndex: number }) => void;
+    onBack?: () => void;
   }) => (
-    <>
+    <div data-gateway-flow-screen-exit>
       <h2 data-gateway-flow-item data-gateway-flow-order="0">Native language</h2>
       <div data-gateway-flow-item data-gateway-flow-order="1">Language choices</div>
+      <button type="button" data-testid="mobile-onboarding-back" onClick={onBack}>Back</button>
       <button
         data-gateway-flow-item
         data-gateway-flow-order="2"
         data-testid="mobile-login-language-refresh"
         data-onboarding-mode={mode ?? "initial"}
-        onClick={onComplete}
+        data-initial-step={initialStep ?? "native"}
+        data-initial-ui-locale={initialPreferences?.preferredUiLocale}
+        data-initial-learning-language={initialPreferences?.preferredLanguageCode}
+        data-initial-profile-picture-index={initialPreferences?.profilePictureIndex}
+        onClick={() => onComplete?.(mode === "pre-auth"
+          ? { preferredUiLocale: "tr", preferredLanguageCode: "en", profilePictureIndex: 4 }
+          : undefined)}
         type="button"
       >
         Complete language choices
       </button>
-    </>
+    </div>
   ),
 }));
 
@@ -138,8 +151,128 @@ vi.mock("@/features/auth/components/mobile-app-choice-screen", () => ({
 }));
 
 vi.mock("@/features/auth/components/mobile-auth-screen", () => ({
-  MobileAuthScreen: () => <div data-testid="mobile-auth-screen" />,
+  MobileAuthScreen: ({ nextPath, mode, learningLanguageCode, onRequestRegistration, onBack }: {
+    nextPath?: string;
+    mode?: string;
+    learningLanguageCode?: string;
+    onRequestRegistration?: () => void;
+    onBack?: () => void;
+  }) => (
+    <div data-gateway-flow-screen-exit data-testid="mobile-auth-screen" data-next-path={nextPath} data-mode={mode} data-learning-language-code={learningLanguageCode}>
+      {onBack ? <button type="button" data-testid="mobile-auth-back" onClick={onBack}>Back</button> : null}
+      {onRequestRegistration ? (
+        <button type="button" data-testid="request-registration" onClick={onRequestRegistration}>
+          Register
+        </button>
+      ) : null}
+    </div>
+  ),
 }));
+
+vi.mock("@/features/auth/components/mobile-intro-screen", () => ({
+  MobileIntroScreen: ({
+    onStartLearning,
+    onLogin,
+    backgroundOnly,
+    keepOrangeBackground,
+  }: {
+    onStartLearning: () => void;
+    onLogin: () => void;
+    backgroundOnly?: boolean;
+    keepOrangeBackground?: boolean;
+  }) => backgroundOnly ? (
+    <div
+      data-mobile-intro-background
+      className={keepOrangeBackground ? "bg-[#f76808]" : "bg-[#FCF3DD]"}
+    />
+  ) : (
+    <div data-gateway-flow-screen-exit data-testid="mobile-intro-screen">
+      <button type="button" onClick={onStartLearning}>Start learning</button>
+      <button type="button" onClick={onLogin}>Log in</button>
+    </div>
+  ),
+}));
+
+async function finishMascotTransition() {
+  const fill = await waitFor(() => {
+    const element = document.querySelector("[data-auth-mascot-wipe-fill]");
+    expect(element).not.toBeNull();
+    return element as Element;
+  });
+  fireEvent.animationEnd(fill, { animationName: "mobile-auth-mascot-wipe-cover" });
+
+  await waitFor(() => {
+    expect(document.querySelector("[data-auth-mascot-transition]")).toHaveAttribute(
+      "data-phase",
+      "covered",
+    );
+    expect(document.querySelector(".gateway-flow-transition")).toHaveAttribute(
+      "data-gateway-flow-phase",
+      "exit",
+    );
+  });
+
+  const exitingScreen = document.querySelector("[data-gateway-flow-screen-exit]");
+  if (exitingScreen) {
+    fireEvent.animationEnd(exitingScreen, { animationName: "gateway-flow-item-exit" });
+  }
+
+  await waitFor(() => {
+    expect(document.querySelector("[data-auth-mascot-transition]")).toHaveAttribute(
+      "data-phase",
+      "revealing",
+    );
+  });
+
+  fireEvent.animationEnd(document.querySelector("[data-auth-mascot-transition]")!, {
+    animationName: "mobile-auth-mascot-wipe-fade",
+  });
+  await waitFor(() => {
+    expect(document.querySelector("[data-auth-mascot-transition]")).not.toBeInTheDocument();
+  });
+}
+
+async function finishReverseMascotTransition() {
+  const transition = await waitFor(() => {
+    const element = document.querySelector<HTMLElement>("[data-auth-mascot-transition]");
+    expect(element).not.toBeNull();
+    expect(element).toHaveAttribute("data-phase", "reverse-covering");
+    return element as HTMLElement;
+  });
+  const flow = document.querySelector<HTMLElement>(".gateway-flow-transition");
+  expect(flow).toHaveAttribute("data-gateway-flow-direction", "backward");
+
+  const exitingScreen = flow?.querySelector<HTMLElement>("[data-gateway-flow-screen-exit]");
+  if (exitingScreen) {
+    fireEvent.animationEnd(exitingScreen, { animationName: "gateway-flow-item-enter" });
+  }
+
+  await waitFor(() => {
+    expect(transition).toHaveAttribute("data-phase", "reverse-revealing");
+  });
+  fireEvent.animationEnd(document.querySelector("[data-auth-mascot-wipe-fill]")!, {
+    animationName: "mobile-auth-mascot-wipe-cover",
+  });
+  await waitFor(() => {
+    expect(document.querySelector("[data-auth-mascot-transition]")).not.toBeInTheDocument();
+  });
+}
+
+async function finishGatewayFlowTransition(direction: "forward" | "backward") {
+  const transition = await waitFor(() => {
+    const element = document.querySelector<HTMLElement>(".gateway-flow-transition");
+    expect(element).toHaveAttribute("data-gateway-flow-phase", "exit");
+    expect(element).toHaveAttribute("data-gateway-flow-direction", direction);
+    return element as HTMLElement;
+  });
+  const exitingScreen = transition.querySelector<HTMLElement>("[data-gateway-flow-screen-exit]");
+  if (exitingScreen) {
+    fireEvent.animationEnd(exitingScreen, {
+      animationName: direction === "backward" ? "gateway-flow-item-enter" : "gateway-flow-item-exit",
+    });
+  }
+  await waitFor(() => expect(transition).toHaveAttribute("data-gateway-flow-phase", "enter"));
+}
 
 vi.mock("@/features/auth/components/mobile-google-auth-loading", () => ({
   MobileGoogleAuthLoading: () => (
@@ -151,14 +284,13 @@ vi.mock("@/features/auth/components/mobile-google-auth-loading", () => ({
   ),
 }));
 
-describe("MobileAuthGateway returning-login flow", () => {
+describe("MobileAuthGateway login and onboarding flow", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.completeOnboardingAction.mockResolvedValue({ status: "success", message: "" });
     mocks.router.replace.mockImplementation((href) => {
       window.history.replaceState({}, "", String(href));
     });
-    mocks.preloadSeriousLearnerAssets.mockReset();
-    mocks.preloadSeriousLearnerAssets.mockImplementation(() => new Promise<void>(() => undefined));
     window.sessionStorage.clear();
     mocks.authUser = { profile: { onboardingCompleted: true } };
     mocks.isSessionReady = true;
@@ -180,7 +312,7 @@ describe("MobileAuthGateway returning-login flow", () => {
     window.history.replaceState({}, "", "/");
   });
 
-  it("requires language reselection before the offer, then resumes the tutorial", async () => {
+  it("skips the subscription offer after login language refresh and starts the tutorial", async () => {
     const user = userEvent.setup();
     render(<MobileAuthGateway countryCode="US" />);
 
@@ -190,24 +322,17 @@ describe("MobileAuthGateway returning-login flow", () => {
 
     await user.click(languageRefresh);
 
-    expect(await screen.findByTestId("mobile-subscription-offer")).toBeInTheDocument();
+    await waitFor(() => expect(mocks.activateTutorial).toHaveBeenCalledOnce());
+    expect(screen.queryByTestId("mobile-subscription-offer")).not.toBeInTheDocument();
     expect(window.location.search).toBe("");
     expect(mocks.router.replace).not.toHaveBeenCalled();
     expect(mocks.resetTutorial).toHaveBeenCalledOnce();
-
-    await user.click(screen.getByTestId("mobile-subscription-offer"));
-
-    expect(mocks.activateTutorial).toHaveBeenCalledOnce();
-    await waitFor(
-      () => expect(screen.queryByTestId("mobile-subscription-offer")).not.toBeInTheDocument(),
-      { timeout: SERIOUS_LEARNER_EXIT_UNMOUNT_DELAY_MS + 500 },
-    );
     expect(window.location.pathname).toBe("/");
     expect(mocks.router.replace).not.toHaveBeenCalled();
     expect(screen.queryByTestId("mobile-auth-screen")).not.toBeInTheDocument();
   });
 
-  it("shows the offer immediately after login completion while entitlements are unresolved", async () => {
+  it("starts the tutorial immediately after login even while entitlements are unresolved", async () => {
     const user = userEvent.setup();
     mocks.effectivePlan = null;
     mocks.isEntitlementsLoading = true;
@@ -216,7 +341,8 @@ describe("MobileAuthGateway returning-login flow", () => {
 
     await user.click(await screen.findByTestId("mobile-login-language-refresh"));
 
-    expect(await screen.findByTestId("mobile-subscription-offer")).toBeInTheDocument();
+    await waitFor(() => expect(mocks.activateTutorial).toHaveBeenCalledOnce());
+    expect(screen.queryByTestId("mobile-subscription-offer")).not.toBeInTheDocument();
     expect(mocks.router.replace).not.toHaveBeenCalled();
     expect(window.location.search).toBe("");
 
@@ -224,10 +350,10 @@ describe("MobileAuthGateway returning-login flow", () => {
     mocks.isEntitlementsLoading = false;
     view.rerender(<MobileAuthGateway countryCode="US" />);
 
-    expect(screen.getByTestId("mobile-subscription-offer")).toBeInTheDocument();
+    expect(screen.queryByTestId("mobile-subscription-offer")).not.toBeInTheDocument();
   });
 
-  it("shows the offer immediately when onboarding completes before subscription data arrives", async () => {
+  it("starts the tutorial when onboarding completes before subscription data arrives", async () => {
     const user = userEvent.setup();
     mocks.authUser = { profile: { onboardingCompleted: false } };
     mocks.effectivePlan = null;
@@ -238,11 +364,12 @@ describe("MobileAuthGateway returning-login flow", () => {
 
     await user.click(await screen.findByTestId("mobile-login-language-refresh"));
 
-    expect(await screen.findByTestId("mobile-subscription-offer")).toBeInTheDocument();
+    await waitFor(() => expect(mocks.activateTutorial).toHaveBeenCalledOnce());
+    expect(screen.queryByTestId("mobile-subscription-offer")).not.toBeInTheDocument();
     expect(mocks.router.replace).not.toHaveBeenCalled();
   });
 
-  it("skips the offer for a known paid user and resumes the tutorial flow", async () => {
+  it("starts the tutorial for a known paid user without the subscription offer", async () => {
     const user = userEvent.setup();
     mocks.effectivePlan = "basic";
     window.history.replaceState({}, "", "/?mobileLanguageRefresh=1&showOffer=1");
@@ -265,24 +392,146 @@ describe("MobileAuthGateway returning-login flow", () => {
     expect(screen.queryByTestId("mobile-subscription-offer")).not.toBeInTheDocument();
   });
 
-  it("starts asset warming during login without waiting for the image requests", async () => {
+  it("shows intro, then pre-auth onboarding, then carries its selections into login", async () => {
+    const user = userEvent.setup();
     mocks.authUser = null;
     window.history.replaceState({}, "", "/");
+    render(<MobileAuthGateway countryCode="TR" />);
 
-    render(<MobileAuthGateway countryCode="US" />);
+    expect(await screen.findByTestId("mobile-intro-screen")).toBeInTheDocument();
+    expect(screen.queryByTestId("mobile-auth-screen")).not.toBeInTheDocument();
 
-    expect(await screen.findByTestId("mobile-auth-screen")).toBeInTheDocument();
-    await waitFor(() => expect(mocks.preloadSeriousLearnerAssets).toHaveBeenCalledOnce());
+    await user.click(screen.getByRole("button", { name: "Start learning" }));
+    expect(document.querySelector("[data-mobile-intro-background]")).toHaveClass("bg-[#f76808]");
+    expect(screen.queryByTestId("mobile-login-language-refresh")).not.toBeInTheDocument();
+    await finishMascotTransition();
+    expect(await screen.findByTestId("mobile-login-language-refresh")).toHaveAttribute(
+      "data-onboarding-mode",
+      "pre-auth",
+    );
+    const onboardingGateway = document.querySelector<HTMLElement>("[data-mobile-auth-gateway]");
+    expect(onboardingGateway).toHaveAttribute("data-gateway-shell-opaque", "false");
+    expect(onboardingGateway).toHaveAttribute("data-auth-mascot-layout", "true");
+    expect(onboardingGateway?.querySelector("[data-auth-mascot-header]")).toBeInTheDocument();
+    expect(onboardingGateway?.querySelector("[data-intro-eyes-frame]")).toBeInTheDocument();
+    expect(onboardingGateway?.querySelector(".max-h-full.overflow-y-auto")).toHaveClass("pb-3");
+    expect(document.querySelector("[data-mobile-intro-background]")).toHaveClass("bg-[#f76808]");
+
+    await user.click(screen.getByTestId("mobile-login-language-refresh"));
+    const authScreen = await screen.findByTestId("mobile-auth-screen");
+    expect(authScreen).toHaveAttribute(
+      "data-next-path",
+      "/?mobileTutorial=1&onboardingUi=tr&onboardingLanguage=en&onboardingAvatar=4",
+    );
+    expect(authScreen).toHaveAttribute("data-learning-language-code", "en");
+    expect(document.querySelector("[data-mobile-intro-background]")).toHaveClass("bg-[#f76808]");
+
+    await user.click(screen.getByTestId("mobile-auth-back"));
+    await finishGatewayFlowTransition("backward");
+    const restoredOnboarding = await screen.findByTestId("mobile-login-language-refresh");
+    expect(restoredOnboarding).toHaveAttribute("data-initial-step", "picture");
+    expect(restoredOnboarding).toHaveAttribute("data-initial-ui-locale", "tr");
+    expect(restoredOnboarding).toHaveAttribute("data-initial-learning-language", "en");
+    expect(restoredOnboarding).toHaveAttribute("data-initial-profile-picture-index", "4");
   });
 
-  it("starts asset warming during onboarding without blocking the onboarding controls", async () => {
-    mocks.authUser = { profile: { onboardingCompleted: false } };
+  it("returns from the first pre-auth onboarding step to the intro screen", async () => {
+    const user = userEvent.setup();
+    mocks.authUser = null;
     window.history.replaceState({}, "", "/");
+    render(<MobileAuthGateway countryCode="TR" />);
 
-    render(<MobileAuthGateway countryCode="US" />);
+    await user.click(await screen.findByRole("button", { name: "Start learning" }));
+    await finishMascotTransition();
+    await user.click(screen.getByTestId("mobile-onboarding-back"));
+    await finishReverseMascotTransition();
 
-    expect(await screen.findByTestId("mobile-login-language-refresh")).toBeInTheDocument();
-    await waitFor(() => expect(mocks.preloadSeriousLearnerAssets).toHaveBeenCalledOnce());
+    expect(await screen.findByTestId("mobile-intro-screen")).toBeInTheDocument();
+  });
+
+  it("uses the shared onboarding transition when opening login from intro", async () => {
+    mocks.authUser = null;
+    window.history.replaceState({}, "", "/");
+    render(<MobileAuthGateway countryCode="TR" />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Log in" }));
+
+    expect(document.querySelector(".gateway-flow-transition")).toHaveAttribute(
+      "data-gateway-flow-phase",
+      "exit",
+    );
+    expect(document.querySelector(".gateway-flow-transition")).toHaveAttribute(
+      "data-gateway-flow-direction",
+      "forward",
+    );
+    expect(document.querySelector("[data-auth-mascot-transition]")).not.toBeInTheDocument();
+    expect(await screen.findByTestId("mobile-auth-screen")).toBeInTheDocument();
+    expect(document.querySelectorAll("[data-mobile-intro-background]")).toHaveLength(1);
+  });
+
+  it("lets returning users open login directly from the intro", async () => {
+    const user = userEvent.setup();
+    mocks.authUser = null;
+    window.history.replaceState({}, "", "/");
+    render(<MobileAuthGateway countryCode="TR" />);
+
+    await user.click(await screen.findByRole("button", { name: "Log in" }));
+    expect(await screen.findByTestId("mobile-auth-screen")).toHaveAttribute(
+      "data-next-path",
+      "/?mobileTutorial=1",
+    );
+    expect(screen.queryByTestId("mobile-login-language-refresh")).not.toBeInTheDocument();
+  });
+
+  it("routes new email registration through onboarding before opening the sign-up form", async () => {
+    const user = userEvent.setup();
+    mocks.authUser = null;
+    window.history.replaceState({}, "", "/");
+    render(<MobileAuthGateway countryCode="TR" />);
+
+    await user.click(await screen.findByRole("button", { name: "Log in" }));
+    await user.click(await screen.findByTestId("request-registration"));
+    await finishGatewayFlowTransition("forward");
+    expect(await screen.findByTestId("mobile-login-language-refresh")).toHaveAttribute(
+      "data-onboarding-mode",
+      "pre-auth",
+    );
+    await user.click(screen.getByTestId("mobile-login-language-refresh"));
+
+    expect(await screen.findByTestId("mobile-auth-screen")).toHaveAttribute("data-mode", "email-register");
+    expect(screen.getByTestId("mobile-auth-screen")).toHaveAttribute(
+      "data-next-path",
+      "/?mobileTutorial=1&onboardingUi=tr&onboardingLanguage=en&onboardingAvatar=4",
+    );
+  });
+
+  it("resumes the tutorial directly when a completed account returns from auth", async () => {
+    window.history.replaceState({}, "", "/?mobileTutorial=1");
+    render(<MobileAuthGateway countryCode="TR" />);
+
+    await waitFor(() => expect(mocks.activateTutorial).toHaveBeenCalledOnce());
+    expect(screen.queryByTestId("mobile-subscription-offer")).not.toBeInTheDocument();
+    expect(window.location.search).toBe("");
+  });
+
+  it("saves pre-auth onboarding selections after auth, then starts the tutorial", async () => {
+    mocks.authUser = { profile: { onboardingCompleted: false } };
+    mocks.completeOnboardingAction.mockResolvedValueOnce({ status: "success", message: "" });
+    window.history.replaceState(
+      {},
+      "",
+      "/?mobileTutorial=1&onboardingUi=tr&onboardingLanguage=en&onboardingAvatar=4",
+    );
+    render(<MobileAuthGateway countryCode="TR" />);
+
+    await waitFor(() => expect(mocks.completeOnboardingAction).toHaveBeenCalledOnce());
+    await waitFor(() => expect(mocks.activateTutorial).toHaveBeenCalledOnce());
+    const submittedForm = mocks.completeOnboardingAction.mock.calls[0][1] as FormData;
+    expect(submittedForm.get("preferredUiLocale")).toBe("tr");
+    expect(submittedForm.get("preferredLanguageCode")).toBe("en");
+    expect(submittedForm.get("profilePictureIndex")).toBe("4");
+    expect(submittedForm.get("skipRedirect")).toBe("on");
+    expect(screen.queryByTestId("mobile-subscription-offer")).not.toBeInTheDocument();
   });
 
   it("plays the shared serious-learner exit animation in visual-test mode before reopening", () => {
@@ -339,33 +588,53 @@ describe("MobileAuthGateway returning-login flow", () => {
     render(<MobileAuthGateway countryCode="US" />);
 
     expect(await screen.findByTestId("mobile-auth-screen")).toBeInTheDocument();
+    const authGateway = document.querySelector<HTMLElement>("[data-mobile-auth-gateway]");
+    expect(authGateway).toHaveAttribute("data-gateway-shell-opaque", "false");
+    expect(authGateway).toHaveAttribute("data-auth-mascot-layout", "true");
+    expect(authGateway?.querySelector("[data-auth-content-below-mascot='true']")).toBeInTheDocument();
+    expect(authGateway?.querySelector("[data-auth-mascot-header]")).toBeInTheDocument();
+    expect(authGateway?.querySelector("[data-intro-eyes-frame]")).toBeInTheDocument();
+    expect(authGateway?.querySelector("[data-auth-mascot-circle]")).not.toBeInTheDocument();
+    expect(document.querySelectorAll("[data-mobile-intro-background]")).toHaveLength(1);
+    expect(document.querySelector("[data-mobile-intro-background]")).toHaveClass("bg-[#f76808]");
     expect(screen.queryByTestId("mobile-app-choice")).not.toBeInTheDocument();
   });
 
-  it("fades the opaque gateway backdrop before removing the overlay after login", () => {
+  it("keeps the orange intro background on a direct login URL and routes back to the intro", async () => {
+    const user = userEvent.setup();
+    mocks.authUser = null;
+    mocks.pathname = "/login";
+    window.history.replaceState({}, "", "/login");
+    render(<MobileAuthGateway countryCode="US" />);
+
+    expect(await screen.findByTestId("mobile-auth-screen")).toBeInTheDocument();
+    expect(document.querySelector("[data-auth-content-below-mascot='true']")).toBeInTheDocument();
+    expect(document.querySelector("[data-mobile-intro-background]")).toHaveClass("bg-[#f76808]");
+
+    mocks.router.replace.mockImplementationOnce((href) => {
+      const nextUrl = new URL(String(href), window.location.origin);
+      window.history.replaceState({}, "", nextUrl);
+      mocks.pathname = nextUrl.pathname;
+    });
+    await user.click(screen.getByTestId("mobile-auth-back"));
+    await finishGatewayFlowTransition("backward");
+
+    expect(mocks.router.replace).toHaveBeenCalledWith("/");
+  });
+
+  it("keeps the auth screen transparent and removes it immediately after login", () => {
     vi.useFakeTimers();
     mocks.authUser = null;
     window.history.replaceState({}, "", "/?mobile-gateway-login=1");
     const view = render(<MobileAuthGateway countryCode="US" />);
 
     expect(screen.getByTestId("mobile-auth-screen")).toBeInTheDocument();
+    const gateway = document.querySelector<HTMLElement>("[data-mobile-auth-gateway]");
+    expect(gateway).toHaveAttribute("data-gateway-shell-opaque", "false");
 
     mocks.authUser = { profile: { onboardingCompleted: true } };
     view.rerender(<MobileAuthGateway countryCode="US" />);
 
-    const gateway = document.querySelector<HTMLElement>("[data-mobile-auth-gateway]");
-    expect(gateway).toHaveAttribute("data-gateway-shell-closing", "true");
-    expect(gateway).toHaveAttribute("data-gateway-shell-opaque", "true");
-    expect(gateway?.querySelector("[data-gateway-shell-backdrop]")).toBeInTheDocument();
-
-    act(() => {
-      vi.advanceTimersByTime(GATEWAY_FLOW_EXIT_DURATION_MS + 49);
-    });
-    expect(document.querySelector("[data-mobile-auth-gateway]")).toBeInTheDocument();
-
-    act(() => {
-      vi.advanceTimersByTime(1);
-    });
     expect(document.querySelector("[data-mobile-auth-gateway]")).not.toBeInTheDocument();
   });
 

@@ -14,11 +14,13 @@ export function ProfilePictureOptionGrid({
   onSelect,
   disabled = false,
   className,
+  appearance = "default",
 }: {
   selectedIndex: number;
   onSelect: (profilePictureIndex: number) => void;
   disabled?: boolean;
   className?: string;
+  appearance?: "default" | "onboarding";
 }) {
   const t = useT();
 
@@ -38,13 +40,15 @@ export function ProfilePictureOptionGrid({
             aria-pressed={selected}
             className={cn(
               "group flex min-w-0 flex-col items-center gap-2 rounded-lg py-1 text-center transition-transform duration-200 active:scale-95 disabled:opacity-60",
-              selected ? "scale-[1.03]" : "text-foreground-secondary hover:text-foreground",
+              selected && "scale-[1.03]",
+              appearance === "onboarding" && "text-white",
+              appearance === "default" && !selected && "text-foreground-secondary hover:text-foreground",
             )}
           >
             <span
               className={cn(
                 "relative block size-20 overflow-hidden rounded-full ring-offset-2 ring-offset-background-card transition-transform duration-300 group-hover:scale-[1.03]",
-                selected && "scale-110 ring-2 ring-amber-400",
+                selected && (appearance === "onboarding" ? "scale-110 ring-2 ring-white" : "scale-110 ring-2 ring-amber-400"),
               )}
             >
               <ProfilePicture profilePictureIndex={profilePictureIndex} alt="" className="size-full rounded-full" />
@@ -56,9 +60,11 @@ export function ProfilePictureOptionGrid({
             </span>
             <span className={cn(
               "w-full truncate text-xs font-semibold",
-              selected
-                ? "bg-gradient-to-r from-amber-400 to-orange-500 bg-clip-text text-transparent"
-                : "text-foreground-secondary",
+              appearance === "onboarding"
+                ? selected ? "text-sm font-bold text-white" : "text-white"
+                : selected
+                  ? "bg-gradient-to-r from-amber-400 to-orange-500 bg-clip-text text-transparent"
+                  : "text-foreground-secondary",
             )}>{name}</span>
           </button>
         );

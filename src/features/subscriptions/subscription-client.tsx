@@ -6,6 +6,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type ReactNode,
@@ -27,6 +28,7 @@ import { useAppMessage } from "@/components/app-message-provider";
 import { isMissionVisualTestRoute } from "@/lib/visual-test-mode";
 
 const ENTITLEMENTS_CACHE_KEY = "foxiesdeck:entitlements";
+const useHydrationLayoutEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
 
 interface SubscriptionContextValue {
   entitlements: UserEntitlements | null;
@@ -112,9 +114,9 @@ function SubscriptionProviderSession({
 }) {
   const pathname = usePathname();
   const isVisualTestMode = isMissionVisualTestRoute(pathname);
-  // Keep the server render and the client's hydration render identical. The
-  // local entitlement cache is browser-only, so read it after hydration rather
-  // than from a useState initializer that runs on both server and client.
+  // Keep the server render and the client's hydration render identical. Read
+  // browser-only cache data in a layout effect so it is applied before the
+  // first hydrated paint, avoiding a one-frame Free state for returning users.
   const [entitlements, setEntitlements] = useState<UserEntitlements | null>(null);
   const [isLoading, setIsLoading] = useState(Boolean(userId));
   const [error, setError] = useState<string | null>(null);
@@ -128,7 +130,7 @@ function SubscriptionProviderSession({
   } | null>(null);
   const { showMessage } = useAppMessage();
 
-  useEffect(() => {
+  useHydrationLayoutEffect(() => {
     const cachedEntitlements = readCachedEntitlements(userId);
     entitlementsRef.current = cachedEntitlements;
     setEntitlements(cachedEntitlements);

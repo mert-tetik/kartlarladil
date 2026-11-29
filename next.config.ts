@@ -82,6 +82,14 @@ const nextConfig: NextConfig = {
   images: {
     localPatterns: [
       {
+        pathname: "/intro-eyes.png",
+        search: "?v=2",
+      },
+      {
+        pathname: "/intro-eyes_closed.png",
+        search: "?v=2",
+      },
+      {
         pathname: "/**",
         search: "",
       },

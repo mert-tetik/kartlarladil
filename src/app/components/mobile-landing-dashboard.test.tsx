@@ -231,6 +231,33 @@ describe("MobileLandingDashboard language sync", () => {
     expect(screen.getByRole("button", { name: /öğrenmeye başla/i })).toHaveAttribute("aria-disabled", "false");
   });
 
+  it("counts only progressed learning cards and opens the active card center when clicked", () => {
+    const cards = VOCABULARY_CARDS.filter((card) => card.language === "en").slice(0, 3);
+    inventoryCardsMock.value = [
+      { cardId: cards[0]!.id, status: "active", correctCount: 0, addedAt: "2026-01-01T00:00:00.000Z" },
+      { cardId: cards[1]!.id, status: "active", correctCount: 1, addedAt: "2026-01-02T00:00:00.000Z" },
+      { cardId: cards[2]!.id, status: "learned", correctCount: 2, addedAt: "2026-01-03T00:00:00.000Z" },
+    ];
+
+    render(
+      <LocaleProvider initialLocale="tr">
+        <MobileLandingDashboard />
+      </LocaleProvider>,
+    );
+
+    const statusRow = screen.getByText("Çalıştıkların").closest("[data-landing-inventory-status-row]");
+    const workedBlock = statusRow?.querySelector('[data-landing-status-block="worked"]');
+    expect(statusRow).toHaveClass("grid-cols-3");
+    expect(statusRow?.querySelectorAll("[data-landing-status-block]")).toHaveLength(3);
+    expect(workedBlock).toHaveTextContent("1");
+    expect(workedBlock?.getAttribute("style")).toContain("color-mix");
+
+    fireEvent.click(workedBlock!);
+
+    expect(document.querySelector('[data-tutorial-target="landing-card-center"]')).toHaveAttribute("aria-expanded", "true");
+    expect(document.querySelector("[data-mobile-card-filters]")).toBeInTheDocument();
+  });
+
   it("prepares the cached quiz pool while the cloud inventory refresh is pending", async () => {
     const card = VOCABULARY_CARDS.find((candidate) => candidate.language === "en")!;
     inventoryCardsMock.value = [{

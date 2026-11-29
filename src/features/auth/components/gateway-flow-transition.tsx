@@ -38,11 +38,25 @@ function getAnimationFallbackDurationMs(element: HTMLElement): number {
   return longestAnimationMs + GATEWAY_FLOW_EXIT_FALLBACK_BUFFER_MS;
 }
 
+function getLongestFlowAnimationTarget(container: HTMLElement): HTMLElement | null {
+  const flowItems = Array.from(container.querySelectorAll<HTMLElement>("[data-gateway-flow-item]"));
+  if (flowItems.length === 0) return null;
+
+  return flowItems.reduce((longest, current) => {
+    if (!longest) return current;
+    return getAnimationFallbackDurationMs(current) > getAnimationFallbackDurationMs(longest)
+      ? current
+      : longest;
+  }, null as HTMLElement | null);
+}
+
 export type GatewayFlowPhase = "enter" | "exit";
+export type GatewayFlowDirection = "forward" | "backward";
 
 export function GatewayFlowTransition({
   children,
   transitionKey,
+  direction = "forward",
   forceExit = false,
   className,
   onCommit,
@@ -50,6 +64,7 @@ export function GatewayFlowTransition({
 }: {
   children: ReactNode;
   transitionKey: string;
+  direction?: GatewayFlowDirection;
   forceExit?: boolean;
   className?: string;
   onCommit: () => void;
@@ -57,6 +72,7 @@ export function GatewayFlowTransition({
 }) {
   const [displayedChildren, setDisplayedChildren] = useState(children);
   const [displayedKey, setDisplayedKey] = useState(transitionKey);
+  const [backwardEntrySettled, setBackwardEntrySettled] = useState(false);
   const childrenRef = useRef(children);
   const transitionKeyRef = useRef(transitionKey);
   const committedChildrenRef = useRef(children);
@@ -65,6 +81,11 @@ export function GatewayFlowTransition({
   const onPhaseChangeRef = useRef(onPhaseChange);
 
   const phase: GatewayFlowPhase = forceExit || transitionKey !== displayedKey ? "exit" : "enter";
+  const transitionClass = phase === "exit"
+    ? "gateway-flow-transition--exit"
+    : direction === "backward" && backwardEntrySettled
+      ? "gateway-flow-transition--settled"
+      : "gateway-flow-transition--enter";
 
   useLayoutEffect(() => {
     childrenRef.current = children;
@@ -90,11 +111,16 @@ export function GatewayFlowTransition({
 
     if (transitionKey === displayedKey) return;
 
+    setBackwardEntrySettled(false);
     onPhaseChangeRef.current("exit");
 
-    const exitingScreen = transitionElementRef.current?.querySelector<HTMLElement>(
+    const transitionElement = transitionElementRef.current;
+    const exitingScreen = transitionElement?.querySelector<HTMLElement>(
       "[data-gateway-flow-screen-exit]",
     ) ?? null;
+    const animationTarget = exitingScreen ?? (
+      transitionElement ? getLongestFlowAnimationTarget(transitionElement) : null
+    );
     let hasCommitted = false;
     let fallbackTimer: number | undefined;
 
@@ -102,7 +128,7 @@ export function GatewayFlowTransition({
       if (hasCommitted) return;
       hasCommitted = true;
       if (fallbackTimer !== undefined) window.clearTimeout(fallbackTimer);
-      exitingScreen?.removeEventListener("animationend", handleAnimationEnd);
+      animationTarget?.removeEventListener("animationend", handleAnimationEnd);
 
       const nextChildren = childrenRef.current;
       committedChildrenRef.current = nextChildren;
@@ -115,8 +141,8 @@ export function GatewayFlowTransition({
     const handleAnimationEnd = (event: Event) => {
       const animationEvent = event as AnimationEvent;
       if (
-        event.target !== exitingScreen ||
-        animationEvent.animationName !== "gateway-flow-item-exit"
+        event.target !== animationTarget ||
+        animationEvent.animationName !== (direction === "backward" ? "gateway-flow-item-enter" : "gateway-flow-item-exit")
       ) {
         return;
       }
@@ -124,19 +150,41 @@ export function GatewayFlowTransition({
       commitTransition();
     };
 
-    exitingScreen?.addEventListener("animationend", handleAnimationEnd);
+    animationTarget?.addEventListener("animationend", handleAnimationEnd);
     fallbackTimer = window.setTimeout(
       commitTransition,
-      exitingScreen
-        ? getAnimationFallbackDurationMs(exitingScreen)
+      animationTarget
+        ? Math.max(GATEWAY_FLOW_EXIT_DURATION_MS, getAnimationFallbackDurationMs(animationTarget))
         : GATEWAY_FLOW_EXIT_DURATION_MS,
     );
 
     return () => {
       if (fallbackTimer !== undefined) window.clearTimeout(fallbackTimer);
-      exitingScreen?.removeEventListener("animationend", handleAnimationEnd);
+      animationTarget?.removeEventListener("animationend", handleAnimationEnd);
     };
-  }, [displayedKey, forceExit, transitionKey]);
+  }, [direction, displayedKey, forceExit, transitionKey]);
+
+  useEffect(() => {
+    if (
+      forceExit ||
+      direction !== "backward" ||
+      transitionKey !== displayedKey ||
+      backwardEntrySettled
+    ) return;
+
+    const transitionElement = transitionElementRef.current;
+    if (!transitionElement) return;
+
+    const duration = getLongestFlowAnimationTarget(transitionElement);
+    const settleTimer = window.setTimeout(
+      () => setBackwardEntrySettled(true),
+      duration
+        ? Math.max(GATEWAY_FLOW_EXIT_DURATION_MS, getAnimationFallbackDurationMs(duration))
+        : GATEWAY_FLOW_EXIT_DURATION_MS,
+    );
+
+    return () => window.clearTimeout(settleTimer);
+  }, [backwardEntrySettled, direction, displayedKey, forceExit, transitionKey]);
 
   return (
     <div
@@ -144,9 +192,11 @@ export function GatewayFlowTransition({
       className={cn(
         "gateway-flow-transition",
         className,
-        phase === "exit" ? "gateway-flow-transition--exit" : "gateway-flow-transition--enter",
+        transitionClass,
       )}
       data-gateway-flow-phase={phase}
+      data-gateway-flow-direction={direction}
+      data-backward-entry-settled={backwardEntrySettled ? "true" : undefined}
     >
       {phase === "exit" ? displayedChildren : children}
     </div>

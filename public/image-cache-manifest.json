@@ -1,5 +1,5 @@
 {
-  "version": "7dc87d860ff9bdf22fc5a37bf02e33d173dce88d6c50f9211f7d3df232c6ad32",
+  "version": "1b8d87e00f35e7878c59b4a3b3eb63ae0b4214098ef7e1e1d054769b93678e94",
   "assets": [
     {
       "url": "/AppLogdfo.png",
@@ -3070,6 +3070,14 @@
       "revision": "de3bf02e4e4ed95ad8297c49929c287e7b14a9ee7dae0bdc21a3934e3f6432b2"
     },
     {
+      "url": "/intro-eyes.png",
+      "revision": "1e9c77d2ee8da9675e9242432ce88c09e8f6813c8c2a5bef863cbe507ade399c"
+    },
+    {
+      "url": "/intro-eyes_closed.png",
+      "revision": "92ecb434eb64611c86f52bff40cecd23063ae4ccd26422ceda71eb2afb617e7b"
+    },
+    {
       "url": "/leaderboard-icon-v20261006-2.webp",
       "revision": "98d2b9e9935f2b4d7f77ef3b3301dc13ab13bd1a9bb0a1eef9dcdfa6e99b2549"
     },
@@ -4668,6 +4676,94 @@
     {
       "url": "/splash.png",
       "revision": "b5398ff29a40b19ef883927b3343222fc76234ea58aab5eb9aa57fdea8622de7"
+    },
+    {
+      "url": "/subscription-perks/ai-daily-messages-v2.webp",
+      "revision": "d2560887d48c54c7058a734491bab9bade462d84cd7f591eeb246d45be58c5da"
+    },
+    {
+      "url": "/subscription-perks/ai-daily-messages.png",
+      "revision": "7305280ee2de3e44e63ebc7ad4bbcb1f3d3b8d563d8816045f23767a46b3c080"
+    },
+    {
+      "url": "/subscription-perks/ai-monthly-messages-v2.webp",
+      "revision": "9b7ef5d0f392e26105a7e3e2a7e6b91ff0d26e133de052d16696ec571a747ad6"
+    },
+    {
+      "url": "/subscription-perks/ai-monthly-messages.png",
+      "revision": "e1fb6d4832e0d51525dd35861237b90388f7da255448be61649007f95a569777"
+    },
+    {
+      "url": "/subscription-perks/ai-scenarios-v2.webp",
+      "revision": "f6b101bf0f9d85f92a8ffbe87ded9ac080321eefa5550c881c4b1a8cc213fa6e"
+    },
+    {
+      "url": "/subscription-perks/ai-scenarios.png",
+      "revision": "19d60d746286a76047d6abfd3b08993c1e662391a0fe5ad07adcd7a325e53667"
+    },
+    {
+      "url": "/subscription-perks/custom-themes-v2.webp",
+      "revision": "c7b59dfc4dea43b9c6402dffbcc684d380b91f60d18db8515bf32d55bc51dec8"
+    },
+    {
+      "url": "/subscription-perks/custom-themes.png",
+      "revision": "15592987299dc16ad4baceaf6c68d0bd654e4dc0ecfc6f15b919d557d3ac8733"
+    },
+    {
+      "url": "/subscription-perks/essential-learning-v2.webp",
+      "revision": "2a1d868f0b33b4ffb660e59810ec3db3d7757179d30d4a7e7705c6edf5ede03c"
+    },
+    {
+      "url": "/subscription-perks/essential-learning.png",
+      "revision": "69c35736b39dee6bf649cd82ec94297133d6a5d147346187f25cbab520dde021"
+    },
+    {
+      "url": "/subscription-perks/games-v2.webp",
+      "revision": "62a7d61cd6c11756f7dd773a2e43c3c29bf725ad7e5c76449d8a9f20c3129a02"
+    },
+    {
+      "url": "/subscription-perks/games.png",
+      "revision": "35049727e35482f8ee2495972b000d91beba7fde5b1dc570f814cec3c65528aa"
+    },
+    {
+      "url": "/subscription-perks/learned-cards-v2.webp",
+      "revision": "8b76b3fc0b3bce9883c0091b2a58227f7b65cd133cc5a57c7515e8bdb56fad37"
+    },
+    {
+      "url": "/subscription-perks/learned-cards.png",
+      "revision": "5caa73e41ea0d5780602addcc8ce9fe064e923efb668b5dc61b76729340912f7"
+    },
+    {
+      "url": "/subscription-perks/learned-review-v2.webp",
+      "revision": "693f2083a968a7baa7b75ea9b6d465247305a768abd9275b35c55477cae8695c"
+    },
+    {
+      "url": "/subscription-perks/learned-review.png",
+      "revision": "0597ecb6f379db7ae6228d2f9c53d84ebd74479fabba0920e3a556a3076b68df"
+    },
+    {
+      "url": "/subscription-perks/new-cards-v2.webp",
+      "revision": "54d0c4c420f6a23ae0d1243311cf9ac4d7007d668d2e82662d23c016160c6b20"
+    },
+    {
+      "url": "/subscription-perks/new-cards.png",
+      "revision": "a8b7c7cf87c446904f193ff73d2dd6b16862dde03458ac9c3f21baab8a0154f5"
+    },
+    {
+      "url": "/subscription-perks/unlimited-ai-practice-v2.webp",
+      "revision": "58a4b79c3e0499d54484ae4a33e16974789dde1e1801cd451deeb4b55ece4eb7"
+    },
+    {
+      "url": "/subscription-perks/unlimited-ai-practice.png",
+      "revision": "11bcff97b9305ab2564fbe437655c64cddbb30174fc3f35ff6763a43ec9bbd6b"
+    },
+    {
+      "url": "/subscription-perks/unlimited-text-translation-v2.webp",
+      "revision": "eb05981a6516d50e6601096add7909d90c40eaea12cdee1659fdf5a518eb0b42"
+    },
+    {
+      "url": "/subscription-perks/unlimited-text-translation.png",
+      "revision": "e49e94bfc3166b3e320ec1f6d1e972372fe237254d3c625a9084d02e02cebc9b"
     },
     {
       "url": "/subscription-restrictions/subscription-restriction-en.webp",

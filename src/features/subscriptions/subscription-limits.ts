@@ -23,7 +23,7 @@ const UNLIMITED_AI_FEATURES = {
 
 export const PLAN_LIMITS: Record<SubscriptionPlan, PlanLimits> = {
   free: {
-    activeCards: 20,
+    activeCards: 50,
     learnedCards: 50,
     aiDailyMessages: 10,
     aiMonthlyMessages: 200,

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { cn } from "@/lib/utils";
 import {
   SERIOUS_LEARNER_FRAME_COUNT,
@@ -16,6 +16,41 @@ const FRAME_BASE_PATH: Record<Exclude<SubscriptionPlan, "free">, string> = {
 };
 
 export const SUBSCRIPTION_DETAILS_EXIT_DURATION_MS = 300;
+
+export function useSubscriptionDetailsScrollSlotRefs() {
+  const shellRef = useRef<HTMLDivElement>(null);
+  const scrollSlotRef = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    const shell = shellRef.current;
+    const scrollSlot = scrollSlotRef.current;
+    if (!shell || !scrollSlot) return;
+
+    const syncScrollOrigin = () => {
+      const origin = Math.max(
+        0,
+        scrollSlot.getBoundingClientRect().top - shell.getBoundingClientRect().top,
+      );
+      scrollSlot.style.setProperty("--subscription-details-scroll-origin", `${origin}px`);
+      scrollSlot.style.setProperty("--subscription-details-scroll-offset", `${-origin}px`);
+    };
+
+    syncScrollOrigin();
+    const resizeObserver = typeof ResizeObserver === "undefined"
+      ? null
+      : new ResizeObserver(syncScrollOrigin);
+    resizeObserver?.observe(shell);
+    resizeObserver?.observe(scrollSlot);
+    window.addEventListener("resize", syncScrollOrigin);
+
+    return () => {
+      resizeObserver?.disconnect();
+      window.removeEventListener("resize", syncScrollOrigin);
+    };
+  }, []);
+
+  return { shellRef, scrollSlotRef };
+}
 
 export function SubscriptionDetailsFrameAnimation({
   isClosing,

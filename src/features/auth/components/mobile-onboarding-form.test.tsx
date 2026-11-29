@@ -95,6 +95,9 @@ describe("MobileOnboardingForm", () => {
     expect(container.querySelector<HTMLInputElement>('input[name="preferredUiLocale"]')).toHaveValue("tr");
     expect(container.querySelector<HTMLInputElement>('input[name="preferredLanguageCode"]')).toHaveValue("en");
     expect(container.querySelector('[data-onboarding-language-flag="tr"]')).toHaveAttribute("data-selected", "true");
+    const selectedNativeLanguage = container.querySelector('[data-onboarding-language-flag="tr"]');
+    expect(selectedNativeLanguage?.closest("button")?.querySelector("span.text-base")).toHaveClass("text-white");
+    expect(container.querySelector('[data-onboarding-language-flag="en"]')?.closest("button")?.querySelector("span.text-sm")).toHaveClass("text-white");
 
     await user.click(screen.getByRole("button", { name: "Dil seç" }));
     await waitFor(() => {
@@ -104,6 +107,10 @@ describe("MobileOnboardingForm", () => {
     expect(container.querySelector('[data-onboarding-language-flag="tr"]')).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Geri dön" }));
+    const backwardTransition = container.querySelector<HTMLElement>(
+      '[data-gateway-flow-phase="exit"]',
+    );
+    expect(backwardTransition).toHaveAttribute("data-gateway-flow-direction", "backward");
     await waitFor(() => {
       expect(screen.getByRole("heading", { name: "Ana dilinizi seçiniz" })).toBeVisible();
     });
@@ -118,11 +125,56 @@ describe("MobileOnboardingForm", () => {
       expect(screen.getByRole("heading", { name: "Profil fotoğrafı seç" })).toBeVisible();
     });
     expect(screen.getByRole("button", { name: "Kedi" })).toBeVisible();
+    const selectedProfilePicture = screen.getByRole("button", { name: "Kedi" });
+    expect(selectedProfilePicture.querySelector(":scope > span:first-child")).toHaveClass("ring-white");
+    expect(selectedProfilePicture.querySelector(":scope > span:last-child")).toHaveClass("text-sm", "text-white");
+    expect(screen.getByRole("button", { name: "Köpek" }).querySelector(":scope > span:last-child")).toHaveClass("text-white");
 
     await user.click(screen.getByRole("button", { name: "Geri dön" }));
     await waitFor(() => {
       expect(screen.getByRole("heading", { name: "Hangi dili öğrenmek istersiniz?" })).toBeVisible();
     });
+  });
+
+  it("offers a top-level back action on the first onboarding step", async () => {
+    const user = userEvent.setup();
+    const onBack = vi.fn();
+    render(
+      <LocaleProvider initialLocale="tr">
+        <AuthSessionProvider user={testUser}>
+          <MobileOnboardingForm countryCode="TR" onBack={onBack} />
+        </AuthSessionProvider>
+      </LocaleProvider>,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Geri dön" }));
+
+    expect(onBack).toHaveBeenCalledOnce();
+  });
+
+  it("restores the selected profile-picture step and preferences when returning from login", () => {
+    const { container } = render(
+      <LocaleProvider initialLocale="tr">
+        <AuthSessionProvider user={testUser}>
+          <MobileOnboardingForm
+            countryCode="TR"
+            mode="pre-auth"
+            initialStep="picture"
+            initialPreferences={{
+              preferredUiLocale: "tr",
+              preferredLanguageCode: "en",
+              profilePictureIndex: 4,
+            }}
+          />
+        </AuthSessionProvider>
+      </LocaleProvider>,
+    );
+
+    const form = container.querySelector("form");
+    expect(form).toHaveAttribute("data-mobile-onboarding-step", "picture");
+    expect(container.querySelector<HTMLInputElement>('input[name="preferredUiLocale"]')).toHaveValue("tr");
+    expect(container.querySelector<HTMLInputElement>('input[name="preferredLanguageCode"]')).toHaveValue("en");
+    expect(container.querySelector<HTMLInputElement>('input[name="profilePictureIndex"]')).toHaveValue("4");
   });
 
   it("keeps the profile-picture save button fully opaque while saving", async () => {
@@ -235,9 +287,9 @@ describe("MobileOnboardingForm", () => {
     await user.click(germanFlag?.closest("button") as HTMLButtonElement);
     expect(germanFlag).toHaveAttribute("data-selected", "true");
 
-    const transitionContinueButton = Array.from(container.querySelectorAll("button")).find(
-      (button) => !button.hasAttribute("aria-pressed"),
-    ) as HTMLButtonElement;
+    const transitionContinueButton = container.querySelector<HTMLButtonElement>(
+      "[data-gateway-flow-action] button",
+    )!;
     await user.click(transitionContinueButton);
 
     const transition = container.querySelector('[data-gateway-flow-phase="exit"]');
@@ -270,7 +322,7 @@ describe("MobileOnboardingForm", () => {
     await selectLanguage("en");
     expect(navigationMocks.refresh).not.toHaveBeenCalled();
     expect(updateLanguagePreferenceAction).not.toHaveBeenCalled();
-    const advanceButton = Array.from(form.querySelectorAll("button")).find((button) => !button.hasAttribute("aria-pressed"));
+    const advanceButton = form.querySelector("[data-gateway-flow-action] button");
     expect(advanceButton).toHaveClass("disabled:opacity-100");
     await user.click(advanceButton as HTMLButtonElement);
 
@@ -309,9 +361,9 @@ describe("MobileOnboardingForm", () => {
     };
 
     await selectLanguage("en");
-    const advanceButton = () => Array.from(container.querySelectorAll("button")).find(
-      (button) => !button.hasAttribute("aria-pressed") && button.type !== "submit",
-    ) as HTMLButtonElement;
+    const advanceButton = () => container.querySelector<HTMLButtonElement>(
+      "[data-gateway-flow-action] button:not([type='submit'])",
+    )!;
     await user.click(advanceButton());
     const form = container.querySelector("form") as HTMLFormElement;
     await waitFor(() => expect(form).toHaveAttribute("data-mobile-onboarding-step", "learning"));
@@ -338,6 +390,43 @@ describe("MobileOnboardingForm", () => {
     expect(submittedForm.get("preferredLanguageCode")).toBe("de");
 
     resolveSave({ status: "success", message: "" });
+  });
+
+  it("collects onboarding choices before auth without writing them to the account", async () => {
+    const user = userEvent.setup();
+    const onComplete = vi.fn();
+    vi.mocked(completeOnboardingAction).mockClear();
+    vi.mocked(updateLanguagePreferenceAction).mockClear();
+    const { container } = render(
+      <LocaleProvider initialLocale="tr">
+        <AuthSessionProvider user={testUser}>
+          <MobileOnboardingForm countryCode="TR" mode="pre-auth" onComplete={onComplete} />
+        </AuthSessionProvider>
+      </LocaleProvider>,
+    );
+
+    const form = container.querySelector("form")!;
+    const selectLanguage = async (code: string) => {
+      const flag = container.querySelector(`[data-onboarding-language-flag="${code}"]`);
+      await user.click(flag?.closest("button") as HTMLButtonElement);
+    };
+    const continueButton = () => container.querySelector<HTMLButtonElement>("[data-gateway-flow-action] button")!;
+
+    await selectLanguage("de");
+    await user.click(continueButton());
+    await waitFor(() => expect(form).toHaveAttribute("data-mobile-onboarding-visible-step", "learning"));
+    await selectLanguage("fr");
+    await user.click(continueButton());
+    await waitFor(() => expect(form).toHaveAttribute("data-mobile-onboarding-visible-step", "picture"));
+    await user.click(continueButton());
+
+    await waitFor(() => expect(onComplete).toHaveBeenCalledWith({
+      preferredUiLocale: "de",
+      preferredLanguageCode: "fr",
+      profilePictureIndex: 0,
+    }));
+    expect(completeOnboardingAction).not.toHaveBeenCalled();
+    expect(updateLanguagePreferenceAction).not.toHaveBeenCalled();
   });
 
 });

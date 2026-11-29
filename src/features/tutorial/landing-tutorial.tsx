@@ -520,7 +520,7 @@ export function LandingTutorial() {
         return Boolean(layer && (element.closest(`[data-tutorial-layer="${layer}"]`) || element.closest(`[data-tutorial-layer-portal="${layer}"]`)));
       }
       if (phaseRef.current === "layer-wait" || phaseRef.current === "layer-message") return false;
-      if (shouldShowWelcome) return Boolean(element.closest("[data-landing-tutorial-welcome-next]"));
+      if (shouldShowWelcome) return Boolean(element.closest("[data-landing-tutorial-welcome-next], [data-landing-tutorial-skip]"));
       if (phaseRef.current === "visible" && currentStep?.mode === "choice") return Boolean(element.closest("[data-landing-tutorial-choice]"));
       if (phaseRef.current === "visible" && currentStep?.mode === "message") return Boolean(element.closest("[data-landing-tutorial-next]"));
       if (phaseRef.current === "visible" && currentStep?.mode === "target" && currentStep.selector) return Boolean(element.closest(currentStep.selector));
@@ -623,7 +623,7 @@ export function LandingTutorial() {
     // the user returns from /learn.
     document.addEventListener("click", handleTargetClick, true);
     return () => document.removeEventListener("click", handleTargetClick, true);
-  }, [complete, isLandingReady, isMobile, isVisible, pathname, startInvisibleTransition]);
+  }, [complete, isLandingReady, isMobile, isVisible, pathname, startInvisibleTransition, testMode]);
 
   if (!isVisible || !isMobile || (!isLandingReady && !shouldHoldChoiceExit) || pathname !== "/") return null;
   if (isTutorialStarting) return <TutorialStartScreen />;
@@ -645,6 +645,13 @@ export function LandingTutorial() {
       return;
     }
     setWelcomeStage("add-cards");
+  }
+
+  function handleSkipTutorial() {
+    if (completionStartedRef.current) return;
+    completionStartedRef.current = true;
+    complete();
+    if (!testMode) trackAnalyticsEvent("tutorial_skipped");
   }
 
   function handleChoice(choice: (typeof TUTORIAL_CHOICES)[number], sourceButton: HTMLButtonElement) {
@@ -707,6 +714,8 @@ export function LandingTutorial() {
         label={t(isAddCardsStage ? "tutorial.welcomeAddCards" : "tutorial.welcome")}
         nextLabel={t(isAddCardsStage ? "tutorial.addCards" : "tutorial.next")}
         onNext={handleWelcomeNext}
+        skipLabel={t("tutorial.skip")}
+        onSkip={handleSkipTutorial}
       />
       {showWelcomeBehindChoices ? <TutorialChoiceScreen
         key="tutorial-card-choices"
@@ -756,7 +765,7 @@ export function LandingTutorial() {
   );
 }
 
-function WelcomeTutorialScreen({ exiting, underlay, stage, label, nextLabel, onNext }: { exiting: boolean; underlay: boolean; stage: "welcome" | "add-cards"; label: string; nextLabel: string; onNext: () => void }) {
+function WelcomeTutorialScreen({ exiting, underlay, stage, label, nextLabel, skipLabel, onNext, onSkip }: { exiting: boolean; underlay: boolean; stage: "welcome" | "add-cards"; label: string; nextLabel: string; skipLabel: string; onNext: () => void; onSkip: () => void }) {
   const { locale } = useLocale();
   const useSuperWater = canUseSuperWater(locale);
   const isAddCardsStage = stage === "add-cards";
@@ -898,7 +907,24 @@ function WelcomeTutorialScreen({ exiting, underlay, stage, label, nextLabel, onN
         {(!isAddCardsStage || isPlaybackComplete) ? <h2 data-tutorial-welcome-step-title className={cn("tutorial-origin-overlay__item mt-4 w-full shrink-0 text-center text-3xl font-bold leading-9 text-white", isAddCardsStage && "tutorial-welcome-ui-scale-in", useSuperWater && "font-super-water")} style={{ animationDelay: exiting ? "70ms" : isAddCardsStage ? "0ms" : "520ms", translate: isAddCardsStage ? "0 35px" : undefined }}>
           {formatSuperWaterText(locale, label)}
         </h2> : null}
-        {(!isAddCardsStage || isPlaybackComplete) ? <button type="button" data-landing-tutorial-welcome-next disabled={exiting || isWelcomePreparing} aria-busy={isWelcomePreparing} onClick={handleNext} className={cn("tutorial-origin-overlay__item mt-8 h-14 w-full max-w-64 rounded-lg bg-brand text-lg font-bold text-brand-foreground shadow-sm transition-[background-color,opacity,transform] duration-300 hover:bg-brand-hover active:scale-[0.98] disabled:cursor-wait disabled:opacity-70 focus:outline-none focus-visible:outline-none", useSuperWater && "font-super-water", isAddCardsStage && "tutorial-welcome-ui-scale-in")} style={exiting ? { animationDelay: "140ms", translate: isAddCardsStage ? "0 35px" : undefined } : isAddCardsStage ? { animationDelay: "180ms", translate: "0 35px" } : undefined}><span className="inline-flex items-center justify-center gap-2">{isWelcomePreparing ? <LoaderCircle aria-hidden="true" className="size-5 animate-spin" /> : null}{formatSuperWaterText(locale, nextLabel)}</span></button> : null}
+        {(!isAddCardsStage || isPlaybackComplete) ? <div data-tutorial-welcome-actions className="relative mt-8 h-14 w-full max-w-64 shrink-0">
+          <button type="button" data-landing-tutorial-welcome-next disabled={exiting || isWelcomePreparing} aria-busy={isWelcomePreparing} onClick={handleNext} className={cn("tutorial-origin-overlay__item h-full w-full rounded-lg bg-brand text-xl font-bold text-brand-foreground shadow-sm transition-[background-color,opacity,transform] duration-300 hover:bg-brand-hover active:scale-[0.98] disabled:cursor-wait disabled:opacity-70 focus:outline-none focus-visible:outline-none", useSuperWater && "font-super-water", isAddCardsStage && "tutorial-welcome-ui-scale-in")} style={exiting ? { animationDelay: "140ms", translate: isAddCardsStage ? "0 35px" : undefined } : isAddCardsStage ? { animationDelay: "180ms", translate: "0 35px" } : undefined}><span className="inline-flex items-center justify-center gap-2">{isWelcomePreparing ? <LoaderCircle aria-hidden="true" className="size-5 animate-spin" /> : null}{formatSuperWaterText(locale, nextLabel)}</span></button>
+          {!isAddCardsStage ? <button
+            type="button"
+            data-landing-tutorial-skip
+            disabled={exiting}
+            onClick={() => {
+              vibrate("tutorial-next");
+              onSkip();
+            }}
+            className={cn(
+              "tutorial-origin-overlay__item absolute left-0 top-full z-20 mt-8 h-14 w-full rounded-lg bg-[#FAE6CB] text-xl font-bold text-[#0A1E3E] shadow-sm transition-[background-color,opacity,transform] duration-300 hover:bg-[#F7DDBB] active:scale-[0.98] disabled:cursor-wait disabled:opacity-70 focus:outline-none focus-visible:outline-none",
+              useSuperWater && "font-super-water",
+            )}
+          >
+            {formatSuperWaterText(locale, skipLabel)}
+          </button> : null}
+        </div> : null}
       </div>
       <div
         aria-hidden="true"

@@ -230,6 +230,52 @@ describe("LandingTutorial", () => {
     useTutorialStore.setState({ active: false, completed: false, introSeen: false, step: 0, testMode: false });
   });
 
+  it("lets users skip the first welcome phase and records the skip", async () => {
+    useTutorialStore.setState({ active: true, completed: false, introSeen: false, step: 0, testMode: false });
+    vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => undefined);
+    frameSequencePlayerMock.preload.mockReturnValue(new Promise(() => {}));
+
+    render(<TutorialFixture />);
+    await screen.findByRole("dialog", { name: "tutorial.welcome" });
+
+    const primaryButton = await screen.findByRole("button", { name: "tutorial.next" });
+    const skipButton = screen.getByRole("button", { name: "tutorial.skip" });
+    expect(primaryButton.compareDocumentPosition(skipButton) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(primaryButton.parentElement).toHaveAttribute("data-tutorial-welcome-actions");
+    expect(skipButton).toHaveClass("absolute", "top-full", "mt-8");
+    expect(primaryButton).toBeDisabled();
+    expect(skipButton).toBeEnabled();
+
+    fireEvent.click(skipButton);
+
+    expect(document.querySelector("[data-landing-tutorial]")).not.toBeInTheDocument();
+    expect(useTutorialStore.getState()).toMatchObject({
+      active: false,
+      completed: true,
+      introSeen: true,
+      step: 4,
+      testMode: false,
+    });
+    expect(trackAnalyticsEventMock).toHaveBeenCalledWith("tutorial_skipped");
+  });
+
+  it("does not show the skip button on the add-cards welcome phase", async () => {
+    useTutorialStore.setState({ active: true, completed: false, introSeen: false, step: 0, testMode: false });
+    vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => undefined);
+
+    render(<TutorialFixture />);
+    await screen.findByRole("dialog", { name: "tutorial.welcome" });
+
+    const nextButton = await screen.findByRole("button", { name: "tutorial.next" });
+    await waitFor(() => expect(nextButton).toBeEnabled());
+    fireEvent.click(nextButton);
+    await waitFor(() => expect(frameSequencePlayerMock.play).toHaveBeenCalled());
+    act(() => frameSequencePlayerMock.onEnded?.());
+
+    expect(await screen.findByRole("button", { name: "tutorial.addCards" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "tutorial.skip" })).not.toBeInTheDocument();
+  });
+
   it("shows two welcome screens before the choice screen and omits the old description", async () => {
     useTutorialStore.setState({ active: true, completed: false, introSeen: false, step: 0, testMode: false });
     frameSequencePlayerMock.ready = false;

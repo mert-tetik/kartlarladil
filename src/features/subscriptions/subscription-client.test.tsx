@@ -58,7 +58,7 @@ const staleFreeEntitlements: UserEntitlements = {
   status: "free",
   provider: "admin",
   limits: {
-    activeCards: 20,
+    activeCards: 50,
     learnedCards: 50,
     aiDailyMessages: 10,
     aiMonthlyMessages: 200,
@@ -67,11 +67,12 @@ const staleFreeEntitlements: UserEntitlements = {
 };
 
 function EntitlementHarness() {
-  const { entitlements, applyVerifiedEntitlements } = useSubscription();
+  const { entitlements, isLoading, applyVerifiedEntitlements } = useSubscription();
 
   return (
     <>
       <output data-testid="effective-plan">{entitlements?.effectivePlan ?? "unresolved"}</output>
+      <output data-testid="subscription-loading">{isLoading ? "true" : "false"}</output>
       <button onClick={() => applyVerifiedEntitlements(paidEntitlements)}>Apply verified purchase</button>
     </>
   );
@@ -128,6 +129,38 @@ it("does not let an older server entitlement response overwrite a verified purch
   expect(screen.getByTestId("effective-plan")).toHaveTextContent("pro");
   expect(JSON.parse(window.localStorage.getItem("foxiesdeck:entitlements:user-1") ?? "null"))
     .toMatchObject({ effectivePlan: "pro" });
+});
+
+it("uses the saved subscription immediately, then replaces it with the authoritative server result", async () => {
+  window.localStorage.setItem(
+    "foxiesdeck:entitlements:user-1",
+    JSON.stringify(paidEntitlements),
+  );
+  const serverRead = deferred<{
+    status: "success";
+    message: string;
+    data: UserEntitlements;
+  }>();
+  mocks.getUserEntitlementsAction.mockReturnValueOnce(serverRead.promise);
+
+  render(
+    <SubscriptionProvider>
+      <EntitlementHarness />
+    </SubscriptionProvider>,
+  );
+
+  expect(screen.getByTestId("effective-plan")).toHaveTextContent("pro");
+  expect(screen.getByTestId("subscription-loading")).toHaveTextContent("false");
+  await waitFor(() => expect(mocks.getUserEntitlementsAction).toHaveBeenCalledOnce());
+
+  await act(async () => {
+    serverRead.resolve({ status: "success", message: "", data: staleFreeEntitlements });
+    await serverRead.promise;
+  });
+
+  expect(screen.getByTestId("effective-plan")).toHaveTextContent("free");
+  expect(JSON.parse(window.localStorage.getItem("foxiesdeck:entitlements:user-1") ?? "null"))
+    .toMatchObject({ effectivePlan: "free" });
 });
 
 it("syncs Google Play again when the TWA returns to the foreground", async () => {

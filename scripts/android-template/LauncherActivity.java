@@ -81,7 +81,6 @@ public class LauncherActivity extends Activity {
     private boolean nativeLoadingCardsReceived;
     private boolean nativeLoadingBootstrapReady;
     private boolean nativeLoadingEssentialDataReady;
-    private boolean performanceDiagnosticsEnabledAtLaunch;
     private boolean nativeStartupSnapshotSaved;
     private long nativeLaunchStartedAtMs;
     private long nativeWebViewInitStartedAtMs;
@@ -118,10 +117,6 @@ public class LauncherActivity extends Activity {
         super.onCreate(savedInstanceState);
 
         nativeLaunchStartedAtMs = SystemClock.elapsedRealtime();
-        performanceDiagnosticsEnabledAtLaunch = getSharedPreferences(
-                NATIVE_PERFORMANCE_PREFERENCES,
-                MODE_PRIVATE
-        ).getBoolean(NATIVE_PERFORMANCE_ENABLED, false);
         pendingLaunchIntent = getIntent();
         nativeLoadingTestMode = isNativeLoadingTestIntent(pendingLaunchIntent);
         contentRoot = new FrameLayout(this);
@@ -569,8 +564,7 @@ public class LauncherActivity extends Activity {
     private void persistNativeStartupSnapshot() {
         if (nativeStartupSnapshotSaved
                 || nativeLoadingTestMode
-                || nativeStartupCompletedAtMs == 0L
-                || !performanceDiagnosticsEnabledAtLaunch) {
+                || nativeStartupCompletedAtMs == 0L) {
             return;
         }
 
@@ -766,6 +760,10 @@ public class LauncherActivity extends Activity {
                     .putBoolean(NATIVE_PERFORMANCE_ENABLED, true)
                     .putString(NATIVE_PERFORMANCE_OWNER_HASH, ownerHash)
                     .apply();
+            // Auth/profile restoration can finish after the native overlay.
+            // Capture that first launch as soon as the account context becomes
+            // available instead of losing the measurement forever.
+            runOnUiThread(LauncherActivity.this::persistNativeStartupSnapshot);
         }
 
         @JavascriptInterface

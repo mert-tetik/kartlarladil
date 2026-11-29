@@ -2,6 +2,7 @@
 
 export type AnalyticsEventName =
   | "tutorial_completed"
+  | "tutorial_skipped"
   | "tutorial_card_add_method_selected"
   | "tutorial_cards_added"
   | "onboarding_completed"

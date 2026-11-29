@@ -6,6 +6,7 @@ import {
   isPkceCodeVerifierError,
 } from "@/features/auth/google-oauth-redirects";
 import { recordAppLogin } from "@/features/auth/login-events";
+import { getMobileTutorialPreferences } from "@/features/auth/mobile-auth-paths";
 import { createTranslator } from "@/i18n/dictionaries";
 import { getServerLocale } from "@/i18n/server";
 import { hasSupabaseBrowserConfig } from "@/lib/supabase/config";
@@ -55,7 +56,7 @@ export async function GET(request: NextRequest) {
       ensureUserProfile(supabase, user, { source: "oauth_callback" }),
     ]);
 
-    if (!onboardingCompleted) {
+    if (!onboardingCompleted && !getMobileTutorialPreferences(nextPath)) {
       return NextResponse.redirect(`${origin}/register/preferences?next=${encodeURIComponent(nextPath)}`);
     }
   }

@@ -3,10 +3,16 @@
 import Image from "next/image";
 import { cloneElement, Component } from "react";
 import type { ReactElement, ReactNode } from "react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { MobileAppChoiceScreen } from "@/features/auth/components/mobile-app-choice-screen";
 import { MobileAuthScreen } from "@/features/auth/components/mobile-auth-screen";
+import { MobileIntroScreen } from "@/features/auth/components/mobile-intro-screen";
+import { MobileIntroEyes } from "@/features/auth/components/mobile-intro-eyes";
+import {
+  MobileAuthMascotTransition,
+  type MobileAuthMascotTransitionPhase,
+} from "@/features/auth/components/mobile-auth-mascot-transition";
 import { MobileOnboardingForm } from "@/features/auth/components/mobile-onboarding-form";
 import { MobileSubscriptionOfferScreen } from "@/features/auth/components/mobile-subscription-offer-screen";
 import { MobileResetPasswordForm } from "@/features/auth/components/mobile-reset-password-form";
@@ -16,12 +22,23 @@ import { MobileGoogleAuthLoading } from "@/features/auth/components/mobile-googl
 import {
   GatewayFlowTransition,
   GATEWAY_FLOW_EXIT_DURATION_MS,
+  type GatewayFlowDirection,
   type GatewayFlowPhase,
 } from "@/features/auth/components/gateway-flow-transition";
 import { SERIOUS_LEARNER_EXIT_UNMOUNT_DELAY_MS } from "@/features/auth/serious-learner-animation";
-import { preloadSeriousLearnerAssets } from "@/features/auth/serious-learner-assets";
 import { useAuthSession } from "@/features/auth/auth-client";
-import { MOBILE_GATEWAY_LOGIN_PARAM } from "@/features/auth/mobile-auth-paths";
+import { AUTH_ACTION_IDLE_STATE } from "@/features/auth/auth-types";
+import { completeOnboardingAction } from "@/features/auth/actions";
+import {
+  createMobileTutorialPath,
+  getMobileTutorialPreferences,
+  MOBILE_GATEWAY_LOGIN_PARAM,
+  MOBILE_ONBOARDING_AVATAR_PARAM,
+  MOBILE_ONBOARDING_LANGUAGE_PARAM,
+  MOBILE_ONBOARDING_UI_LOCALE_PARAM,
+  MOBILE_TUTORIAL_PARAM,
+  type MobilePreAuthOnboardingPreferences,
+} from "@/features/auth/mobile-auth-paths";
 import {
   clearGoogleAuthPending,
   GOOGLE_AUTH_PENDING_EVENT,
@@ -30,6 +47,9 @@ import {
 } from "@/features/auth/google-auth-flow";
 import { useSubscription } from "@/features/subscriptions/subscription-client";
 import { shouldKeepMobileGatewayBootstrapVisible } from "@/features/auth/mobile-gateway-bootstrap";
+import { readLandingCardLanguage } from "@/app/components/landing-card-language";
+import { getOnboardingLanguageDefaults } from "@/features/auth/onboarding-defaults";
+import { useDetectedLocale } from "@/i18n/use-detected-locale";
 import {
   initTwaModeStore,
   isInstalledApp,
@@ -40,6 +60,7 @@ import { useTutorialStore } from "@/features/tutorial/tutorial-store";
 import { resetFlowButtonSoundSequence } from "@/lib/flow-button-sound";
 import { skipNextRouteTransitionTo } from "@/lib/route-transition";
 import { cn } from "@/lib/utils";
+import type { LanguageCode } from "@/types/domain";
 
 const BOOTSTRAP_EXIT_DURATION_MS = 320;
 const MIN_ONBOARDING_VISUAL_HEIGHT_RATIO = 0.72;
@@ -87,16 +108,31 @@ function OnboardingBackground({ className }: { className?: string }) {
   );
 }
 
+function GatewayMascotHeader() {
+  return (
+    <div
+      aria-hidden="true"
+      className="mobile-auth-mascot-header__eyes"
+      data-auth-mascot-header
+    >
+      <MobileIntroEyes className="relative size-full" />
+    </div>
+  );
+}
+
 type GatewayShellProps = {
   children: ReactNode;
   isTestMode: boolean;
   transitionKey: string;
   isExiting?: boolean;
+  isInert?: boolean;
   centered?: boolean;
   showBackground?: boolean;
   fullBleed?: boolean;
   transparentBackground?: boolean;
   flowButtonSound?: "auth";
+  transitionDirection?: GatewayFlowDirection;
+  onTransitionCommit?: () => void;
 };
 
 function GatewayShell({
@@ -104,11 +140,14 @@ function GatewayShell({
   isTestMode,
   transitionKey,
   isExiting = false,
+  isInert = false,
   centered = false,
   showBackground = true,
   fullBleed = false,
   transparentBackground = false,
   flowButtonSound,
+  transitionDirection = "forward",
+  onTransitionCommit,
 }: GatewayShellProps) {
   const contentPanelRef = useRef<HTMLDivElement | null>(null);
   const [flowPhase, setFlowPhase] = useState<GatewayFlowPhase>("enter");
@@ -153,12 +192,15 @@ function GatewayShell({
   }, [children, displayedLayout.showBackground]);
 
   const shouldShowOnboardingVisual = displayedLayout.showBackground && !hideOnboardingVisual;
+  const showMascotHeader = flowButtonSound === "auth";
   const transitionedChildren = (
     <GatewayFlowTransition
       forceExit={isExiting}
+      direction={transitionDirection}
       transitionKey={transitionKey}
       onCommit={() => {
         setDisplayedLayout({ centered, showBackground, fullBleed });
+        onTransitionCommit?.();
       }}
       onPhaseChange={setFlowPhase}
     >
@@ -171,6 +213,10 @@ function GatewayShell({
       data-mobile-auth-gateway
       data-gateway-shell-closing={isExiting ? "true" : "false"}
       data-gateway-shell-opaque={transparentBackground ? "false" : "true"}
+      data-auth-mascot-layout={showMascotHeader ? "true" : undefined}
+      data-gateway-flow-direction={transitionDirection}
+      aria-hidden={isInert || undefined}
+      inert={isInert}
       data-tap-vibration="firm"
       data-flow-button-sound={flowButtonSound}
       className={cn(
@@ -185,6 +231,7 @@ function GatewayShell({
         data-gateway-shell-backdrop
         className={cn("pointer-events-none absolute inset-0 z-0", !transparentBackground && "bg-background")}
       />
+      {showMascotHeader ? <GatewayMascotHeader /> : null}
       {(displayedLayout.centered || displayedLayout.fullBleed) && displayedLayout.showBackground ? (
         <OnboardingBackground className="absolute inset-x-0 top-0 z-0 h-1/2" />
       ) : null}
@@ -193,8 +240,16 @@ function GatewayShell({
           <div className="flex h-full w-full justify-center">{transitionedChildren}</div>
         </div>
       ) : displayedLayout.centered ? (
-        <div className="relative z-10 flex h-full w-full items-center justify-center px-6 py-[max(1.5rem,env(safe-area-inset-bottom))]">
-          <div className="flex w-full justify-center">{transitionedChildren}</div>
+        <div className={cn(
+          "relative z-10 flex h-full min-h-0 w-full items-center justify-center px-6",
+          showMascotHeader
+            ? "pt-[max(14rem,calc(env(safe-area-inset-top)+13rem))] pb-[max(1rem,env(safe-area-inset-bottom))]"
+            : "py-[max(1.5rem,env(safe-area-inset-bottom))]",
+        )} data-auth-content-below-mascot={showMascotHeader ? "true" : undefined}>
+          <div className={cn(
+            "flex w-full min-h-0 justify-center",
+            showMascotHeader && "max-h-full overflow-y-auto pb-3",
+          )}>{transitionedChildren}</div>
         </div>
       ) : (
         <div className={cn(
@@ -226,6 +281,8 @@ function GatewayShell({
 
 type GatewayPresenceProps = {
   gateway: ReactElement<GatewayShellProps> | null;
+  isInert: boolean;
+  onTransitionCommit: () => void;
 };
 
 type GatewayPresenceState = {
@@ -290,14 +347,20 @@ class GatewayPresence extends Component<GatewayPresenceProps, GatewayPresenceSta
     const gateway = this.props.gateway ?? this.state.retainedGateway;
     if (!gateway) return null;
 
-    return this.state.isClosing ? cloneElement(gateway, { isExiting: true }) : gateway;
+    const displayedGateway = this.state.isClosing
+      ? cloneElement(gateway, { isExiting: true })
+      : gateway;
+
+    return cloneElement(displayedGateway, {
+      isInert: this.props.isInert,
+      onTransitionCommit: this.props.onTransitionCommit,
+    });
   }
 }
 
 const WEB_CHOICE_KEY = "foxiesdeck:mobile-web-choice";
 const LOGOUT_AUTH_KEY = "foxiesdeck:mobile-logout-auth";
 const LOGOUT_AUTH_EVENT = "foxiesdeck:mobile-logout-auth-requested";
-const MOBILE_LOGIN_TUTORIAL_RESET_KEY = "foxiesdeck:mobile-login-tutorial-reset-requested";
 const MOBILE_LOGIN_LANGUAGE_REFRESH_PARAM = "mobileLanguageRefresh";
 const MOBILE_BREAKPOINT = 1024;
 
@@ -355,13 +418,18 @@ function clearCompletedAuthFlowParams() {
   replaceUrlWithoutQueryParams([
     MOBILE_GATEWAY_LOGIN_PARAM,
     MOBILE_LOGIN_LANGUAGE_REFRESH_PARAM,
+    MOBILE_TUTORIAL_PARAM,
+    MOBILE_ONBOARDING_UI_LOCALE_PARAM,
+    MOBILE_ONBOARDING_LANGUAGE_PARAM,
+    MOBILE_ONBOARDING_AVATAR_PARAM,
     "showOffer",
   ]);
 }
 
 export function MobileAuthGateway({ countryCode }: { countryCode: string | null }) {
-  const { user, clearUser, isSessionReady } = useAuthSession();
-  const { entitlements, isLoading: isEntitlementsLoading } = useSubscription();
+  const detectedLocale = useDetectedLocale();
+  const { user, clearUser, isSessionReady, refreshProfile, updateProfileField } = useAuthSession();
+  const { entitlements } = useSubscription();
   const activateTutorial = useTutorialStore((state) => state.activate);
   const deactivateTutorial = useTutorialStore((state) => state.deactivate);
   const resetTutorial = useTutorialStore((state) => state.reset);
@@ -372,6 +440,7 @@ export function MobileAuthGateway({ countryCode }: { countryCode: string | null 
     searchParams.get(SERIOUS_LEARNER_TEST_PARAM) === "1" ||
     searchParams.get(SERIOUS_LEARNER_TEST_PARAM) === "true";
   const [mounted, setMounted] = useState(false);
+  const [savedLearningLanguageCode, setSavedLearningLanguageCode] = useState<LanguageCode | null>(null);
   const [isMobileViewport, setIsMobileViewport] = useState(getIsMobileViewport);
   const [hasChosenWeb, setHasChosenWeb] = useState(() =>
     isIosMobileTestMode() ? false : readWebChoice(),
@@ -379,12 +448,18 @@ export function MobileAuthGateway({ countryCode }: { countryCode: string | null 
   const [logoutLoginRequested, setLogoutLoginRequested] = useState(false);
   const logoutLoginRequestedRef = useRef(false);
   const [onboardingCompletedInSession, setOnboardingCompletedInSession] = useState(false);
-  const [needsLoginLanguageRefresh, setNeedsLoginLanguageRefresh] = useState(false);
-  const [resumeLoginFlowAfterLanguageRefresh, setResumeLoginFlowAfterLanguageRefresh] = useState(false);
   const [mobileAuthMode, setMobileAuthMode] = useState<
     "google" | "email-login" | "email-register" | "email-reset"
   >("google");
-  const [offerTriggered, setOfferTriggered] = useState(false);
+  const [guestFlowStep, setGuestFlowStep] = useState<"intro" | "onboarding" | "auth">("intro");
+  const [gatewayTransitionDirection, setGatewayTransitionDirection] = useState<GatewayFlowDirection>("forward");
+  const [preAuthBackTarget, setPreAuthBackTarget] = useState<"intro" | "auth">("intro");
+  const [keepOrangeIntroBackground, setKeepOrangeIntroBackground] = useState(false);
+  const [authModeAfterPreAuth, setAuthModeAfterPreAuth] = useState<"google" | "email-register">("google");
+  const [preAuthPreferences, setPreAuthPreferences] = useState<MobilePreAuthOnboardingPreferences | null>(null);
+  const [mascotTransitionPhase, setMascotTransitionPhase] =
+    useState<MobileAuthMascotTransitionPhase | null>(null);
+  const [tutorialProfileSaveFailed, setTutorialProfileSaveFailed] = useState(false);
   const [offerSeen, setOfferSeen] = useState(false);
   const [offerActive, setOfferActive] = useState(false);
   const [offerExitPending, setOfferExitPending] = useState(false);
@@ -401,7 +476,77 @@ export function MobileAuthGateway({ countryCode }: { countryCode: string | null 
   const seriousLearnerTestTimerRef = useRef<number | null>(null);
   const gatewayExitTimerRef = useRef<number | null>(null);
   const authButtonSoundFlowActiveRef = useRef(false);
-  const loginFlowResumeConsumedRef = useRef(false);
+  const tutorialResumeStartedRef = useRef(false);
+  const tutorialResumeFinishedRef = useRef(false);
+  const mascotTransitionPhaseRef = useRef<MobileAuthMascotTransitionPhase | null>(null);
+  const pendingMascotActionRef = useRef<(() => void) | null>(null);
+  const mascotTransitionTimerRef = useRef<number | null>(null);
+
+  function updateMascotTransitionPhase(phase: MobileAuthMascotTransitionPhase | null) {
+    mascotTransitionPhaseRef.current = phase;
+    setMascotTransitionPhase(phase);
+  }
+
+  function clearMascotTransitionTimer() {
+    if (mascotTransitionTimerRef.current === null) return;
+    window.clearTimeout(mascotTransitionTimerRef.current);
+    mascotTransitionTimerRef.current = null;
+  }
+
+  function finishMascotTransition() {
+    if (
+      mascotTransitionPhaseRef.current !== "revealing" &&
+      mascotTransitionPhaseRef.current !== "reverse-revealing"
+    ) return;
+    clearMascotTransitionTimer();
+    updateMascotTransitionPhase(null);
+  }
+
+  function handleMascotCoverComplete() {
+    if (mascotTransitionPhaseRef.current !== "covering") return;
+    clearMascotTransitionTimer();
+    updateMascotTransitionPhase("covered");
+    const pendingAction = pendingMascotActionRef.current;
+    pendingMascotActionRef.current = null;
+    pendingAction?.();
+  }
+
+  function handleMascotDestinationReady() {
+    const isBackwardReveal = mascotTransitionPhaseRef.current === "reverse-covering";
+    if (mascotTransitionPhaseRef.current === "covered") {
+      updateMascotTransitionPhase("revealing");
+    } else if (isBackwardReveal) {
+      updateMascotTransitionPhase("reverse-revealing");
+    } else {
+      return;
+    }
+    clearMascotTransitionTimer();
+    const revealDuration = isBackwardReveal ? 850 : 700;
+    mascotTransitionTimerRef.current = window.setTimeout(finishMascotTransition, revealDuration);
+  }
+
+  function runWithMascotTransition(action: () => void, direction: GatewayFlowDirection = "forward") {
+    if (mascotTransitionPhaseRef.current !== null) return;
+    setKeepOrangeIntroBackground(true);
+    setGatewayTransitionDirection(direction);
+
+    if (direction === "backward") {
+      pendingMascotActionRef.current = null;
+      updateMascotTransitionPhase("reverse-covering");
+      action();
+      return;
+    }
+
+    pendingMascotActionRef.current = action;
+    updateMascotTransitionPhase("covering");
+    mascotTransitionTimerRef.current = window.setTimeout(handleMascotCoverComplete, 850);
+  }
+
+  useEffect(() => () => {
+    if (mascotTransitionTimerRef.current !== null) {
+      window.clearTimeout(mascotTransitionTimerRef.current);
+    }
+  }, []);
 
   const navigateHomeWithoutEntrance = useCallback(() => {
     const currentUrl = new URL(window.location.href);
@@ -415,8 +560,25 @@ export function MobileAuthGateway({ countryCode }: { countryCode: string | null 
     router.replace("/");
   }, [router]);
 
+  const finishMobileTutorialLogin = useCallback(() => {
+    if (tutorialResumeFinishedRef.current) return;
+    tutorialResumeFinishedRef.current = true;
+
+    resetTutorial();
+    activateTutorial();
+    setOnboardingCompletedInSession(true);
+    setOfferSeen(true);
+    setOfferActive(false);
+    setOfferExitPending(false);
+    setGatewayExitPending(false);
+    tutorialResumeStartedRef.current = true;
+    clearCompletedAuthFlowParams();
+    navigateHomeWithoutEntrance();
+  }, [activateTutorial, navigateHomeWithoutEntrance, resetTutorial]);
+
   useEffect(() => {
     setMounted(true);
+    setSavedLearningLanguageCode(readLandingCardLanguage());
     initTwaModeStore();
 
     function handleResize() {
@@ -430,20 +592,23 @@ export function MobileAuthGateway({ countryCode }: { countryCode: string | null 
       logoutLoginRequestedRef.current = true;
       setLogoutLoginRequested(true);
       setMobileAuthMode("google");
+      setGuestFlowStep("auth");
+      setPreAuthPreferences(null);
+      setAuthModeAfterPreAuth("google");
       clearGoogleAuthPending();
       setIsGoogleAuthCompleting(false);
       setOfferActive(false);
       setOfferExitPending(false);
-      setOfferTriggered(false);
       setOfferSeen(false);
       setGatewayExitPending(false);
       setOnboardingCompletedInSession(false);
-      setNeedsLoginLanguageRefresh(false);
+      setTutorialProfileSaveFailed(false);
+      tutorialResumeStartedRef.current = false;
+      tutorialResumeFinishedRef.current = false;
       if (gatewayExitTimerRef.current !== null) {
         window.clearTimeout(gatewayExitTimerRef.current);
         gatewayExitTimerRef.current = null;
       }
-      window.sessionStorage.removeItem(MOBILE_LOGIN_TUTORIAL_RESET_KEY);
     }
 
     window.addEventListener("resize", handleResize);
@@ -489,15 +654,17 @@ export function MobileAuthGateway({ countryCode }: { countryCode: string | null 
   const hasCompletedOnboarding = Boolean(
     user?.profile.onboardingCompleted || onboardingCompletedInSession,
   );
+  const isMobileTutorialAuthReturn = searchParams.get(MOBILE_TUTORIAL_PARAM) === "1";
   const needsOnboarding = Boolean(user && !hasCompletedOnboarding);
   const isAlreadySubscribed =
     entitlements?.effectivePlan != null && entitlements.effectivePlan !== "free";
-  const isOfferTriggered = searchParams.get("showOffer") === "1" || offerTriggered;
+  const isOfferTriggered = searchParams.get("showOffer") === "1";
   const isRankUpTestMode = searchParams.get("rank-up-test") === "1" || searchParams.get("rank-up-test") === "true";
   const isOfferEligible = Boolean(
     user &&
     hasCompletedOnboarding &&
     !offerSeen &&
+    !isMobileTutorialAuthReturn &&
     isOfferTriggered &&
     !isAlreadySubscribed,
   );
@@ -505,7 +672,7 @@ export function MobileAuthGateway({ countryCode }: { countryCode: string | null 
   const shouldRefreshLoginLanguages = Boolean(
     user &&
     hasCompletedOnboarding &&
-    (needsLoginLanguageRefresh || searchParams.get(MOBILE_LOGIN_LANGUAGE_REFRESH_PARAM) === "1"),
+    searchParams.get(MOBILE_LOGIN_LANGUAGE_REFRESH_PARAM) === "1",
   );
   const isMobileResetPasswordPath = pathname === MOBILE_RESET_PASSWORD_PATH;
   const isMobileUpdatePasswordPath = pathname === MOBILE_UPDATE_PASSWORD_PATH;
@@ -516,6 +683,25 @@ export function MobileAuthGateway({ countryCode }: { countryCode: string | null 
     pathname === "/login" &&
     (loginMessage.includes("code verifier") || loginMessage.includes("pkce"));
   const shouldOpenMobileGatewayLogin = searchParams.get(MOBILE_GATEWAY_LOGIN_PARAM) === "1";
+  const searchParamsKey = searchParams.toString();
+  const mobileTutorialPreferences = useMemo(
+    () => getMobileTutorialPreferences(`${pathname}?${searchParamsKey}`),
+    [pathname, searchParamsKey],
+  );
+  const authOnboardingPreferences = preAuthPreferences ?? mobileTutorialPreferences;
+  const isDirectAuthEntry =
+    pathname === "/login" ||
+    pathname === "/register" ||
+    shouldOpenMobileGatewayLogin ||
+    logoutLoginRequested;
+  const activeGuestFlowStep = isDirectAuthEntry ? "auth" : guestFlowStep;
+  const mobileAuthNextPath = createMobileTutorialPath(preAuthPreferences);
+  const learningLanguageCode =
+    preAuthPreferences?.preferredLanguageCode ??
+    mobileTutorialPreferences?.preferredLanguageCode ??
+    user?.profile.preferredLanguageCode ??
+    savedLearningLanguageCode ??
+    getOnboardingLanguageDefaults(countryCode, detectedLocale).preferredLanguageCode;
   const hasNativeGoogleAuthCallback =
     searchParams.has("nativeAuthCode") || searchParams.has("nativeAuthError");
   const isGoogleAuthHandoffPending = isGoogleAuthCompleting || hasNativeGoogleAuthCallback;
@@ -535,12 +721,71 @@ export function MobileAuthGateway({ countryCode }: { countryCode: string | null 
   }, [mounted, shouldOpenMobileGatewayLogin, user]);
 
   useEffect(() => {
-    if (!mounted || !user || needsOnboarding) return;
+    if (!mounted || !user || !isMobileTutorialAuthReturn || tutorialResumeStartedRef.current) return;
 
-    setNeedsLoginLanguageRefresh(
-      window.sessionStorage.getItem(MOBILE_LOGIN_TUTORIAL_RESET_KEY) === "1",
-    );
-  }, [mounted, user, needsOnboarding]);
+    tutorialResumeStartedRef.current = true;
+    if (!mobileTutorialPreferences) {
+      if (user.profile.onboardingCompleted) finishMobileTutorialLogin();
+      return;
+    }
+
+    const formData = new FormData();
+    formData.set("preferredUiLocale", mobileTutorialPreferences.preferredUiLocale);
+    formData.set("preferredLanguageCode", mobileTutorialPreferences.preferredLanguageCode);
+    formData.set("preferredTier", "all");
+    formData.set("profilePictureIndex", String(mobileTutorialPreferences.profilePictureIndex));
+    formData.set("skipRedirect", "on");
+
+    void completeOnboardingAction(AUTH_ACTION_IDLE_STATE, formData)
+      .then((result) => {
+        if (result.status !== "success") {
+          if (user.profile.onboardingCompleted) {
+            updateProfileField({
+              preferredUiLocale: mobileTutorialPreferences.preferredUiLocale,
+              preferredLanguageCode: mobileTutorialPreferences.preferredLanguageCode,
+              preferredTier: "all",
+              profilePictureIndex: mobileTutorialPreferences.profilePictureIndex,
+            });
+            finishMobileTutorialLogin();
+          } else {
+            setTutorialProfileSaveFailed(true);
+          }
+          return;
+        }
+
+        updateProfileField({
+          preferredUiLocale: mobileTutorialPreferences.preferredUiLocale,
+          preferredLanguageCode: mobileTutorialPreferences.preferredLanguageCode,
+          preferredTier: "all",
+          profilePictureIndex: mobileTutorialPreferences.profilePictureIndex,
+          onboardingCompleted: true,
+        });
+        void refreshProfile().catch(() => undefined);
+        finishMobileTutorialLogin();
+      })
+      .catch(() => {
+        if (user.profile.onboardingCompleted) {
+          updateProfileField({
+            preferredUiLocale: mobileTutorialPreferences.preferredUiLocale,
+            preferredLanguageCode: mobileTutorialPreferences.preferredLanguageCode,
+            preferredTier: "all",
+            profilePictureIndex: mobileTutorialPreferences.profilePictureIndex,
+          });
+          finishMobileTutorialLogin();
+          return;
+        }
+
+        setTutorialProfileSaveFailed(true);
+      });
+  }, [
+    finishMobileTutorialLogin,
+    isMobileTutorialAuthReturn,
+    mobileTutorialPreferences,
+    mounted,
+    refreshProfile,
+    updateProfileField,
+    user,
+  ]);
 
   useEffect(() => {
     if (!isSeriousLearnerTestMode) return;
@@ -569,37 +814,12 @@ export function MobileAuthGateway({ countryCode }: { countryCode: string | null 
   }, [isOfferEligible]);
 
   useEffect(() => {
-    if (!resumeLoginFlowAfterLanguageRefresh || loginFlowResumeConsumedRef.current) return;
-    if (isOfferTriggered && isEntitlementsLoading) return;
-    if (isOfferEligible || offerActive) return;
-
-    loginFlowResumeConsumedRef.current = true;
-    setOfferSeen(true);
-    setOfferTriggered(false);
-    setOfferActive(false);
-    activateTutorial();
-    setResumeLoginFlowAfterLanguageRefresh(false);
-    navigateHomeWithoutEntrance();
-  }, [
-    activateTutorial,
-    isEntitlementsLoading,
-    isOfferEligible,
-    isOfferTriggered,
-    navigateHomeWithoutEntrance,
-    offerActive,
-    resumeLoginFlowAfterLanguageRefresh,
-  ]);
-
-  useEffect(() => {
     if (!user || offerSeen || isAlreadySubscribed) {
       setOfferActive(false);
     }
     if (!user) {
       deactivateTutorial();
       setOnboardingCompletedInSession(false);
-      setNeedsLoginLanguageRefresh(false);
-      setResumeLoginFlowAfterLanguageRefresh(false);
-      setOfferTriggered(false);
       setOfferSeen(false);
       setOfferExitPending(false);
       setGatewayExitPending(false);
@@ -615,6 +835,14 @@ export function MobileAuthGateway({ countryCode }: { countryCode: string | null 
 
   const shouldShowOffer = !isAlreadySubscribed && (isOfferEligible || offerActive);
   const shouldRenderOffer = Boolean(user && (shouldShowOffer || offerExitPending));
+  const shouldWaitForTutorialProfileSave = Boolean(
+    mounted &&
+    user &&
+    isMobileTutorialAuthReturn &&
+    mobileTutorialPreferences &&
+    !tutorialResumeFinishedRef.current &&
+    !tutorialProfileSaveFailed,
+  );
 
   const isPublicMobilePath = PUBLIC_MOBILE_PATHS.some(
     (path) => pathname === path || pathname.startsWith(`${path}/`),
@@ -634,21 +862,12 @@ export function MobileAuthGateway({ countryCode }: { countryCode: string | null 
       needsAuth ||
       needsOnboarding ||
       shouldRefreshLoginLanguages ||
-      resumeLoginFlowAfterLanguageRefresh ||
       shouldShowOffer ||
       isMobileResetPasswordPath ||
       isMobileUpdatePasswordPath ||
       isMobilePasswordRecoveryPath ||
       isMobilePasswordRecoveryError
     ));
-
-  useEffect(() => {
-    if (!mounted || !isMobileViewport || isPublicMobilePath || (!needsAuth && !needsOnboarding)) return;
-
-    // Warm the offer art while the user is signing in/onboarding. This is
-    // deliberately detached from navigation so it can never block Continue.
-    void preloadSeriousLearnerAssets();
-  }, [isMobileViewport, isPublicMobilePath, mounted, needsAuth, needsOnboarding]);
 
   const isAuthButtonSoundFlowActive = Boolean(
     showGateway &&
@@ -708,28 +927,98 @@ export function MobileAuthGateway({ countryCode }: { countryCode: string | null 
   }
 
   function handleOnboardingComplete() {
-    window.sessionStorage.removeItem(MOBILE_LOGIN_TUTORIAL_RESET_KEY);
-    // Prepare a fresh tutorial, but do not display it above the subscription offer.
-    resetTutorial();
-    loginFlowResumeConsumedRef.current = false;
-    setOnboardingCompletedInSession(true);
-    setOfferTriggered(true);
-    setOfferSeen(false);
-    setOfferActive(!isAlreadySubscribed);
-    setResumeLoginFlowAfterLanguageRefresh(true);
-    clearCompletedAuthFlowParams();
+    runWithMascotTransition(finishMobileTutorialLogin);
   }
 
   function handleLoginLanguageRefreshComplete() {
-    window.sessionStorage.removeItem(MOBILE_LOGIN_TUTORIAL_RESET_KEY);
-    loginFlowResumeConsumedRef.current = false;
-    setNeedsLoginLanguageRefresh(false);
-    setResumeLoginFlowAfterLanguageRefresh(true);
-    setOfferTriggered(true);
-    setOfferSeen(false);
-    setOfferActive(!isAlreadySubscribed);
-    resetTutorial();
-    clearCompletedAuthFlowParams();
+    runWithMascotTransition(finishMobileTutorialLogin);
+  }
+
+  function handleStartLearning() {
+    runWithMascotTransition(() => {
+      setPreAuthPreferences(null);
+      setPreAuthBackTarget("intro");
+      setAuthModeAfterPreAuth("google");
+      setGuestFlowStep("onboarding");
+    });
+  }
+
+  function handleIntroLogin() {
+    setGatewayTransitionDirection("forward");
+    setPreAuthPreferences(null);
+    setMobileAuthMode("google");
+    setAuthModeAfterPreAuth("google");
+    setGuestFlowStep("auth");
+  }
+
+  function handleAuthModeChange(mode: "google" | "email-login" | "email-register" | "email-reset") {
+    if (mode === mobileAuthMode) return;
+    const isBackwardModeChange =
+      mode === "google" ||
+      (mode === "email-login" && (mobileAuthMode === "email-reset" || mobileAuthMode === "email-register"));
+    setGatewayTransitionDirection(isBackwardModeChange ? "backward" : "forward");
+    setMobileAuthMode(mode);
+  }
+
+  function handleAuthBack() {
+    if (mobileAuthMode !== "google") {
+      handleAuthModeChange(mobileAuthMode === "email-reset" ? "email-login" : "google");
+      return;
+    }
+
+    if (authOnboardingPreferences) {
+      setGatewayTransitionDirection("backward");
+      setPreAuthPreferences(authOnboardingPreferences);
+      setGuestFlowStep("onboarding");
+      return;
+    }
+
+    setGatewayTransitionDirection("backward");
+    setPreAuthPreferences(null);
+    setGuestFlowStep("intro");
+    setLogoutLoginRequested(false);
+    if (pathname !== "/" || shouldOpenMobileGatewayLogin || logoutLoginRequested) {
+      skipNextRouteTransitionTo("/");
+      router.replace("/");
+    }
+  }
+
+  function handlePreAuthOnboardingBack() {
+    if (preAuthBackTarget === "auth") {
+      setGatewayTransitionDirection("backward");
+      setGuestFlowStep("auth");
+      return;
+    }
+
+    runWithMascotTransition(() => {
+      setPreAuthPreferences(null);
+      setGuestFlowStep("intro");
+    }, "backward");
+  }
+
+  function handleRouteBack() {
+    if (window.history.length > 1) {
+      router.back();
+      return;
+    }
+
+    router.replace("/");
+  }
+
+  function handleRegistrationRequest() {
+    setGatewayTransitionDirection("forward");
+    setPreAuthBackTarget("auth");
+    setAuthModeAfterPreAuth("email-register");
+    setGuestFlowStep("onboarding");
+  }
+
+  function handlePreAuthOnboardingComplete(preferences?: MobilePreAuthOnboardingPreferences) {
+    if (!preferences) return;
+    setGatewayTransitionDirection("forward");
+    setPreAuthPreferences(preferences);
+    setMobileAuthMode(authModeAfterPreAuth);
+    setAuthModeAfterPreAuth("google");
+    setGuestFlowStep("auth");
   }
 
   function handleContinueFree() {
@@ -754,14 +1043,12 @@ export function MobileAuthGateway({ countryCode }: { countryCode: string | null 
     if (gatewayExitTimerRef.current !== null) return;
 
     activateTutorial();
-    setResumeLoginFlowAfterLanguageRefresh(false);
     setOfferExitPending(true);
     setGatewayExitPending(true);
     gatewayExitTimerRef.current = window.setTimeout(() => {
       gatewayExitTimerRef.current = null;
       setOfferSeen(true);
       setOfferActive(false);
-      setOfferTriggered(false);
       setOfferExitPending(false);
       setGatewayExitPending(false);
       navigateHomeWithoutEntrance();
@@ -780,22 +1067,46 @@ export function MobileAuthGateway({ countryCode }: { countryCode: string | null 
     if (isForcedMobileLogin) {
       gateway = (
         <GatewayShell
-          centered={mobileAuthMode !== "google"}
+          centered
           flowButtonSound="auth"
           isTestMode={isTestMode}
-          showBackground={mobileAuthMode === "google"}
+          showBackground={false}
+          transparentBackground
+          transitionDirection={gatewayTransitionDirection}
           transitionKey={`auth-${mobileAuthMode}`}
         >
-          <MobileAuthScreen mode={mobileAuthMode} onModeChange={setMobileAuthMode} />
+          <MobileAuthScreen
+            mode={mobileAuthMode}
+            nextPath={mobileAuthNextPath}
+            learningLanguageCode={learningLanguageCode}
+            onBack={handleAuthBack}
+            onRequestRegistration={preAuthPreferences ? undefined : handleRegistrationRequest}
+            onModeChange={handleAuthModeChange}
+          />
         </GatewayShell>
       );
     } else if ((isGoogleAuthCompleting || hasNativeGoogleAuthCallback || isAuthSessionPending) && needsAuth) {
       gateway = (
         <GatewayShell
           centered
+          flowButtonSound="auth"
           isTestMode={isTestMode}
           showBackground={false}
+          transparentBackground
           transitionKey="google-auth-completing"
+        >
+          <MobileGoogleAuthLoading />
+        </GatewayShell>
+      );
+    } else if (shouldWaitForTutorialProfileSave) {
+      gateway = (
+        <GatewayShell
+          centered
+          flowButtonSound="auth"
+          isTestMode={isTestMode}
+          showBackground={false}
+          transparentBackground
+          transitionKey="tutorial-profile-save"
         >
           <MobileGoogleAuthLoading />
         </GatewayShell>
@@ -804,8 +1115,10 @@ export function MobileAuthGateway({ countryCode }: { countryCode: string | null 
       gateway = (
         <GatewayShell
           centered
+          flowButtonSound="auth"
           isTestMode={isTestMode}
           showBackground={false}
+          transparentBackground
           transitionKey="mobile-password-recovery"
         >
           <MobilePasswordRecoveryLoading />
@@ -815,8 +1128,10 @@ export function MobileAuthGateway({ countryCode }: { countryCode: string | null 
       gateway = (
         <GatewayShell
           centered
+          flowButtonSound="auth"
           isTestMode={isTestMode}
           showBackground={false}
+          transparentBackground
           transitionKey="mobile-reset-password"
         >
           <MobileResetPasswordForm
@@ -829,8 +1144,10 @@ export function MobileAuthGateway({ countryCode }: { countryCode: string | null 
       gateway = (
         <GatewayShell
           centered
+          flowButtonSound="auth"
           isTestMode={isTestMode}
           showBackground={false}
+          transparentBackground
           transitionKey="mobile-update-password"
         >
           <MobileUpdatePasswordForm
@@ -862,12 +1179,16 @@ export function MobileAuthGateway({ countryCode }: { countryCode: string | null 
           centered
           flowButtonSound="auth"
           showBackground={false}
+          transparentBackground
+          transitionDirection={gatewayTransitionDirection}
           transitionKey="login-language-refresh"
         >
           <MobileOnboardingForm
             countryCode={countryCode}
             mode="login-language-refresh"
+            onBack={handleRouteBack}
             onComplete={handleLoginLanguageRefreshComplete}
+            reserveMascotHeader
           />
         </GatewayShell>
       );
@@ -886,18 +1207,41 @@ export function MobileAuthGateway({ countryCode }: { countryCode: string | null 
           />
         </GatewayShell>
       );
-    } else if (resumeLoginFlowAfterLanguageRefresh) {
+    } else if (needsAuth && isSessionReady && activeGuestFlowStep === "intro") {
+      gateway = (
+        <GatewayShell
+          fullBleed
+          isTestMode={isTestMode}
+          showBackground={false}
+          transitionDirection={gatewayTransitionDirection}
+          transitionKey="mobile-intro"
+        >
+          <MobileIntroScreen onStartLearning={handleStartLearning} onLogin={handleIntroLogin} />
+        </GatewayShell>
+      );
+    } else if (needsAuth && isSessionReady && activeGuestFlowStep === "onboarding") {
       gateway = (
         <GatewayShell
           centered
+          flowButtonSound="auth"
           isTestMode={isTestMode}
           showBackground={false}
-          transitionKey="post-auth-flow-resume"
+          transparentBackground
+          transitionDirection={gatewayTransitionDirection}
+          transitionKey="pre-auth-onboarding"
         >
-          <MobilePasswordRecoveryLoading />
+          <MobileOnboardingForm
+            countryCode={countryCode}
+            mode="pre-auth"
+            initialStep={authOnboardingPreferences ? "picture" : "native"}
+            initialPreferences={authOnboardingPreferences ?? undefined}
+            onBack={handlePreAuthOnboardingBack}
+            onComplete={handlePreAuthOnboardingComplete}
+            reserveMascotHeader
+          />
         </GatewayShell>
       );
-    } else if (isIosTestMode && !hasChosenWeb) {
+    } else if (isIosTestMode && !hasChosenWeb && !isMobileTutorialAuthReturn) {
       gateway = (
       <GatewayShell isTestMode={isTestMode} transitionKey="app-choice">
         <MobileAppChoiceScreen
@@ -913,12 +1257,19 @@ export function MobileAuthGateway({ countryCode }: { countryCode: string | null 
         centered
         flowButtonSound="auth"
         showBackground={false}
+        transparentBackground
+        transitionDirection={gatewayTransitionDirection}
         transitionKey="onboarding"
       >
-        <MobileOnboardingForm countryCode={countryCode} onComplete={handleOnboardingComplete} />
+        <MobileOnboardingForm
+          countryCode={countryCode}
+          onBack={handleRouteBack}
+          onComplete={handleOnboardingComplete}
+          reserveMascotHeader
+        />
       </GatewayShell>
       );
-    } else if (!isInstalled && !hasChosenWeb) {
+    } else if (!isInstalled && !hasChosenWeb && !isMobileTutorialAuthReturn) {
       gateway = (
       <GatewayShell isTestMode={isTestMode} transitionKey="app-choice">
         <MobileAppChoiceScreen onContinueOnWeb={handleContinueOnWeb} />
@@ -928,20 +1279,86 @@ export function MobileAuthGateway({ countryCode }: { countryCode: string | null 
       gateway = (
         <GatewayShell
           isTestMode={isTestMode}
-          centered={mobileAuthMode !== "google"}
+          centered
           flowButtonSound="auth"
-          showBackground={mobileAuthMode === "google"}
+          showBackground={false}
+          transparentBackground
+          transitionDirection={gatewayTransitionDirection}
           transitionKey={`auth-${mobileAuthMode}`}
         >
-          <MobileAuthScreen mode={mobileAuthMode} onModeChange={setMobileAuthMode} />
+          <MobileAuthScreen
+            mode={mobileAuthMode}
+            nextPath={mobileAuthNextPath}
+            learningLanguageCode={learningLanguageCode}
+            onBack={handleAuthBack}
+            onRequestRegistration={preAuthPreferences ? undefined : handleRegistrationRequest}
+            onModeChange={handleAuthModeChange}
+          />
         </GatewayShell>
       );
     }
   }
 
+  const hasGatewayDestination = gateway !== null;
+  useEffect(() => {
+    if (mascotTransitionPhase !== "covered" || hasGatewayDestination) return;
+
+    const destinationReadyTimer = window.setTimeout(() => {
+      if (mascotTransitionPhaseRef.current !== "covered") return;
+      mascotTransitionPhaseRef.current = "revealing";
+      setMascotTransitionPhase("revealing");
+      mascotTransitionTimerRef.current = window.setTimeout(() => {
+        if (mascotTransitionPhaseRef.current !== "revealing") return;
+        mascotTransitionPhaseRef.current = null;
+        setMascotTransitionPhase(null);
+        mascotTransitionTimerRef.current = null;
+      }, 700);
+    }, 50);
+
+    return () => window.clearTimeout(destinationReadyTimer);
+  }, [hasGatewayDestination, mascotTransitionPhase]);
+
+  const shouldKeepIntroBackground = Boolean(
+    gateway &&
+    !isPublicMobilePath &&
+    !isRankUpTestMode &&
+    !isSeriousLearnerTestMode &&
+    !shouldRenderOffer &&
+    (
+      needsAuth ||
+      needsOnboarding ||
+      isForcedMobileLogin ||
+      logoutLoginRequested ||
+      shouldRefreshLoginLanguages ||
+      isMobileResetPasswordPath ||
+      isMobileUpdatePasswordPath ||
+      isMobilePasswordRecoveryPath ||
+      isMobilePasswordRecoveryError
+    ),
+  );
+
   return (
     <>
-      <GatewayPresence gateway={gateway as ReactElement<GatewayShellProps> | null} />
+      {shouldKeepIntroBackground ? (
+        <MobileIntroScreen
+          backgroundOnly
+          keepOrangeBackground={keepOrangeIntroBackground || shouldKeepIntroBackground}
+          onStartLearning={() => undefined}
+          onLogin={() => undefined}
+        />
+      ) : null}
+      <GatewayPresence
+        gateway={gateway as ReactElement<GatewayShellProps> | null}
+        isInert={mascotTransitionPhase !== null}
+        onTransitionCommit={handleMascotDestinationReady}
+      />
+      {mascotTransitionPhase ? (
+        <MobileAuthMascotTransition
+          phase={mascotTransitionPhase}
+          onCoverComplete={handleMascotCoverComplete}
+          onRevealComplete={finishMascotTransition}
+        />
+      ) : null}
       {isPublicMobilePath || isNativeShell || isForcedMobileLogin || bootstrapPhase === "hidden" ? null : (
         <MobileGatewayBootstrap phase={bootstrapPhase} />
       )}

@@ -21,7 +21,10 @@ import { DEFAULT_AUTH_REDIRECT, getSafeNextPath } from "@/features/auth/auth-red
 import { ensureUserProfile, getRequestOrigin } from "@/features/auth/auth-session";
 import { getGoogleOAuthRedirectTo } from "@/features/auth/google-oauth-redirects";
 import { recordAppLogin } from "@/features/auth/login-events";
-import { MOBILE_GATEWAY_LOGIN_HREF } from "@/features/auth/mobile-auth-paths";
+import {
+  getMobileTutorialPreferences,
+  MOBILE_GATEWAY_LOGIN_HREF,
+} from "@/features/auth/mobile-auth-paths";
 import { createTranslator } from "@/i18n/dictionaries";
 import { getServerLocale } from "@/i18n/server";
 import { getUserEntitlementsOrNull } from "@/features/subscriptions/subscription-service";
@@ -93,7 +96,7 @@ export async function loginAction(_state: AuthActionState, formData: FormData): 
     await recordAppLogin(user.id);
     const { onboardingCompleted } = await ensureUserProfile(supabase, user, { source: "password_login" });
 
-    if (!onboardingCompleted) {
+    if (!onboardingCompleted && !getMobileTutorialPreferences(nextPath)) {
       redirect(`/register/preferences?next=${encodeURIComponent(nextPath)}`);
     }
   }
@@ -146,6 +149,9 @@ export async function registerAction(_state: AuthActionState, formData: FormData
       source: "password_signup",
     });
     revalidatePath("/", "layout");
+    if (getMobileTutorialPreferences(nextPath)) {
+      redirect(nextPath);
+    }
     redirect(`/register/preferences?next=${encodeURIComponent(nextPath)}`);
   }
 

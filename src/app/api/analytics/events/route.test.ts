@@ -105,6 +105,7 @@ describe("analytics events route", () => {
   it.each([
     "pricing_page_viewed",
     "pricing_subscription_details_opened",
+    "tutorial_skipped",
     "onboarding_completed",
     "app_opened",
     "first_card_added",

@@ -4,7 +4,7 @@ import OpenAI from "openai";
 const LOCALES = ["de", "ru", "fr", "es", "it", "pt", "nl", "pl", "ar", "ja", "ko", "zh-CN"];
 
 const SOURCE = {
-  "limit.activeCardLimitDescription": "The free plan allows up to 20 active cards at a time. Remove an existing card or upgrade your plan to add a new one.",
+  "limit.activeCardLimitDescription": "The free plan allows up to 50 active cards at a time. Remove an existing card or upgrade your plan to add a new one.",
   "limit.activeCardLimitTitle": "Active card quota full",
   "limit.aiDailyLimitDescription": "You’ve used all 10 AI messages included in the free plan for today. Come back tomorrow or upgrade your plan to send more.",
   "limit.aiDailyLimitTitle": "Daily AI message quota full",

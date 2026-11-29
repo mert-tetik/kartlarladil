@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { getTwaMode } from "@/features/install-app/twa-mode";
+import { scheduleAfterStartupIdle } from "@/lib/startup-idle-work";
 import {
   getAssetsRequiringCache,
   getCriticalImageAssets,
@@ -33,8 +34,8 @@ export function AppImageCacheGate() {
     if (testMode) {
       // Keep the visual test gate mounted indefinitely. In particular, do not
       // start caching or the normal exit timer while this URL mode is active.
-      setPhase("loading");
-      return;
+      const testModeTimer = window.setTimeout(() => setPhase("loading"), 0);
+      return () => window.clearTimeout(testModeTimer);
     }
 
     // The TWA launch loader is rendered natively before WebView starts. Keep
@@ -46,40 +47,43 @@ export function AppImageCacheGate() {
 
     let cancelled = false;
     let cancelBackgroundCache: (() => void) | undefined;
-    void Promise.resolve().then(async () => {
-      if (cancelled) return;
+    const cancelStartupWork = scheduleAfterStartupIdle(() => {
+      void Promise.resolve().then(async () => {
+        if (cancelled) return;
 
-      const criticalCachePromise = prepareCriticalImageCache(() => undefined);
-      const cacheResultPromise = criticalCachePromise
-        .then((manifest) => ({ kind: "complete" as const, manifest }))
-        .catch(() => ({ kind: "failed" as const, manifest: null }));
-      const gateResult = await Promise.race([
-        cacheResultPromise,
-        wait(MAX_CACHE_GATE_DURATION_MS).then(() => ({
-          kind: "timed-out" as const,
-          manifest: null,
-        })),
-      ]);
+        const criticalCachePromise = prepareCriticalImageCache(() => undefined);
+        const cacheResultPromise = criticalCachePromise
+          .then((manifest) => ({ kind: "complete" as const, manifest }))
+          .catch(() => ({ kind: "failed" as const, manifest: null }));
+        const gateResult = await Promise.race([
+          cacheResultPromise,
+          wait(MAX_CACHE_GATE_DURATION_MS).then(() => ({
+            kind: "timed-out" as const,
+            manifest: null,
+          })),
+        ]);
 
-      if (cancelled) return;
+        if (cancelled) return;
 
-      if (gateResult.manifest) {
-        cancelBackgroundCache = scheduleBackgroundImageCache(gateResult.manifest);
-      } else if (gateResult.kind === "timed-out") {
-        // Critical caching may still finish after the gate closes. Start the
-        // full cache only then, so the two cache jobs never compete at launch.
-        void criticalCachePromise
-          .then((manifest) => {
-            if (!cancelled && manifest) {
-              cancelBackgroundCache = scheduleBackgroundImageCache(manifest);
-            }
-          })
-          .catch(() => undefined);
-      }
-    });
+        if (gateResult.manifest) {
+          cancelBackgroundCache = scheduleBackgroundImageCache(gateResult.manifest);
+        } else if (gateResult.kind === "timed-out") {
+          // Critical caching may still finish after the gate closes. Start the
+          // full cache only then, so the two cache jobs never compete at launch.
+          void criticalCachePromise
+            .then((manifest) => {
+              if (!cancelled && manifest) {
+                cancelBackgroundCache = scheduleBackgroundImageCache(manifest);
+              }
+            })
+            .catch(() => undefined);
+        }
+      });
+    }, { waitForNativeStartup: getTwaMode() });
 
     return () => {
       cancelled = true;
+      cancelStartupWork();
       cancelBackgroundCache?.();
     };
   }, []);

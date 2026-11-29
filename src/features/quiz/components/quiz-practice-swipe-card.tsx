@@ -53,7 +53,7 @@ export function QuizPracticeSwipeCard({
   const [exitDurationMs, setExitDurationMs] = useState(EXIT_DURATION_MS);
   const [grammarDetailsOpen, setGrammarDetailsOpen] = useState(false);
   const startRef = useRef<{ pointerId: number; x: number; y: number; time: number } | null>(null);
-  const faceDownPointerRef = useRef<{ pointerId: number; x: number; y: number } | null>(null);
+  const faceDownPointerRef = useRef<{ pointerId: number } | null>(null);
   const suppressRevealClickRef = useRef(false);
   const lockedRef = useRef(false);
   const timerRef = useRef<number | null>(null);
@@ -116,8 +116,6 @@ export function QuizPracticeSwipeCard({
     if (!isRevealed) {
       faceDownPointerRef.current = {
         pointerId: event.pointerId,
-        x: event.clientX,
-        y: event.clientY,
       };
       suppressRevealClickRef.current = false;
       try {
@@ -153,9 +151,8 @@ export function QuizPracticeSwipeCard({
     const faceDownPointer = faceDownPointerRef.current;
     if (faceDownPointer?.pointerId === event.pointerId) {
       faceDownPointerRef.current = null;
-      const movedX = event.clientX - faceDownPointer.x;
-      const movedY = event.clientY - faceDownPointer.y;
-      suppressRevealClickRef.current = Math.hypot(movedX, movedY) > 8;
+      suppressRevealClickRef.current = true;
+      revealCard();
       return;
     }
 

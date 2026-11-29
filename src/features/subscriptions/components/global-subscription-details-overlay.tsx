@@ -4,28 +4,18 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import Image from "next/image";
 import Link from "next/link";
-import {
-  BookOpen,
-  ChevronDown,
-  Gamepad2,
-  Layers,
-  MessageCircle,
-  MessagesSquare,
-  Palette,
-  ScanText,
-  X,
-  type LucideIcon,
-} from "lucide-react";
+import { X } from "lucide-react";
 import { Button, buttonClassName } from "@/components/ui/button";
 import { SuperWaterText } from "@/components/super-water-text";
 import { useAppMessage } from "@/components/app-message-provider";
 import {
   SUBSCRIPTION_DETAILS_EXIT_DURATION_MS,
   SubscriptionDetailsFrameAnimation,
+  useSubscriptionDetailsScrollSlotRefs,
 } from "@/features/subscriptions/components/subscription-details-animation";
 import { getGooglePlayErrorMessage, isGooglePlayPurchaseCancellation } from "@/features/subscriptions/google-play-errors";
 import { GOOGLE_PLAY_SUBSCRIPTIONS_URL } from "@/features/subscriptions/google-play-links";
-import { PLAN_LIMITS } from "@/features/subscriptions/subscription-limits";
+import { SubscriptionPerksList } from "@/features/subscriptions/components/subscription-perks-list";
 import {
   getGooglePlayPricingDetails,
   getGooglePlaySku,
@@ -101,9 +91,8 @@ export function GlobalSubscriptionDetailsOverlay({
   const [isClosing, setIsClosing] = useState(false);
   const isClosingRef = useRef(false);
   const closeTimerRef = useRef<number | null>(null);
-  const featureListRef = useRef<HTMLUListElement | null>(null);
-  const [showFeatureScrollHint, setShowFeatureScrollHint] = useState(false);
   const [isIntroComplete, setIsIntroComplete] = useState(false);
+  const { shellRef, scrollSlotRef } = useSubscriptionDetailsScrollSlotRefs();
   const planColor = PLAN_COLOR[selection.plan];
   const planImage = PLAN_BUTTON_IMAGE[selection.plan];
   const price = getPlanPrice({
@@ -144,28 +133,6 @@ export function GlobalSubscriptionDetailsOverlay({
   }, [onClose, onPurchaseSuccess, purchaseLoading, showMessage, t]);
 
   const handleIntroComplete = useCallback(() => setIsIntroComplete(true), []);
-
-  useEffect(() => {
-    const list = featureListRef.current;
-    if (!list) return;
-
-    const updateScrollHint = () => {
-      const hasMore = list.scrollHeight > list.clientHeight + 4;
-      const atBottom = list.scrollTop + list.clientHeight >= list.scrollHeight - 4;
-      setShowFeatureScrollHint(hasMore && !atBottom);
-    };
-
-    updateScrollHint();
-    list.addEventListener("scroll", updateScrollHint, { passive: true });
-    window.addEventListener("resize", updateScrollHint);
-    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(updateScrollHint);
-    observer?.observe(list);
-    return () => {
-      list.removeEventListener("scroll", updateScrollHint);
-      window.removeEventListener("resize", updateScrollHint);
-      observer?.disconnect();
-    };
-  }, [isIntroComplete]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -218,16 +185,6 @@ export function GlobalSubscriptionDetailsOverlay({
         isClosing && "subscription-details-overlay--closing",
       )}
     >
-      <div aria-hidden="true" className="pointer-events-none absolute left-1/2 top-0 z-[2] size-[52rem] -translate-x-1/2 -translate-y-[73%]">
-        <div
-          className={cn(
-            "subscription-details-intro-item subscription-details-intro-item--circle-core absolute inset-0 rounded-full bg-white",
-            isIntroComplete ? "subscription-details-intro-item--enter" : "subscription-details-intro-item--pending",
-          )}
-          style={{ animationDelay: "0ms" }}
-        />
-      </div>
-
       <SubscriptionDetailsFrameAnimation isClosing={isClosing} onComplete={handleIntroComplete} plan={selection.plan} />
 
       <button
@@ -244,8 +201,24 @@ export function GlobalSubscriptionDetailsOverlay({
         <X className="size-8" strokeWidth={2.5} aria-hidden="true" />
       </button>
 
-      <div className="subscription-details-shell relative z-10 mx-auto flex h-full w-full max-w-2xl flex-col items-center overflow-hidden px-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-[max(4.75rem,calc(env(safe-area-inset-top)+3.5rem))]">
-        <div className="flex h-full min-h-0 w-full flex-col items-center">
+      <div ref={shellRef} className="subscription-details-shell relative z-10 mx-auto flex h-full w-full max-w-2xl flex-col items-center overflow-hidden px-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-[max(4.75rem,calc(env(safe-area-inset-top)+3.5rem))]">
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute left-1/2 top-0 z-20 size-[52rem] -translate-x-1/2 -translate-y-[73%]"
+        >
+          <div
+            className={cn(
+              "subscription-details-intro-item subscription-details-intro-item--circle-core absolute inset-0 rounded-full bg-white",
+              isIntroComplete ? "subscription-details-intro-item--enter" : "subscription-details-intro-item--pending",
+            )}
+            style={{ animationDelay: "0ms" }}
+          />
+        </div>
+
+        <div
+          data-subscription-details-fixed-header
+          className="relative z-30 mx-auto flex w-full flex-none flex-col items-center"
+        >
           <h2 id="pricing-subscription-details-title" className="sr-only">
             {formatSuperWaterText(locale, t(`pricing.${selection.plan}`))}
           </h2>
@@ -255,7 +228,18 @@ export function GlobalSubscriptionDetailsOverlay({
               className={cn("subscription-details-intro-item", isIntroComplete ? "subscription-details-intro-item--enter" : "subscription-details-intro-item--pending")}
               style={{ animationDelay: "530ms" }}
             >
-              <Image src={planImage.src} alt="" width={planImage.width} height={planImage.height} priority sizes="18rem" className="h-24 w-64 flex-none object-contain" />
+              <Image
+                src={planImage.src}
+                alt=""
+                width={planImage.width}
+                height={planImage.height}
+                priority
+                sizes={selection.plan === "basic" ? "20rem" : "16rem"}
+                className={cn(
+                  "flex-none object-contain",
+                  selection.plan === "basic" ? "h-32 w-full max-w-80" : "h-24 w-64",
+                )}
+              />
             </div>
             <p
               className={cn(
@@ -269,134 +253,87 @@ export function GlobalSubscriptionDetailsOverlay({
               {price ? <span className="text-xl font-semibold sm:text-2xl">{period}</span> : null}
             </p>
           </div>
+        </div>
 
-          <p
-            className={cn(
-              "subscription-details-intro-item mt-2 mb-0 w-full max-w-xl translate-y-[40px] px-4 text-center font-display text-xl font-semibold leading-tight text-white sm:text-2xl",
-              usesSuperWater && "font-super-water",
-              isIntroComplete ? "subscription-details-intro-item--enter" : "subscription-details-intro-item--pending",
-            )}
-            style={{ animationDelay: "630ms" }}
-          >
-            {formatSuperWaterText(locale, t(selection.plan === "pro" ? "pricing.subscriptionDetailsTaglinePro" : "pricing.subscriptionDetailsTagline"))}
-          </p>
-
-          <div className="relative mt-0 mb-[60px] min-h-0 w-full max-w-xl flex-1 translate-y-15">
-            <ul ref={featureListRef} className="flex h-full min-h-0 w-full flex-col overscroll-contain overflow-y-auto pb-0 pr-1">
-              {selection.plan === "pro" ? (
-                <>
-                  <SubscriptionDetailsFeature introVisible={isIntroComplete} introDelay={650} index={1} icon={ScanText} locale={locale} text={t("pricing.featureUnlimitedTextTranslation")} />
-                  <SubscriptionDetailsFeature introVisible={isIntroComplete} introDelay={710} index={2} icon={MessageCircle} locale={locale} text={t("pricing.featureUnlimitedAiPractice")} />
-                  <SubscriptionDetailsFeature introVisible={isIntroComplete} introDelay={770} index={3} icon={Layers} locale={locale} text={t("pricing.featureCards")} />
-                  <SubscriptionDetailsFeature introVisible={isIntroComplete} introDelay={830} index={4} icon={BookOpen} locale={locale} text={t("pricing.featureLearned")} />
-                  <SubscriptionDetailsFeature introVisible={isIntroComplete} introDelay={890} index={5} icon={BookOpen} locale={locale} text={t("pricing.featureLearnedReview")} />
-                  <SubscriptionDetailsFeature introVisible={isIntroComplete} introDelay={950} index={6} icon={Palette} locale={locale} text={t("pricing.featureThemes")} />
-                  <SubscriptionDetailsFeature introVisible={isIntroComplete} introDelay={1010} index={7} icon={Gamepad2} locale={locale} text={t("pricing.featureGames")} />
-                  <SubscriptionDetailsFeature introVisible={isIntroComplete} introDelay={1070} index={8} icon={MessagesSquare} locale={locale} text={t("pricing.featureAiScenarios")} />
-                </>
-              ) : (
-                <>
-                  <SubscriptionDetailsFeature introVisible={isIntroComplete} introDelay={650} index={1} icon={Layers} locale={locale} text={t("pricing.featureCards")} />
-                  <SubscriptionDetailsFeature introVisible={isIntroComplete} introDelay={710} index={2} icon={BookOpen} locale={locale} text={t("pricing.featureLearned")} />
-                  <SubscriptionDetailsFeature introVisible={isIntroComplete} introDelay={770} index={3} icon={BookOpen} locale={locale} text={t("pricing.featureLearnedReview")} />
-                  <SubscriptionDetailsFeature introVisible={isIntroComplete} introDelay={830} index={4} icon={Palette} locale={locale} text={t("pricing.featureThemes")} />
-                  <SubscriptionDetailsFeature introVisible={isIntroComplete} introDelay={890} index={5} icon={Gamepad2} locale={locale} text={t("pricing.featureGames")} />
-                  <SubscriptionDetailsFeature introVisible={isIntroComplete} introDelay={950} index={6} icon={MessageCircle} locale={locale} text={t("pricing.featureAiDaily", { count: PLAN_LIMITS.basic.aiDailyMessages ?? 0 })} />
-                  <SubscriptionDetailsFeature introVisible={isIntroComplete} introDelay={1010} index={7} icon={MessagesSquare} locale={locale} text={t("pricing.featureAiMonthly", { count: PLAN_LIMITS.basic.aiMonthlyMessages ?? 0 })} />
-                  <SubscriptionDetailsFeature introVisible={isIntroComplete} introDelay={1070} index={8} icon={MessagesSquare} locale={locale} text={t("pricing.featureAiScenarios")} />
-                  <SubscriptionDetailsFeature introVisible={isIntroComplete} introDelay={1130} index={9} icon={ScanText} locale={locale} text={t("pricing.featureUnlimitedTextTranslation")} unavailable />
-                </>
-              )}
-            </ul>
-            {showFeatureScrollHint ? (
-              <span aria-hidden="true" className="pointer-events-none absolute bottom-[-1.25rem] left-1/2 inline-flex size-10 -translate-x-1/2 items-center justify-center text-white">
-                <ChevronDown className="serious-learner-scroll-hint size-6" strokeWidth={2.75} />
-              </span>
-            ) : null}
-          </div>
-
+        <div ref={scrollSlotRef} className="relative z-10 flex min-h-0 w-full flex-1">
           <div
-            className={cn(
-              "subscription-details-intro-item subscription-details-intro-item--cta mt-8 w-full max-w-xl shrink-0 -translate-y-3",
-              isIntroComplete ? "subscription-details-intro-item--enter" : "subscription-details-intro-item--pending",
-            )}
-            style={{ animationDelay: "1090ms" }}
+            data-subscription-details-scroll
+            tabIndex={0}
+            className="absolute inset-x-0 bottom-0 z-10 flex min-h-0 flex-col items-center overflow-y-auto overscroll-contain pb-6 focus-visible:outline-none"
+            style={{
+              top: "var(--subscription-details-scroll-offset, 0px)",
+              paddingTop: "var(--subscription-details-scroll-origin, 0px)",
+            }}
           >
-            {!user ? (
-              <Link
-                href={`/register?next=${encodeURIComponent("/pricing")}`}
-                onClick={() => handleClose()}
-                className={buttonClassName("primary", "lg", "flex h-16 w-full items-center justify-center rounded-full border-0 !bg-white !text-2xl hover:brightness-95")}
-                style={{ color: planColor }}
-              >
-                <span className={cn("relative z-10", usesSuperWater && "font-super-water")}>{formatPricingCtaText(locale, ctaLabel)}</span>
-              </Link>
-            ) : isTwa ? (
-              <Button
-                type="button"
-                disabled={purchaseLoading || !purchaseSupported || isClosing}
-                className={cn("relative isolate h-16 w-full overflow-hidden rounded-full border-0 !bg-white !text-2xl hover:brightness-105", usesSuperWater && "font-super-water")}
-                onClick={() => void handlePurchase()}
-              >
-                <span className="relative z-10" style={{ color: planColor }}>
-                  {purchaseLoading
-                    ? <SuperWaterText>{t("common.loading")}</SuperWaterText>
-                    : formatPricingCtaText(locale, currentPlan && currentPlan !== "free" ? t("pricing.ctaManage") : ctaLabel)}
-                </span>
-              </Button>
-            ) : (
-              <a
-                href={currentPlan && currentPlan !== "free" ? GOOGLE_PLAY_SUBSCRIPTIONS_URL : `https://play.google.com/store/apps/details?id=${encodeURIComponent(TWA_PACKAGE_NAME)}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className={buttonClassName("primary", "lg", "flex h-16 w-full items-center justify-center rounded-full border-0 !bg-white !text-2xl hover:brightness-95")}
-                style={{ color: planColor }}
-              >
-                <span className={cn("relative z-10", usesSuperWater && "font-super-water")}>
-                  {formatPricingCtaText(locale, currentPlan && currentPlan !== "free" ? t("pricing.ctaManage") : ctaLabel)}
-                </span>
-              </a>
-            )}
+            <p
+              className={cn(
+                "subscription-details-intro-item mt-2 mb-0 w-full max-w-xl translate-y-[10px] px-4 text-center font-display text-2xl font-semibold leading-tight text-white sm:text-3xl",
+                usesSuperWater && "font-super-water",
+                isIntroComplete ? "subscription-details-intro-item--enter" : "subscription-details-intro-item--pending",
+              )}
+              style={{ animationDelay: "630ms" }}
+            >
+              {formatSuperWaterText(locale, t(selection.plan === "pro" ? "pricing.subscriptionDetailsTaglinePro" : "pricing.subscriptionDetailsTagline"))}
+            </p>
+
+            <SubscriptionPerksList
+              plan={selection.plan}
+              locale={locale}
+              introVisible={isIntroComplete}
+              className="mt-6"
+            />
           </div>
+        </div>
+
+        <div
+          data-subscription-details-fixed-cta
+          className={cn(
+            "subscription-details-intro-item subscription-details-intro-item--cta relative z-30 mt-4 w-full max-w-xl shrink-0 translate-y-[3px]",
+            isIntroComplete ? "subscription-details-intro-item--enter" : "subscription-details-intro-item--pending",
+          )}
+          style={{ animationDelay: "1090ms" }}
+        >
+          {!user ? (
+            <Link
+              href={`/register?next=${encodeURIComponent("/pricing")}`}
+              onClick={() => handleClose()}
+              className={buttonClassName("primary", "lg", "flex h-16 w-full items-center justify-center rounded-full border-0 !bg-white !text-2xl hover:brightness-95")}
+              style={{ color: planColor }}
+            >
+              <span className={cn("relative z-10", usesSuperWater && "font-super-water")}>{formatPricingCtaText(locale, ctaLabel)}</span>
+            </Link>
+          ) : isTwa ? (
+            <Button
+              type="button"
+              disabled={purchaseLoading || !purchaseSupported || isClosing}
+              className={cn("relative isolate h-16 w-full overflow-hidden rounded-full border-0 !bg-white !text-2xl hover:brightness-105", usesSuperWater && "font-super-water")}
+              onClick={() => void handlePurchase()}
+            >
+              <span className="relative z-10" style={{ color: planColor }}>
+                {purchaseLoading
+                  ? <SuperWaterText>{t("common.loading")}</SuperWaterText>
+                  : formatPricingCtaText(locale, currentPlan && currentPlan !== "free" ? t("pricing.ctaManage") : ctaLabel)}
+              </span>
+            </Button>
+          ) : (
+            <a
+              href={currentPlan && currentPlan !== "free" ? GOOGLE_PLAY_SUBSCRIPTIONS_URL : `https://play.google.com/store/apps/details?id=${encodeURIComponent(TWA_PACKAGE_NAME)}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className={buttonClassName("primary", "lg", "flex h-16 w-full items-center justify-center rounded-full border-0 !bg-white !text-2xl hover:brightness-95")}
+              style={{ color: planColor }}
+            >
+              <span className={cn("relative z-10", usesSuperWater && "font-super-water")}>
+                {formatPricingCtaText(locale, currentPlan && currentPlan !== "free" ? t("pricing.ctaManage") : ctaLabel)}
+              </span>
+            </a>
+          )}
         </div>
       </div>
     </section>
   );
 
   return typeof document === "undefined" ? null : createPortal(content, document.body);
-}
-
-function SubscriptionDetailsFeature({
-  unavailable = false,
-  introVisible,
-  introDelay,
-  index,
-  icon: Icon,
-  locale,
-  text,
-}: {
-  unavailable?: boolean;
-  introVisible: boolean;
-  introDelay: number;
-  index: number;
-  icon: LucideIcon;
-  locale: LocaleCode;
-  text: string;
-}) {
-  return (
-    <li
-      data-pricing-details-feature={index}
-      className={cn(
-        "subscription-details-feature subscription-details-intro-item flex min-h-12 flex-1 items-center gap-3 px-4 py-2 text-left text-lg font-semibold leading-tight text-white sm:text-xl",
-        unavailable && "opacity-45 line-through",
-        introVisible ? "subscription-details-intro-item--enter" : "subscription-details-intro-item--pending",
-      )}
-      style={{ animationDelay: `${introDelay}ms` }}
-    >
-      <Icon className="size-6 shrink-0 text-white" strokeWidth={2.4} aria-hidden="true" />
-      <span className={cn(canUseSuperWater(locale) && "font-super-water")}>{formatSuperWaterText(locale, text)}</span>
-    </li>
-  );
 }
 
 function getPlanPrice({

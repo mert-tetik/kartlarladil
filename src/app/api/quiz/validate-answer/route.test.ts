@@ -60,7 +60,7 @@ function mockAuth() {
     status: "free",
     provider: "google_play",
     limits: {
-      activeCards: 20,
+      activeCards: 50,
       learnedCards: 50,
       aiDailyMessages: 10,
       aiMonthlyMessages: 200,

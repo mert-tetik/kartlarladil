@@ -87,6 +87,7 @@ const analyticsPropertiesSchema = z.record(
 const analyticsEventSchema = z.object({
   event_name: z.enum([
     "tutorial_completed",
+    "tutorial_skipped",
     "tutorial_card_add_method_selected",
     "tutorial_cards_added",
     "onboarding_completed",

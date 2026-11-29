@@ -9,7 +9,7 @@ vi.mock("@/features/auth/actions", () => ({
 }));
 
 describe("MobileEmailAuthForm", () => {
-  it("uses a language-refresh return URL only for sign-in, not registration", () => {
+  it("uses the same onboarding-aware tutorial return URL for sign-in and registration", () => {
     const { rerender } = render(
       <LocaleProvider initialLocale="tr">
         <MobileEmailAuthForm authType="login" onBack={vi.fn()} onToggleAuthType={vi.fn()} />
@@ -17,7 +17,7 @@ describe("MobileEmailAuthForm", () => {
     );
 
     expect(document.querySelector<HTMLInputElement>('input[name="next"]')).toHaveValue(
-      "/?mobileLanguageRefresh=1&showOffer=1",
+      "/?mobileTutorial=1",
     );
 
     rerender(
@@ -26,7 +26,24 @@ describe("MobileEmailAuthForm", () => {
       </LocaleProvider>,
     );
 
-    expect(document.querySelector<HTMLInputElement>('input[name="next"]')).toHaveValue("/?showOffer=1");
+    expect(document.querySelector<HTMLInputElement>('input[name="next"]')).toHaveValue("/?mobileTutorial=1");
+  });
+
+  it("preserves pre-auth onboarding choices in the auth return URL", () => {
+    render(
+      <LocaleProvider initialLocale="tr">
+        <MobileEmailAuthForm
+          authType="login"
+          nextPath="/?mobileTutorial=1&onboardingUi=tr&onboardingLanguage=en&onboardingAvatar=4"
+          onBack={vi.fn()}
+          onToggleAuthType={vi.fn()}
+        />
+      </LocaleProvider>,
+    );
+
+    expect(document.querySelector<HTMLInputElement>('input[name="next"]')).toHaveValue(
+      "/?mobileTutorial=1&onboardingUi=tr&onboardingLanguage=en&onboardingAvatar=4",
+    );
   });
 
   it("keeps the register button locked until required fields are valid", () => {
