@@ -89,7 +89,7 @@ export function SubscriptionDetailsRestrictionCta({
         alt=""
         width={planImage.width}
         height={planImage.height}
-        className="pointer-events-none absolute left-1/2 top-[-20px] z-[2] h-4 w-14 -translate-x-1/2 object-contain"
+        className="pointer-events-none absolute left-1/2 top-[-24px] z-[2] h-6 w-20 -translate-x-1/2 object-contain"
       />
       <Button
         type="button"

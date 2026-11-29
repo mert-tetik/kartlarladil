@@ -641,7 +641,7 @@ const dictionary = {
   "quiz.learningQuizTitle": "You're about to learn this card",
   "quiz.learnedCardLimitDescription": "Start your PREMIUM subscription for free to learn this card!",
   "quiz.learnedCardLimitSkip": "Skip",
-  "quiz.learnedCardLimitTitle": "Your card-learning limit is full.",
+  "quiz.learnedCardLimitTitle": "Your card-learning limit is full",
   "quiz.sentenceCompletionBadge": "Sentence completion",
   "quiz.sentenceCompletionPrompt": "Complete the sentence",
   "quiz.listeningBadge": "Listen and choose",

@@ -724,7 +724,7 @@ export function QuizStation({
   // Keep the pool cutoff stable between renders, but refresh it when local study data changes.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const studyReviewNow = useMemo(() => Date.now(), [localStudyByCardId]);
-  const { entitlements } = useSubscription();
+  const { entitlements, refreshEntitlements } = useSubscription();
   const { locale } = useLocale();
   const t = useT();
   const { showMessage } = useAppMessage();
@@ -1879,6 +1879,9 @@ export function QuizStation({
   }, [setupBackOverrideEnabled, router]);
 
   const effectivePlan = entitlements?.effectivePlan ?? "free";
+  const refreshEntitlementsAfterLearnedCardLimitPurchase = useCallback(async () => {
+    await refreshEntitlements();
+  }, [refreshEntitlements]);
 
   const eligibleInventoryCards = useMemo(
     () => filterInventoryCards({ cards, status: mode }).filter(({ inventory, card }) =>
@@ -4667,21 +4670,11 @@ export function QuizStation({
 
   const learnedCardLimit = PLAN_LIMITS[effectivePlan].learnedCards;
   const learnedCardCount = cards.filter((card) => card.status === "learned").length;
-  if (
+  const isLearnedCardLimit =
     effectivePlan === "free" &&
     item.willLearn &&
     typeof learnedCardLimit === "number" &&
-    learnedCardCount >= learnedCardLimit
-  ) {
-    return (
-      <LearnedCardLimitQuizView
-        key={item.card.id}
-        card={item.card}
-        inventoryCard={item.inventoryCard}
-        onSkip={() => advanceQuiz({ bypassCelebration: true, lastLearnedOverride: null })}
-      />
-    );
-  }
+    learnedCardCount >= learnedCardLimit;
 
   const practiceCardKey = `${currentIndex}:${item.card.id}`;
   const isPracticeCardRevealed = revealedPracticeCardKey === practiceCardKey;
@@ -4740,7 +4733,7 @@ export function QuizStation({
           exiting
         />
       ) : null}
-      {isWaitingForQuizPool ? (
+      {isWaitingForQuizPool && !isLearnedCardLimit ? (
         <div
           role="status"
           aria-live="polite"
@@ -4753,11 +4746,15 @@ export function QuizStation({
       <MobileQuizTopBar
         currentIndex={regularProgress.current - 1}
         total={regularProgress.total}
-        questionPrompt={quizPresentationMode === "easy" ? null : mobileQuestionPrompt}
-        practiceItem={quizPresentationMode === "easy" && !isBonusQuizItem(item) ? item : undefined}
-        practiceItemRevealed={isPracticeCardRevealed}
-        questionPromptAccent={quizPresentationMode === "classic" && (item.questionType === "definition" || item.questionType === "text")}
-        questionPromptIsBonus={quizPresentationMode === "classic" && isBonusQuizItem(item)}
+        questionPrompt={isLearnedCardLimit || quizPresentationMode === "easy" ? null : mobileQuestionPrompt}
+        practiceItem={
+          !isLearnedCardLimit && quizPresentationMode === "easy" && !isBonusQuizItem(item)
+            ? item
+            : undefined
+        }
+        practiceItemRevealed={!isLearnedCardLimit && isPracticeCardRevealed}
+        questionPromptAccent={!isLearnedCardLimit && quizPresentationMode === "classic" && (item.questionType === "definition" || item.questionType === "text")}
+        questionPromptIsBonus={!isLearnedCardLimit && quizPresentationMode === "classic" && isBonusQuizItem(item)}
         onExit={handleExit}
         entryAnimated={false}
       />
@@ -4770,6 +4767,7 @@ export function QuizStation({
       >
         <MobileQuizFeedback
           isOpen={
+            !isLearnedCardLimit &&
             quizPresentationMode === "classic" &&
             showingAnswer &&
             lastAnswerCorrect !== null &&
@@ -4790,12 +4788,31 @@ export function QuizStation({
           key={`quiz-flow-${currentIndex}-${isBonusQuizItem(item) ? item.bonusId : item.card.id}`}
           className={cn(
             useCssQuizTransition && "quiz-flow-enter-right",
-            "relative z-[100] isolate flex min-h-full w-full flex-col items-center justify-center gap-3 px-4 py-4 lg:grid lg:min-h-0 lg:grid-cols-[minmax(0,1fr)_auto] lg:gap-6 lg:px-0 lg:py-0",
-            mobileQuestionPrompt && "max-lg:pt-[3.5rem]",
+            "relative z-[100] isolate flex min-h-0 w-full",
+            isLearnedCardLimit
+              ? "h-full flex-1 flex-col overflow-hidden px-4 py-2"
+              : "min-h-full flex-col items-center justify-center gap-3 px-4 py-4 lg:grid lg:min-h-0 lg:grid-cols-[minmax(0,1fr)_auto] lg:gap-6 lg:px-0 lg:py-0",
+            mobileQuestionPrompt && !isLearnedCardLimit && "max-lg:pt-[3.5rem]",
           )}
           style={{ zIndex: 100 }}
-          data-quiz-mobile-layout={quizPresentationMode === "easy" ? "easy-practice" : item.questionType}
+          data-quiz-mobile-layout={
+            isLearnedCardLimit
+              ? "learned-card-limit"
+              : quizPresentationMode === "easy"
+                ? "easy-practice"
+                : item.questionType
+          }
         >
+          {isLearnedCardLimit ? (
+            <LearnedCardLimitQuizView
+              key={item.card.id}
+              card={item.card}
+              inventoryCard={item.inventoryCard}
+              onSkip={() => advanceQuiz({ bypassCelebration: true, lastLearnedOverride: null })}
+              onPurchaseSuccess={refreshEntitlementsAfterLearnedCardLimitPurchase}
+            />
+          ) : null}
+          {!isLearnedCardLimit && (
           <div
             className={cn(
               "relative z-50 isolate flex w-full max-w-md flex-col justify-center gap-3 lg:order-1 lg:col-start-1 lg:row-start-1 lg:max-w-none lg:gap-4",
@@ -4967,7 +4984,7 @@ export function QuizStation({
               </>
             )}
           </div>
-
+          )}
         </div>
 
         <div

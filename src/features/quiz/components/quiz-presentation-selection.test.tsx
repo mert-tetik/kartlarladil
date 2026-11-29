@@ -15,11 +15,11 @@ vi.mock("next/image", () => ({
 
 vi.mock("@/lib/sound-effects", () => ({ playSoundEffect: vi.fn() }));
 
-function renderSelection() {
+function renderSelection(preparing = false) {
   return render(
     <StrictMode>
       <LocaleProvider initialLocale="en">
-        <QuizPresentationSelection preparing={false} onSelect={vi.fn()} />
+        <QuizPresentationSelection preparing={preparing} onSelect={vi.fn()} />
       </LocaleProvider>
     </StrictMode>,
   );
@@ -53,6 +53,13 @@ describe("QuizPresentationSelection artwork", () => {
     });
 
     expect(actualSources).toEqual(expectedSources);
+  });
+
+  it("keeps the preparation message off the practice-mode selection screen", () => {
+    const { container } = renderSelection(true);
+
+    expect(container.querySelector('[role="status"]')).not.toBeInTheDocument();
+    expect(container.querySelector('[aria-busy="true"]')).toBeInTheDocument();
   });
 
   it("shows the easy-practice illustration and one classic illustration", () => {

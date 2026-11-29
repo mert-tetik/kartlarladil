@@ -18,6 +18,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.provider.MediaStore;
+import android.util.Log;
 import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
@@ -55,6 +56,7 @@ import java.util.TimeZone;
 import java.util.UUID;
 
 public class LauncherActivity extends Activity {
+    private static final String NATIVE_STARTUP_LOG_TAG = "FoxiesDeckStartup";
     private static final int AUDIO_PERMISSION_REQUEST_CODE = 4101;
     private WebView webView;
     private FrameLayout contentRoot;
@@ -76,6 +78,7 @@ public class LauncherActivity extends Activity {
     private boolean startUrlLoaded;
     private boolean backPressInFlight;
     private boolean nativeLoadingTestMode;
+    private boolean nativeLoadingDiagnosticsEnabled;
     private int nativeLoadingTestStep;
     private boolean nativeLoadingPageCommitted;
     private boolean nativeLoadingCardsReceived;
@@ -102,6 +105,7 @@ public class LauncherActivity extends Activity {
     private static final int IMMEDIATE_UPDATE_REQUEST_CODE = 4103;
     private static final long NATIVE_LOADING_TEST_STEP_DELAY_MS = 1200L;
     private static final String NATIVE_LOADING_TEST_PARAMETER = "native-loading-test";
+    private static final String NATIVE_LOADING_DIAGNOSTICS_PARAMETER = "native-loading-diagnostics";
     private static final String NATIVE_LOADING_PREFERENCES = "native_loading_preferences";
     private static final String NATIVE_PERFORMANCE_PREFERENCES = "native_performance_diagnostics";
     private static final String NATIVE_PERFORMANCE_ENABLED = "enabled";
@@ -119,6 +123,8 @@ public class LauncherActivity extends Activity {
         nativeLaunchStartedAtMs = SystemClock.elapsedRealtime();
         pendingLaunchIntent = getIntent();
         nativeLoadingTestMode = isNativeLoadingTestIntent(pendingLaunchIntent);
+        nativeLoadingDiagnosticsEnabled = isNativeLoadingDiagnosticsIntent(pendingLaunchIntent);
+        logNativeStartupStage("activity_created");
         contentRoot = new FrameLayout(this);
         // API 35+ enforces edge-to-edge for target API 36. Keep the native
         // root black so transparent system-bar regions never inherit the
@@ -287,6 +293,7 @@ public class LauncherActivity extends Activity {
 
         nativeWebViewInitStartedAtMs = SystemClock.elapsedRealtime();
         setNativeLoadingState("Waking up the card cave...", 24);
+        logNativeStartupStage("webview_init_started");
 
         NativeMediaStore mediaStore = new NativeMediaStore(this);
         LocalMediaWebViewClient mediaWebViewClient = new LocalMediaWebViewClient(
@@ -402,6 +409,7 @@ public class LauncherActivity extends Activity {
                 )
         );
         nativeWebViewSetupFinishedAtMs = SystemClock.elapsedRealtime();
+        logNativeStartupStage("webview_setup_finished");
 
         // The app must never wait for Play Core. The native loader can remain
         // visible while the update check runs independently in the background.
@@ -413,6 +421,7 @@ public class LauncherActivity extends Activity {
     private void setNativeLoadingState(String status, int progressPercent) {
         nativeLoadingFallbackStatus = status;
         nativeLoadingProgressPercent = progressPercent;
+        logNativeStartupStage("loading_state_" + progressPercent);
         String displayStatus = status;
         if (nativeLoadingStatuses != null) {
             int statusIndex = nativeLoadingStatusIndex(progressPercent);
@@ -446,6 +455,7 @@ public class LauncherActivity extends Activity {
         if (nativeFirstPageCommitAtMs == 0L) {
             nativeFirstPageCommitAtMs = SystemClock.elapsedRealtime();
         }
+        logNativeStartupStage("first_page_commit");
         if (isOfflineScreenVisible()) {
             // The bundled offline shell does not boot the remote React app, so
             // it cannot send the regular bootstrap/cards/essential-data
@@ -511,6 +521,7 @@ public class LauncherActivity extends Activity {
             if (nativeBootstrapReadyAtMs == 0L) {
                 nativeBootstrapReadyAtMs = SystemClock.elapsedRealtime();
             }
+            logNativeStartupStage("bootstrap_ready");
             setNativeLoadingState("Opening the welcome gate!", 88);
             maybeHideNativeLaunchOverlay();
         });
@@ -707,11 +718,13 @@ public class LauncherActivity extends Activity {
                         nativeLoadingView.setLoadingCards(terms, translations, pronunciations, examples, tiers);
                     }
                     nativeLoadingCardsReceived = true;
+                    logNativeStartupStage("cards_received");
                     maybeHideNativeLaunchOverlay();
                 });
             } catch (Exception ignored) {
                 runOnUiThread(() -> {
                     nativeLoadingCardsReceived = true;
+                    logNativeStartupStage("cards_received_with_parse_fallback");
                     maybeHideNativeLaunchOverlay();
                 });
             }
@@ -729,6 +742,7 @@ public class LauncherActivity extends Activity {
                 if (nativeEssentialDataReadyAtMs == 0L) {
                     nativeEssentialDataReadyAtMs = SystemClock.elapsedRealtime();
                 }
+                logNativeStartupStage("essential_data_ready");
                 maybeHideNativeLaunchOverlay();
             });
         }
@@ -739,6 +753,7 @@ public class LauncherActivity extends Activity {
                 if (nativeProfileDataReadyAtMs == 0L) {
                     nativeProfileDataReadyAtMs = SystemClock.elapsedRealtime();
                 }
+                logNativeStartupStage("profile_data_ready");
             });
         }
 
@@ -792,6 +807,7 @@ public class LauncherActivity extends Activity {
             setNativeLoadingState("Cards are ready to play!", 100);
             nativeLoadingView.stopAnimating();
         }
+        logNativeStartupStage("overlay_hide_requested");
 
         FrameLayout overlay = nativeLaunchOverlay;
         nativeLaunchOverlay = null;
@@ -802,6 +818,7 @@ public class LauncherActivity extends Activity {
                 .setDuration(120L)
                 .withEndAction(() -> {
                     nativeStartupCompletedAtMs = SystemClock.elapsedRealtime();
+                    logNativeStartupStage("startup_completed");
                     persistNativeStartupSnapshot();
                     contentRoot.removeView(overlay);
                 })
@@ -1012,6 +1029,7 @@ public class LauncherActivity extends Activity {
         if (nativeDocumentLoadStartedAtMs == 0L) {
             nativeDocumentLoadStartedAtMs = SystemClock.elapsedRealtime();
         }
+        logNativeStartupStage("document_load_started");
         Uri requested = intent == null ? null : intent.getData();
         Uri base = requested != null && isNativeAuthCallbackUrl(requested)
                 ? toWebNativeAuthLandingUrl(requested)
@@ -1088,6 +1106,33 @@ public class LauncherActivity extends Activity {
                 || "foxiesdeck.com".equalsIgnoreCase(data.getHost()))
                 && ("1".equals(data.getQueryParameter(NATIVE_LOADING_TEST_PARAMETER))
                 || "true".equalsIgnoreCase(data.getQueryParameter(NATIVE_LOADING_TEST_PARAMETER)));
+    }
+
+    private static boolean isNativeLoadingDiagnosticsIntent(Intent intent) {
+        if (intent != null && intent.getBooleanExtra(NATIVE_LOADING_DIAGNOSTICS_PARAMETER, false)) {
+            return true;
+        }
+        Uri data = intent == null ? null : intent.getData();
+        return data != null
+                && ("www.foxiesdeck.com".equalsIgnoreCase(data.getHost())
+                || "foxiesdeck.com".equalsIgnoreCase(data.getHost()))
+                && ("1".equals(data.getQueryParameter(NATIVE_LOADING_DIAGNOSTICS_PARAMETER))
+                || "true".equalsIgnoreCase(data.getQueryParameter(NATIVE_LOADING_DIAGNOSTICS_PARAMETER)));
+    }
+
+    private void logNativeStartupStage(String stage) {
+        if (!nativeLoadingDiagnosticsEnabled) return;
+
+        long now = SystemClock.elapsedRealtime();
+        long elapsed = nativeLaunchStartedAtMs > 0L
+                ? Math.max(0L, now - nativeLaunchStartedAtMs)
+                : -1L;
+        Log.i(
+                NATIVE_STARTUP_LOG_TAG,
+                "stage=" + stage
+                        + " elapsed_ms=" + elapsed
+                        + " progress=" + nativeLoadingProgressPercent
+        );
     }
 
     private void dispatchNativeGoogleAuthCallback(Uri nativeCallback) {

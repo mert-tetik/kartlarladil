@@ -143,6 +143,17 @@ describe("UpgradeDialog", () => {
     await waitFor(() => expect(cta.textContent).toMatch(/\/\s*.+\/ay/i));
   });
 
+  it("renders the shared restriction subscription image at the enlarged size", async () => {
+    renderDialog({ open: true, errorCode: "free_active_card_limit" });
+
+    await waitFor(() => {
+      const cta = document.querySelector<HTMLButtonElement>(
+        '[data-restriction-subscription-details="basic_monthly"]',
+      );
+      expect(cta?.parentElement?.querySelector("img")).toHaveClass("h-6", "w-20", "top-[-24px]");
+    });
+  });
+
   it("shows group addition counts when a group hits the active card limit", () => {
     renderDialog({
       open: true,

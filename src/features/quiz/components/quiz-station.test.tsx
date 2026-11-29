@@ -6,6 +6,7 @@ import { getPrimaryCardTranslation } from "@/features/cards/card-localization";
 import { AuthSessionProvider } from "@/features/auth/auth-client";
 import { useInventoryStore } from "@/features/inventory/inventory-store";
 import { useLocalCardStudyStore } from "@/features/inventory/local-card-study";
+import { SubscriptionProvider } from "@/features/subscriptions/subscription-client";
 import { EMPTY_PROGRESS_STATS, getNextRankProgress } from "@/features/progress/progress-stats";
 import { CelebrationView, LegacyResultView, MobileQuizFeedback, QuizStation, ResultFlowView, ResultView } from "@/features/quiz/components/quiz-station";
 import { QuizMedalRating } from "@/features/quiz/components/quiz-medal-rating";
@@ -23,7 +24,7 @@ import {
   requestMobileNavbarBack,
 } from "@/components/mobile-navbar-back";
 import type { AuthShellUser } from "@/features/auth/auth-types";
-import type { InventoryCard, LanguageCode, LocaleCode, ProgressStats } from "@/types/domain";
+import type { InventoryCard, LanguageCode, LocaleCode, ProgressStats, UserEntitlements } from "@/types/domain";
 import type { NormalQuizItem } from "@/features/quiz/components/quiz-station";
 import type { QuizPresentationMode } from "@/features/quiz/quiz-presentation-mode";
 
@@ -48,6 +49,41 @@ const quizCountSelectionTestState = vi.hoisted(() => ({
   autoSelectCount: null as number | null,
 }));
 
+const quizSubscriptionTestState = vi.hoisted(() => {
+  let entitlements: unknown = null;
+  let updateProviderEntitlements: ((next: unknown) => void) | null = null;
+  const openSubscriptionDetails = vi.fn((
+    _selection: unknown,
+    _options?: { onPurchaseSuccess?: () => void | Promise<void> },
+  ) => undefined);
+  const refreshEntitlements = vi.fn(async () => entitlements);
+
+  return {
+    getEntitlements: () => entitlements,
+    registerProvider: (update: (next: unknown) => void) => {
+      updateProviderEntitlements = update;
+    },
+    unregisterProvider: (update: (next: unknown) => void) => {
+      if (updateProviderEntitlements === update) updateProviderEntitlements = null;
+    },
+    setEntitlements: (next: unknown) => {
+      entitlements = next;
+      updateProviderEntitlements?.(next);
+    },
+    openSubscriptionDetails,
+    refreshEntitlements,
+    reset: () => {
+      entitlements = null;
+      updateProviderEntitlements = null;
+      openSubscriptionDetails.mockReset();
+      refreshEntitlements.mockReset();
+      refreshEntitlements.mockImplementation(async () => entitlements);
+    },
+  };
+});
+
+let restoreRecordAnswerAction: (() => void) | null = null;
+
 const mathRandomSpy = vi.spyOn(Math, "random");
 
 beforeEach(() => {
@@ -66,6 +102,7 @@ beforeEach(() => {
   claimQuizResultMedalsMock.mockReset();
   requestGooglePlayReviewMock.mockReset();
   quizCountSelectionTestState.autoSelectCount = null;
+  quizSubscriptionTestState.reset();
 });
 
 afterAll(() => {
@@ -73,6 +110,8 @@ afterAll(() => {
 });
 
 afterEach(() => {
+  restoreRecordAnswerAction?.();
+  restoreRecordAnswerAction = null;
   vi.useRealTimers();
 });
 
@@ -88,6 +127,53 @@ vi.mock("@/features/inventory/cloud-actions", () => ({
   recordCloudPracticeAttemptAction: vi.fn(),
   resetCloudInventoryAction: vi.fn(),
 }));
+
+vi.mock("@/features/subscriptions/subscription-client", async () => {
+  const React = await import("react");
+  type MockSubscriptionContextValue = {
+    entitlements: unknown;
+    isLoading: boolean;
+    error: null;
+    refreshEntitlements: () => Promise<unknown>;
+    applyVerifiedEntitlements: (next: unknown) => void;
+    openSubscriptionDetails: typeof quizSubscriptionTestState.openSubscriptionDetails;
+  };
+  const SubscriptionContext = React.createContext<MockSubscriptionContextValue | null>(null);
+
+  function MockSubscriptionProvider({ children }: { children: import("react").ReactNode }) {
+    const [entitlements, setEntitlements] = React.useState<unknown>(
+      quizSubscriptionTestState.getEntitlements(),
+    );
+
+    React.useEffect(() => {
+      quizSubscriptionTestState.registerProvider(setEntitlements);
+      return () => quizSubscriptionTestState.unregisterProvider(setEntitlements);
+    }, []);
+
+    const value = React.useMemo(() => ({
+      entitlements,
+      isLoading: false,
+      error: null,
+      refreshEntitlements: quizSubscriptionTestState.refreshEntitlements,
+      applyVerifiedEntitlements: quizSubscriptionTestState.setEntitlements,
+      openSubscriptionDetails: quizSubscriptionTestState.openSubscriptionDetails,
+    }), [entitlements]);
+
+    return React.createElement(SubscriptionContext.Provider, { value }, children);
+  }
+
+  return {
+    SubscriptionProvider: MockSubscriptionProvider,
+    useSubscription: () => React.useContext(SubscriptionContext) ?? {
+      entitlements: quizSubscriptionTestState.getEntitlements(),
+      isLoading: false,
+      error: null,
+      refreshEntitlements: quizSubscriptionTestState.refreshEntitlements,
+      applyVerifiedEntitlements: quizSubscriptionTestState.setEntitlements,
+      openSubscriptionDetails: quizSubscriptionTestState.openSubscriptionDetails,
+    },
+  };
+});
 
 vi.mock("@/features/quiz/actions", () => ({
   awardChestPoints: vi.fn(async () => ({ success: true, points: 20 })),
@@ -1646,6 +1732,8 @@ describe("QuizStation sound feedback", () => {
       expect(document.querySelector('[data-quiz-mobile-layout="text"]')).toBeInTheDocument();
     });
 
+    expect(document.querySelector('[data-quiz-mobile-layout="text"]'))
+      .toHaveClass("min-h-full", "justify-center");
     expect(document.querySelector("[data-quiz-text-prompt-term]")).toHaveClass("whitespace-nowrap");
     expect(document.querySelector('[data-quiz-mobile-layout="choice"]')).not.toBeInTheDocument();
     expect(document.querySelector('[data-quiz-mobile-layout="text"]')).toBeInTheDocument();
@@ -2269,9 +2357,52 @@ describe("QuizStation sound feedback", () => {
 
     const limitScreen = await screen.findByTestId("quiz-learned-card-limit");
     expect(limitScreen).toBeVisible();
-    expect(screen.getByRole("heading", { name: "Kart öğrenme kotan doldu." })).toBeVisible();
+    expect(limitScreen.closest('[data-learn-quiz-page="quiz"]')).not.toBeNull();
+    const limitLayout = document.querySelector('[data-quiz-mobile-layout="learned-card-limit"]');
+    expect(limitLayout).toContainElement(limitScreen);
+    expect(limitLayout).toHaveClass("h-full", "flex-1", "overflow-hidden");
+    expect(screen.getByRole("heading", { name: "Kart öğrenme kotan doldu" })).toBeVisible();
     expect(screen.getByText("Bu kartı öğrenebilmek için PREMIUM aboneliğini ücretsizce başlat!")).toBeVisible();
-    expect(limitScreen.querySelector('[data-restriction-subscription-details="basic_monthly"]')).toBeInTheDocument();
+    const limitActions = document.querySelector("[data-quiz-learned-card-limit-actions]");
+    expect(limitActions).toHaveClass("fixed", "inset-x-0", "bottom-0");
+    expect(limitActions?.tagName).toBe("DIV");
+    expect(limitActions?.parentElement).toBe(document.body);
+    expect(limitActions).toBeVisible();
+    expect(limitActions?.querySelector("[data-quiz-skip]")).toHaveClass(
+      "quiz-action-scale",
+      "bg-rose-500",
+      "h-12",
+      "min-h-12",
+    );
+    expect(document.querySelector("[data-quiz-learned-card-limit-content]")).not.toHaveClass("pb-[11rem]");
+    expect(document.querySelector("[data-quiz-learned-card-limit-content]")).toHaveClass(
+      "absolute",
+      "top-[6px]",
+      "z-30",
+    );
+    expect(screen.getByRole("heading", { name: "Kart öğrenme kotan doldu" })).toHaveClass(
+      "text-4xl",
+      "leading-[0.85]",
+      "sm:text-5xl",
+    );
+    expect(screen.getByText("Bu kartı öğrenebilmek için PREMIUM aboneliğini ücretsizce başlat!")).toHaveClass(
+      "text-lg",
+      "sm:text-xl",
+    );
+    expect(document.querySelector("[data-quiz-learned-card-limit-card-stage]")).toHaveClass(
+      "absolute",
+      "inset-0",
+      "translate-y-[35px]",
+    );
+    expect(document.querySelector("[data-quiz-learned-card-limit-card]")).toHaveClass(
+      "aspect-[3/4]",
+      "w-[min(61vw,17rem)]",
+      "rounded-[12%/8.5%]",
+    );
+    expect(
+      limitActions?.querySelector('[data-restriction-subscription-details="basic_monthly"]'),
+    ).toBeVisible();
+    expect(screen.getByRole("button", { name: "Geç" })).toBeVisible();
 
     const cardButton = limitScreen.querySelector<HTMLElement>('[role="button"]');
     const card = limitScreen.querySelector<HTMLElement>("[data-card-face]");
@@ -2286,6 +2417,99 @@ describe("QuizStation sound feedback", () => {
     await waitFor(() => expect(document.querySelector("[data-quiz-learned-card-limit]")).not.toBeInTheDocument());
     expect(useInventoryStore.getState().cards.find(({ cardId }) => cardId === testCard.id)?.correctCount).toBe(3);
     expect(useInventoryStore.getState().attempts).toHaveLength(0);
+  });
+
+  it("resumes the blocked question after a verified subscription and records its learning answer", async () => {
+    clearQuizPoolCache();
+    const originalRecordAnswer = useInventoryStore.getState().recordAnswer;
+    const recordAnswerSpy = vi.fn(originalRecordAnswer);
+    restoreRecordAnswerAction = () => useInventoryStore.setState({ recordAnswer: originalRecordAnswer });
+    const learnedCards = VOCABULARY_CARDS.filter((card) => card.id !== testCard.id)
+      .slice(0, 50)
+      .map<InventoryCard>((card, index) => ({
+        cardId: card.id,
+        status: "learned",
+        correctCount: 4,
+        addedAt: `2026-06-${String(index + 1).padStart(2, "0")}T00:00:00.000Z`,
+        learnedAt: `2026-06-${String(index + 1).padStart(2, "0")}T01:00:00.000Z`,
+      }));
+
+    useInventoryStore.setState({
+      cards: [{ ...inventoryCard, correctCount: 3 }, ...learnedCards],
+      attempts: [],
+      hydrated: true,
+      cloudEnabled: false,
+      cloudLoading: false,
+      cloudError: "",
+      recordAnswer: recordAnswerSpy,
+    });
+    quizCountSelectionTestState.autoSelectCount = 1;
+
+    renderQuizStation("tr", "choice");
+    fireEvent.click(screen.getByRole("button", { name: /English/i }));
+
+    const liveQuizPage = () => Array.from(
+      document.querySelectorAll<HTMLElement>('[data-learn-quiz-page="quiz"]'),
+    ).find((element) => !element.closest("[data-quiz-transition-fallback-old]")) ?? null;
+    const limitScreen = await waitFor(() => {
+      const screenElement = liveQuizPage()?.querySelector<HTMLElement>("[data-testid='quiz-learned-card-limit']");
+      expect(screenElement).toBeVisible();
+      return screenElement!;
+    });
+    expect(limitScreen).toHaveTextContent(testCard.term);
+
+    fireEvent.click(document.querySelector('[data-restriction-subscription-details="basic_monthly"]')!);
+    const purchaseSuccess = quizSubscriptionTestState.openSubscriptionDetails.mock.calls[0]?.[1]?.onPurchaseSuccess;
+    expect(purchaseSuccess).toBeTypeOf("function");
+
+    const basicEntitlements: UserEntitlements = {
+      plan: "basic",
+      effectivePlan: "basic",
+      status: "active",
+      provider: "google_play",
+      limits: {
+        activeCards: null,
+        learnedCards: null,
+        aiDailyMessages: 30,
+        aiMonthlyMessages: 900,
+      },
+      customerPortalUrl: null,
+      endsAt: "2099-01-01T00:00:00.000Z",
+    };
+
+    await act(async () => {
+      // Google Play verification applies the authoritative entitlement before
+      // the subscription overlay finishes its closing animation.
+      quizSubscriptionTestState.setEntitlements(basicEntitlements);
+      purchaseSuccess?.();
+      await new Promise((resolve) => window.setTimeout(resolve, 350));
+    });
+
+    await waitFor(() => {
+      expect(liveQuizPage()?.querySelector("[data-quiz-learned-card-limit]")).not.toBeInTheDocument();
+      expect(liveQuizPage()?.querySelector("[data-quiz-option]")).toBeVisible();
+    });
+    expect(liveQuizPage()?.querySelector("[data-quiz-mobile-question]")).toHaveTextContent(testCard.term);
+    expect(quizSubscriptionTestState.refreshEntitlements).toHaveBeenCalledOnce();
+
+    const correctOption = Array.from(liveQuizPage()!.querySelectorAll<HTMLButtonElement>("[data-quiz-option]"))
+      .find((option) => option.getAttribute("data-quiz-option") === correctAnswer);
+    expect(correctOption).toBeDefined();
+    expect(correctOption).toBeEnabled();
+    fireEvent.click(correctOption!);
+
+    await waitFor(() => expect(recordAnswerSpy).toHaveBeenCalledOnce(), { timeout: 5_000 });
+    expect(recordAnswerSpy.mock.calls[0]?.[0]).toMatchObject({
+      cardId: testCard.id,
+      correctAnswer,
+      isCorrect: true,
+    });
+    await waitFor(() => expect(useInventoryStore.getState().attempts).toHaveLength(1), { timeout: 5_000 });
+    expect(useInventoryStore.getState().cards.find(({ cardId }) => cardId === testCard.id)).toMatchObject({
+      cardId: testCard.id,
+      correctCount: 4,
+      status: "learned",
+    });
   });
 
   it("does not call AI validation when the text answer is directly correct", async () => {
@@ -2629,12 +2853,16 @@ describe("QuizStation practice presentation", () => {
     renderQuizStation("tr", undefined, "active", "en", "easy");
     const swipeCard = await screen.findByRole("group", { name: new RegExp(testCard.term) });
 
+    expect(document.querySelector('[data-quiz-mobile-layout="easy-practice"]'))
+      .toHaveClass("min-h-full", "justify-center");
     expect(document.querySelector("[data-quiz-practice-swipe]")).toBeInTheDocument();
     expect(swipeCard).toHaveAttribute("data-quiz-practice-card-revealed", "false");
     expect(document.querySelector("[data-quiz-practice-card-face] [data-card-face='back']"))
       .toBeInTheDocument();
     expect(document.querySelector("[data-mobile-quiz-question-prompt] [data-revealed]"))
       .toHaveAttribute("data-revealed", "false");
+    expect(document.querySelector("[data-mobile-quiz-question-prompt] [data-quiz-practice-prompt-text]"))
+      .toHaveClass("line-clamp-2", "whitespace-normal", "text-[22px]", "leading-[1]");
     fireEvent.keyDown(swipeCard, { key: "ArrowLeft" });
     expect(document.querySelector("[data-quiz-word-repetition-intro]")).not.toBeInTheDocument();
 
@@ -2675,12 +2903,14 @@ function renderQuizStation(
   render(
     <LocaleProvider initialLocale={locale}>
       <AuthSessionProvider user={testUser}>
-        <QuizStation
-          mode={mode}
-          initialLanguage={initialLanguage}
-          initialPresentationMode={initialPresentationMode ?? undefined}
-          normalQuestionType={normalQuestionType ?? null}
-        />
+        <SubscriptionProvider>
+          <QuizStation
+            mode={mode}
+            initialLanguage={initialLanguage}
+            initialPresentationMode={initialPresentationMode ?? undefined}
+            normalQuestionType={normalQuestionType ?? null}
+          />
+        </SubscriptionProvider>
       </AuthSessionProvider>
     </LocaleProvider>,
   );

@@ -1,11 +1,11 @@
 "use client";
 
-import { useState, useSyncExternalStore, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
-import { Button } from "@/components/ui/button";
+import { useState, useSyncExternalStore, type KeyboardEvent } from "react";
 import { SuperWaterText } from "@/components/super-water-text";
 import { getCardDesignTierPalette } from "@/features/cards/card-design-tier-palette";
 import { VocabularyCardView } from "@/features/cards/components/vocabulary-card-view";
+import { QuizSkipButton } from "@/features/quiz/components/quiz-skip-button";
 import { SubscriptionDetailsRestrictionCta } from "@/features/subscriptions/components/subscription-details-restriction-cta";
 import { useT } from "@/i18n/locale-provider";
 import type { InventoryCard, VocabularyCard } from "@/types/domain";
@@ -18,10 +18,12 @@ export function LearnedCardLimitQuizView({
   card,
   inventoryCard,
   onSkip,
+  onPurchaseSuccess,
 }: {
   card: VocabularyCard;
   inventoryCard: InventoryCard;
   onSkip: () => void;
+  onPurchaseSuccess?: () => void | Promise<void>;
 }) {
   const t = useT();
   const [face, setFace] = useState<"front" | "back">("front");
@@ -37,57 +39,75 @@ export function LearnedCardLimitQuizView({
     setFace((currentFace) => currentFace === "front" ? "back" : "front");
   }
 
-  if (!portalTarget) return null;
-
-  return createPortal((
-    <main
-      className="fixed inset-0 z-[900] flex flex-col overflow-hidden bg-background px-5 text-foreground"
-      data-quiz-learned-card-limit
-      data-testid="quiz-learned-card-limit"
-    >
-      <section className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 overflow-y-auto overscroll-contain pb-4 pt-[max(1.5rem,env(safe-area-inset-top))] text-center">
-        <h1
-          aria-label={t("quiz.learnedCardLimitTitle")}
-          className="text-2xl font-bold leading-tight sm:text-3xl"
-          style={{ color: getCardDesignTierPalette(card.tier).badge }}
-        >
-          <SuperWaterText>{t("quiz.learnedCardLimitTitle")}</SuperWaterText>
-        </h1>
-        <p className="max-w-[34rem] text-base font-medium leading-relaxed text-muted-foreground sm:text-lg">
-          {t("quiz.learnedCardLimitDescription")}
-        </p>
+  return (
+    <>
+      <section
+        className="relative flex h-full min-h-0 w-full flex-1 overflow-hidden text-foreground"
+        data-quiz-learned-card-limit
+        data-testid="quiz-learned-card-limit"
+      >
         <div
-          aria-label={`${card.term}: ${t("cards.flip")}`}
-          className="mt-2 aspect-[3/4] h-[min(42vh,24rem)] max-h-full w-auto max-w-[82vw] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-foreground"
-          onClick={() => setFace((currentFace) => currentFace === "front" ? "back" : "front")}
-          onKeyDown={handleCardKeyDown}
-          role="button"
-          tabIndex={0}
+          className="pointer-events-none absolute inset-x-2 top-[6px] z-30 flex flex-col items-center gap-2 text-center"
+          data-quiz-learned-card-limit-content
         >
-          <VocabularyCardView
-            card={card}
-            inventory={inventoryCard}
-            face={face}
-            showActions={false}
-            compact
-            className="h-full w-full [&_[data-card-speak]]:hidden"
-          />
+          <h1
+            aria-label={t("quiz.learnedCardLimitTitle")}
+            className="text-4xl font-bold leading-[0.85] sm:text-5xl"
+            style={{ color: getCardDesignTierPalette(card.tier).badge }}
+          >
+            <SuperWaterText>{t("quiz.learnedCardLimitTitle")}</SuperWaterText>
+          </h1>
+          <p className="max-w-[34rem] text-lg font-medium leading-snug text-muted-foreground sm:text-xl">
+            {t("quiz.learnedCardLimitDescription")}
+          </p>
+        </div>
+        <div className="absolute inset-0 z-10 flex translate-y-[35px] items-center justify-center px-4" data-quiz-learned-card-limit-card-stage>
+          <div
+            aria-label={`${card.term}: ${t("cards.flip")}`}
+            className="relative aspect-[3/4] w-[min(61vw,17rem)] max-w-full shrink-0 cursor-pointer select-none overflow-hidden rounded-[12%/8.5%] shadow-sm shadow-black/30 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-foreground"
+            onClick={() => setFace((currentFace) => currentFace === "front" ? "back" : "front")}
+            onKeyDown={handleCardKeyDown}
+            role="button"
+            tabIndex={0}
+            data-quiz-learned-card-limit-card
+          >
+            <VocabularyCardView
+              card={card}
+              inventory={inventoryCard}
+              owned
+              initialFace="front"
+              face={face}
+              flippable={false}
+              showActions={false}
+              frontFit
+              frontContentScale={1.1}
+              className="h-full w-full"
+            />
+          </div>
         </div>
       </section>
-
-      <footer className="relative z-10 mx-auto flex w-full max-w-md shrink-0 flex-col gap-3 bg-background pt-3 pb-[max(1rem,env(safe-area-inset-bottom))]">
-        <div className="relative w-full">
-          <SubscriptionDetailsRestrictionCta restrictionCode="free_learned_card_limit" />
-        </div>
-        <Button
-          type="button"
-          variant="secondary"
-          className="h-12 w-full rounded-xl"
-          onClick={onSkip}
-        >
-          {t("quiz.learnedCardLimitSkip")}
-        </Button>
-      </footer>
-    </main>
-  ), portalTarget);
+      {portalTarget
+        ? createPortal(
+            <div
+              className="fixed inset-x-0 bottom-0 z-[950] mx-auto flex w-full max-w-md flex-col gap-2 bg-background px-4 pt-2 pb-[max(1rem,env(safe-area-inset-bottom))]"
+              data-quiz-learned-card-limit-actions
+              role="group"
+              aria-label={t("quiz.learnedCardLimitTitle")}
+            >
+              <div className="relative w-full">
+                <SubscriptionDetailsRestrictionCta
+                  restrictionCode="free_learned_card_limit"
+                  onPurchaseSuccess={onPurchaseSuccess}
+                />
+              </div>
+              <QuizSkipButton
+                buttonClassName="h-12 min-h-12"
+                onClick={onSkip}
+              />
+            </div>,
+            portalTarget,
+          )
+        : null}
+    </>
+  );
 }

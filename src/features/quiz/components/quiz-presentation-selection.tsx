@@ -178,11 +178,6 @@ export function QuizPresentationSelection({
             <QuizPresentationArtwork mode="classic" source={classicArtwork} />
           </div>
         </div>
-        {preparing ? (
-          <p className="mt-4 text-sm text-foreground-muted" role="status" aria-live="polite">
-            {t("quiz.loadingTitle")}
-          </p>
-        ) : null}
       </div>
     </section>
   );

@@ -643,7 +643,7 @@ const dictionary = {
   "quiz.learningQuizTitle": "Bu kartı öğrenmek üzeresin",
   "quiz.learnedCardLimitDescription": "Bu kartı öğrenebilmek için PREMIUM aboneliğini ücretsizce başlat!",
   "quiz.learnedCardLimitSkip": "Geç",
-  "quiz.learnedCardLimitTitle": "Kart öğrenme kotan doldu.",
+  "quiz.learnedCardLimitTitle": "Kart öğrenme kotan doldu",
   "quiz.sentenceCompletionBadge": "Cümle tamamlama",
   "quiz.sentenceCompletionPrompt": "Cümleyi tamamla",
   "quiz.listeningBadge": "Dinle ve seç",
