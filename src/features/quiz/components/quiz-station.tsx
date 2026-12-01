@@ -7513,17 +7513,33 @@ export function CelebrationView({
   const [displayPoints, setDisplayPoints] = useState(basePoints);
   const [scorePulse, setScorePulse] = useState(0);
   const [rewardStarted, setRewardStarted] = useState(false);
+  const [scatterFastForwardSignal, setScatterFastForwardSignal] = useState(0);
   const onContinueRef = useRef(onContinue);
-  const closeScheduledRef = useRef(false);
+  const rewardStartedRef = useRef(false);
+  const scatterFastForwardedRef = useRef(false);
+  const rewardCompletedRef = useRef(false);
+  const continueRequestedRef = useRef(false);
+  const continuationStartedRef = useRef(false);
+  const lastFastForwardTapAtRef = useRef(0);
   const scoreRef = useRef<HTMLSpanElement | null>(null);
   const cardRef = useRef<HTMLDivElement | null>(null);
   const gainedPoints = getPointsForTier(card.tier);
+  const continueOnce = useCallback(() => {
+    if (continuationStartedRef.current) return;
+    continuationStartedRef.current = true;
+    onContinueRef.current();
+  }, []);
   const rewardAnimationGate = useRewardAnimationGate({
     onPointsComplete: () => {
-      if (closeScheduledRef.current) return;
-      closeScheduledRef.current = true;
+      if (rewardCompletedRef.current) return;
+      rewardCompletedRef.current = true;
       void refreshStats();
-      onContinueRef.current();
+      if (!scatterFastForwardedRef.current) {
+        continueOnce();
+      } else if (continueRequestedRef.current) {
+        vibrate("firm-tap");
+        continueOnce();
+      }
     },
   });
 
@@ -7537,12 +7553,36 @@ export function CelebrationView({
   }, []);
 
   function handleStartReward() {
-    if (rewardStarted) return;
+    if (rewardStartedRef.current) return;
 
+    rewardStartedRef.current = true;
     rewardAnimationGate.reset(false);
     setRewardStarted(true);
     vibrate("firm-tap");
     playSoundEffect("confetti");
+  }
+
+  function handleRewardSurfaceTap() {
+    if (!rewardStartedRef.current) {
+      handleStartReward();
+      return;
+    }
+
+    if (!isQuizAnimationFastForwardDoubleTap(lastFastForwardTapAtRef)) return;
+
+    if (!scatterFastForwardedRef.current) {
+      scatterFastForwardedRef.current = true;
+      setScatterFastForwardSignal((current) => current + 1);
+      if (cardRef.current) finishCurrentWebAnimations(cardRef.current);
+      vibrate("quiz-animation-fast-forward");
+      return;
+    }
+
+    continueRequestedRef.current = true;
+    if (rewardCompletedRef.current) {
+      vibrate("firm-tap");
+      continueOnce();
+    }
   }
 
   return (
@@ -7555,16 +7595,17 @@ export function CelebrationView({
       style={{ "--quiz-tier-flash-color": TIER_RAY_COLOR_VARIABLES[card.tier] } as CSSProperties}
       data-quiz-celebration
       data-quiz-celebration-stage="score-flight"
+      data-quiz-celebration-fast-forwarded={scatterFastForwardSignal > 0}
       role="button"
       tabIndex={0}
       aria-label={t("quiz.tapToContinue")}
       data-tap-vibration="firm"
       data-no-tap-vibrate
-      onClick={handleStartReward}
+      onClick={handleRewardSurfaceTap}
       onKeyDown={(event) => {
         if (event.key === "Enter" || event.key === " ") {
           event.preventDefault();
-          handleStartReward();
+          handleRewardSurfaceTap();
         }
       }}
     >
@@ -7619,6 +7660,7 @@ export function CelebrationView({
       </div>
       {rewardStarted ? (
         <RewardScatter
+          fastForwardSignal={scatterFastForwardSignal}
           points={{ amount: gainedPoints, source: cardRef, target: scoreRef, zIndex: 50 }}
           onPointsArrive={(awardedTotal) => {
             rewardAnimationGate.notePointsArrival();
