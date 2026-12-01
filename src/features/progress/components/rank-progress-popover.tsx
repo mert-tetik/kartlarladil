@@ -41,12 +41,14 @@ export function RankProgressPopover({
   userId,
   hideTrigger = false,
   navbar = false,
+  mobileCompact = false,
   forceRankUpRank,
 }: {
   stats: ProgressStats;
   userId?: string;
   hideTrigger?: boolean;
   navbar?: boolean;
+  mobileCompact?: boolean;
   forceRankUpRank?: RankDefinition;
 }) {
   const [open, setOpen] = useState(false);
@@ -112,8 +114,12 @@ export function RankProgressPopover({
           )}
         >
           <RankIcon icon={displayStats.rank.icon} className={cn("size-4", getRankIconTone(displayStats.rank.icon))} />
-          <span className={cn("hidden min-[390px]:inline", navbar && "text-white")}>{getRankLabel(displayStats.rank, locale)}</span>
-          <span className={cn("hidden text-foreground-muted min-[390px]:inline", navbar && "text-white/45")}>/</span>
+          <span className={cn("hidden", mobileCompact ? "lg:inline" : "min-[390px]:inline", navbar && "text-white")}>
+            {getRankLabel(displayStats.rank, locale)}
+          </span>
+          <span className={cn("hidden text-foreground-muted", mobileCompact ? "lg:inline" : "min-[390px]:inline", navbar && "text-white/45")}>
+            /
+          </span>
           <span className="relative inline-flex min-w-4 justify-start min-[390px]:min-w-10">
             {scoreGain > 0 ? (
               <span
@@ -127,10 +133,10 @@ export function RankProgressPopover({
                 +{formatSuperWaterText(locale, formatNumber(locale, scoreGain))}
               </span>
             ) : null}
-            <span className={cn("min-[390px]:hidden", navbar && "text-white", usesSuperWater && "font-super-water")}>
+            <span className={cn(mobileCompact ? "inline lg:hidden" : "min-[390px]:hidden", navbar && "text-white", usesSuperWater && "font-super-water")}>
               {formatSuperWaterText(locale, formatNumber(locale, displayStats.totalPoints))}
             </span>
-            <span className={cn("hidden min-[390px]:inline", navbar && "text-white", usesSuperWater && "font-super-water")}>
+            <span className={cn("hidden", mobileCompact ? "lg:inline" : "min-[390px]:inline", navbar && "text-white", usesSuperWater && "font-super-water")}>
               {formatSuperWaterText(locale, formatPoints(locale, displayStats.totalPoints))}
             </span>
           </span>

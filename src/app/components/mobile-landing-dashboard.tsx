@@ -36,7 +36,7 @@ import { UpgradeDialog, type UpgradeDialogErrorCode } from "@/features/subscript
 import { updateLanguagePreferenceAction } from "@/features/auth/actions";
 import { useSubscription } from "@/features/subscriptions/subscription-client";
 import { useAuthSession, useRequireAuthAction } from "@/features/auth/auth-client";
-import { filterInventoryCards, hasCompleteInventoryCardData } from "@/features/inventory/inventory-selectors";
+import { filterInventoryCards } from "@/features/inventory/inventory-selectors";
 import { useInventoryStore } from "@/features/inventory/inventory-store";
 import { useLocalCardStudyStore } from "@/features/inventory/local-card-study";
 import { isInventorySnapshotSafeForSession } from "@/features/inventory/inventory-session-cache";
@@ -168,10 +168,6 @@ export function MobileLandingDashboard() {
     ownerUserId,
     hasInventoryCards: persistedCards.length > 0,
   });
-  const inventoryCardDataComplete = useMemo(
-    () => hasCompleteInventoryCardData(persistedCards),
-    [persistedCards],
-  );
   const cards = inventorySnapshotSafe ? persistedCards : EMPTY_INVENTORY_CARDS;
   const waitingMissionCount = useMissionWaitingCount();
   const {
@@ -509,7 +505,7 @@ export function MobileLandingDashboard() {
   const activeCount = activeForLanguage.length;
   const workedCount = activeForLanguage.filter(({ inventory }) => inventory.correctCount > 0).length;
   const learnedCount = learnedForLanguage.length;
-  const inventoryCountsPending = !hydrated || !inventorySnapshotSafe || !inventoryCardDataComplete || Boolean(
+  const inventoryCountsPending = !hydrated || !inventorySnapshotSafe || Boolean(
     user &&
     cards.length === 0 &&
     (!cloudEnabled || cloudLoading || !cloudLoadComplete || Boolean(cloudError)),

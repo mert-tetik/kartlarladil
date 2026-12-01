@@ -32,10 +32,6 @@ export const aiPracticeChatRequestSchema = z
   .refine((value) => value.mode === "character" || Boolean(value.scenarioId), {
     message: "A scenario is required for situation role-play.",
     path: ["scenarioId"],
-  })
-  .refine((value) => value.requestType !== "help" || value.mode === "scenario", {
-    message: "Help suggestions are only available for situation role-play.",
-    path: ["requestType"],
   });
 
 export const aiPracticeTranslateRequestSchema = z.object({
@@ -46,7 +42,10 @@ export const aiPracticeTranslateRequestSchema = z.object({
 
 export const aiPracticeScoreRequestSchema = z.object({
   language: languageCodeSchema,
+  uiLocale: localeCodeSchema.optional().default("en"),
   characterId: z.string().min(1).max(80),
   userMessage: z.string().trim().min(1).max(900),
   assistantMessage: z.string().trim().min(1).max(900),
+  awardPoints: z.boolean().optional().default(true),
+  includeEvaluation: z.boolean().optional().default(false),
 });

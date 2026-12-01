@@ -30,7 +30,7 @@ describe("POST /api/ai-practice/score", () => {
   });
 
   it("returns the points from the scoring service", async () => {
-    mockScoreAiPracticeMessage.mockResolvedValue({ points: 5 });
+    mockScoreAiPracticeMessage.mockResolvedValue({ points: 25 });
 
     const request = new Request("http://localhost/api/ai-practice/score", {
       method: "POST",
@@ -46,13 +46,16 @@ describe("POST /api/ai-practice/score", () => {
     const payload = (await response.json()) as { points: number };
 
     expect(response.status).toBe(200);
-    expect(payload.points).toBe(5);
+    expect(payload.points).toBe(25);
     expect(mockScoreAiPracticeMessage).toHaveBeenCalledWith({
       userId: "user-1",
       language: "en",
       characterId: "clara",
       userMessage: "Hello",
       assistantMessage: "Hi",
+      uiLocale: "en",
+      awardPoints: true,
+      includeEvaluation: false,
     });
   });
 

@@ -43,8 +43,8 @@ describe("AI practice characters", () => {
     expect(instructions).toContain("Deutsch");
     expect(instructions).toContain(character.promptProfileByLocale?.de ?? character.promptProfile);
     expect(instructions).toContain("You must speak only in the target language");
-    expect(instructions).toContain("Sound as realistic and human as possible");
-    expect(instructions).toContain("do not answer like an expert");
+    expect(instructions).toContain("Sound realistic and human");
+    expect(instructions).toContain("not polished, corporate, encyclopedic");
     expect(instructions).toContain("Never demand full-sentence answers");
     expect(instructions).toContain("Do not use em dashes");
   });
@@ -111,6 +111,17 @@ describe("AI practice characters", () => {
     }
   });
 
+  it("keeps normal character replies natural and free of emojis or unsolicited teaching", () => {
+    for (const character of getAiPracticeCharacters()) {
+      const instructions = buildAiPracticeInstructions({ character, language: "en" });
+
+      expect(instructions).toContain("Never use emojis or emoticons");
+      expect(instructions).toContain("Never volunteer language-learning hints");
+      expect(instructions).not.toMatch(/\p{Extended_Pictographic}/u);
+      expect(instructions).not.toContain("redirect them back to practicing the target language");
+    }
+  });
+
   it("uses the revised three-word summaries for Clara, Raven, Elliot, and Nora", () => {
     const characters = getAiPracticeCharacters();
     const byId = (id: string) => characters.find((character) => character.id === id)!;
@@ -132,7 +143,7 @@ describe("AI practice characters", () => {
       "very soft, tender, emotionally attentive",
     );
     expect(buildAiPracticeInstructions({ character: byId("study-buddy"), language: "en" })).toContain(
-      "never frame the conversation as studying, practice, coaching, or an exercise",
+      "Never volunteer language-learning hints, tips, corrections",
     );
   });
 

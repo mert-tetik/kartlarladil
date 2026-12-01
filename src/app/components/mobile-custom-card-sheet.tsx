@@ -219,6 +219,7 @@ export function MobileCustomCardSheet({ open, onClose, onSubscriptionLimitReache
         previewIsVisible ? "scale-0 opacity-0" : "scale-100 opacity-100",
       )}
       tutorialLayer="custom-card"
+      tapVibration="firm"
       showTutorialClosePointer={showTutorialClosePointer}
       tone="purple"
       panelClassName="h-[78dvh] max-h-[94dvh]"

@@ -18,13 +18,16 @@ export async function POST(request: Request) {
     return Response.json({ errorCode: "invalid_request" }, { status: 400 });
   }
 
-  const { points } = await scoreAiPracticeMessage({
+  const result = await scoreAiPracticeMessage({
     userId: user.id,
     language: parsed.data.language,
     characterId: parsed.data.characterId,
     userMessage: parsed.data.userMessage,
     assistantMessage: parsed.data.assistantMessage,
+    uiLocale: parsed.data.uiLocale,
+    awardPoints: parsed.data.awardPoints,
+    includeEvaluation: parsed.data.includeEvaluation,
   });
 
-  return Response.json({ points });
+  return Response.json(result);
 }

@@ -32,10 +32,12 @@ export const PLAY_BILLING_VERSION = "8.0.0";
 export const PLAY_APP_UPDATE_VERSION = "2.1.0";
 export const ASSET_DELIVERY_VERSION = "2.3.0";
 export const PLAY_REVIEW_VERSION = "2.0.2";
+export const ANDROIDX_WEBKIT_VERSION = "1.17.1";
 export const GOOGLE_SERVICES_PLUGIN_VERSION = "4.4.2";
 export const ANDROID_JAVA_TEMPLATE_FILES = [
   "Application.java",
   "LauncherActivity.java",
+  "NativeWebViewStartup.java",
   "LocalMediaWebViewClient.java",
   "NativeMediaStore.java",
   "NativeBillingBridge.java",
@@ -201,6 +203,7 @@ dependencies {
     // FileProvider exposes camera captures to the WebView without broad
     // external-storage permissions.
     implementation 'androidx.core:core:1.16.0'
+    implementation 'androidx.webkit:webkit:${ANDROIDX_WEBKIT_VERSION}'
 
     // Install-time media delivery for the App Bundle.
     implementation 'com.google.android.play:asset-delivery:${ASSET_DELIVERY_VERSION}'
@@ -232,7 +235,7 @@ const HYBRID_MANIFEST = ({ packageName, meta }) => {
             android:value="@string/facebook_client_token" />
         <meta-data
             android:name="com.facebook.sdk.AutoInitEnabled"
-            android:value="true" />
+            android:value="false" />
         <meta-data
             android:name="com.facebook.sdk.AutoLogAppEventsEnabled"
             android:value="false" />

@@ -9,9 +9,9 @@ import {
   type KeyboardEvent,
   type RefObject,
 } from "react";
+import { createPortal } from "react-dom";
 import Image from "next/image";
 import {
-  Coins,
   HelpCircle,
   Languages,
   Loader2,
@@ -21,6 +21,7 @@ import {
   Volume2,
   X,
 } from "lucide-react";
+import { ScoreIcon } from "@/components/score-icon";
 import { Button } from "@/components/ui/button";
 import { SuperWaterText } from "@/components/super-water-text";
 import { TypingIndicator } from "@/components/typing-indicator";
@@ -38,14 +39,19 @@ import {
 import {
   parseAiPracticeScenarioHelpResponse,
   parseAiPracticeScenarioResponse,
+  parseAiPracticeEvaluation,
   type ScenarioEvaluation,
 } from "@/features/ai-practice/ai-practice-scenario-response";
 import { getSpeechLanguage, speakText } from "@/features/cards/card-speech";
 import { AudioVisualizer } from "@/features/ai-practice/components/audio-visualizer";
 import { UpgradeDialog, type UpgradeDialogErrorCode } from "@/features/subscriptions/components/upgrade-dialog";
-import { getLanguageDisplayName } from "@/i18n/labels";
+import { formatNumber, getLanguageDisplayName } from "@/i18n/labels";
 import { useLocale, useT } from "@/i18n/locale-provider";
 import { playSoundEffect } from "@/lib/sound-effects";
+import { vibrate } from "@/lib/vibration";
+import { RewardScatter } from "@/features/progress/components/reward-scatter";
+import { MainPointsDisplay } from "@/features/progress/components/main-points-display";
+import { RewardGemHud } from "@/features/progress/components/reward-gem-hud";
 import { useProgressStats } from "@/features/progress/progress-client";
 import { refreshLeaderboardPositions } from "@/features/leaderboard/leaderboard-refresh";
 import { syncMissionsFromClientState } from "@/features/missions/mission-sync";
@@ -81,6 +87,14 @@ interface ClientMessage extends AiPracticeMessage {
     requestedLocale?: LocaleCode;
     targetLocale?: LocaleCode;
   };
+}
+
+interface AiPracticePointsScatter {
+  id: number;
+  messageId: string;
+  amount: number;
+  source: HTMLElement;
+  basePoints: number;
 }
 
 type SpeechRecognitionConstructor = new () => SpeechRecognitionLike;
@@ -135,26 +149,43 @@ export function AiPracticeChatPanel({
   const [isRecording, setIsRecording] = useState(false);
   const [interimTranscript, setInterimTranscript] = useState("");
   const [microphoneSupported, setMicrophoneSupported] = useState(false);
+  const [audioAnalyser, setAudioAnalyser] = useState<AnalyserNode | null>(null);
   const [limitError, setLimitError] = useState<UpgradeDialogErrorCode | null>(null);
   const [evaluationFlashMessageId, setEvaluationFlashMessageId] = useState<string | null>(null);
   const [expandedEvaluationMessageId, setExpandedEvaluationMessageId] = useState<string | null>(null);
   const [helpOpen, setHelpOpen] = useState(false);
   const [helpLoading, setHelpLoading] = useState(false);
+  const [activePointsScatter, setActivePointsScatter] = useState<AiPracticePointsScatter | null>(null);
+  const [rewardDisplaysVisible, setRewardDisplaysVisible] = useState(false);
+  const [rewardDisplaysExiting, setRewardDisplaysExiting] = useState(false);
+  const [rewardDisplayPoints, setRewardDisplayPoints] = useState(0);
+  const [rewardScorePulse, setRewardScorePulse] = useState(0);
+  const [scorePulseMessageId, setScorePulseMessageId] = useState<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
+  const mainPointsTargetRef = useRef<HTMLSpanElement | null>(null);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const audioContextRef = useRef<AudioContext | null>(null);
-  const analyserRef = useRef<AnalyserNode | null>(null);
   const microphoneStreamRef = useRef<MediaStream | null>(null);
+  const audioVisualizerSessionRef = useRef(0);
   const finalTranscriptRef = useRef("");
   const latestTranscriptRef = useRef("");
   const shouldSendTranscriptRef = useRef(false);
   const evaluationFlashTimerRef = useRef<number | null>(null);
+  const rewardDisplaysHideTimerRef = useRef<number | null>(null);
+  const pendingScoreAwardsRef = useRef(new Map<string, { amount: number; basePoints: number }>());
+  const pointsScatterQueueRef = useRef<AiPracticePointsScatter[]>([]);
+  const activePointsScatterRef = useRef<AiPracticePointsScatter | null>(null);
+  const pointsScatterIdRef = useRef(0);
   useAutoResizeTextarea(textareaRef, draft, !isRecording);
   const { locale } = useLocale();
   const t = useT();
   const { showMessage } = useAppMessage();
-  const { refreshStats } = useProgressStats();
+  const { stats, refreshStats } = useProgressStats();
+  const latestKnownPointsRef = useRef(stats.totalPoints);
+  if (stats.totalPoints > latestKnownPointsRef.current) {
+    latestKnownPointsRef.current = stats.totalPoints;
+  }
   const characterName = getCharacterName(character, language);
   const languageName = getLanguageDisplayName(language, locale);
   const chatBackground = getAiPracticeChatBackground(character.id);
@@ -162,6 +193,62 @@ export function AiPracticeChatPanel({
   const characterImageSrc = scenario?.characterImageSrc ?? character.imageSrc;
   const scenarioTitle = scenario ? getScenarioTitle(scenario, locale) : null;
   const conversationPartnerName = scenario ? getScenarioProfession(scenario, locale) : characterName;
+
+  const enqueuePointsScatter = useCallback((request: Omit<AiPracticePointsScatter, "id">) => {
+    if (rewardDisplaysHideTimerRef.current !== null) {
+      window.clearTimeout(rewardDisplaysHideTimerRef.current);
+      rewardDisplaysHideTimerRef.current = null;
+    }
+
+    const queuedRequest = { ...request, id: ++pointsScatterIdRef.current };
+    if (activePointsScatterRef.current) {
+      pointsScatterQueueRef.current.push(queuedRequest);
+      return;
+    }
+
+    activePointsScatterRef.current = queuedRequest;
+    setActivePointsScatter(queuedRequest);
+  }, []);
+
+  const completePointsScatter = useCallback(() => {
+    const nextRequest = pointsScatterQueueRef.current.shift() ?? null;
+    activePointsScatterRef.current = nextRequest;
+    setActivePointsScatter(nextRequest);
+
+    if (nextRequest) return;
+
+    setRewardDisplaysExiting(true);
+    rewardDisplaysHideTimerRef.current = window.setTimeout(() => {
+      rewardDisplaysHideTimerRef.current = null;
+      setRewardDisplaysVisible(false);
+      setRewardDisplaysExiting(false);
+    }, 300);
+  }, []);
+
+  const handlePointsScatterStart = useCallback(() => {
+    const activeRequest = activePointsScatterRef.current;
+    if (!activeRequest) return;
+
+    if (rewardDisplaysHideTimerRef.current !== null) {
+      window.clearTimeout(rewardDisplaysHideTimerRef.current);
+      rewardDisplaysHideTimerRef.current = null;
+    }
+
+    setRewardDisplayPoints(activeRequest.basePoints);
+    setRewardDisplaysExiting(false);
+    setRewardDisplaysVisible(true);
+    setScorePulseMessageId(activeRequest.messageId);
+    playSoundEffect("quiz-reward-box-pulse");
+    vibrate("quiz-reward-pulse");
+  }, []);
+
+  const handlePointsScatterArrive = useCallback((awardedTotal: number) => {
+    const activeRequest = activePointsScatterRef.current;
+    if (!activeRequest) return;
+
+    setRewardDisplayPoints(activeRequest.basePoints + awardedTotal);
+    setRewardScorePulse((current) => current + 1);
+  }, []);
 
   const scrollMessageListToBottom = useCallback(() => {
     const list = listRef.current;
@@ -178,7 +265,12 @@ export function AiPracticeChatPanel({
 
     return () => {
       window.cancelAnimationFrame(frameId);
+      audioVisualizerSessionRef.current += 1;
       recognitionRef.current?.abort?.();
+      microphoneStreamRef.current?.getTracks().forEach((track) => track.stop());
+      microphoneStreamRef.current = null;
+      void audioContextRef.current?.close();
+      audioContextRef.current = null;
     };
   }, []);
 
@@ -189,6 +281,23 @@ export function AiPracticeChatPanel({
 
     return () => window.cancelAnimationFrame(frameId);
   }, [messages, scrollMessageListToBottom]);
+
+  useEffect(() => {
+    if (pendingScoreAwardsRef.current.size === 0) return;
+
+    for (const [messageId, award] of pendingScoreAwardsRef.current) {
+      const awardedMessage = messages.find((message) => message.id === messageId && message.score === award.amount);
+      if (!awardedMessage) continue;
+
+      const messageBubble = Array.from(
+        document.querySelectorAll<HTMLElement>("[data-ai-practice-message-bubble]"),
+      ).find((element) => element.dataset.aiPracticeMessageBubble === messageId);
+      if (!messageBubble) continue;
+
+      pendingScoreAwardsRef.current.delete(messageId);
+      enqueuePointsScatter({ ...award, messageId, source: messageBubble });
+    }
+  }, [enqueuePointsScatter, messages]);
 
   useEffect(() => {
     function handleResize() {
@@ -205,6 +314,9 @@ export function AiPracticeChatPanel({
     return () => {
       if (evaluationFlashTimerRef.current !== null) {
         window.clearTimeout(evaluationFlashTimerRef.current);
+      }
+      if (rewardDisplaysHideTimerRef.current !== null) {
+        window.clearTimeout(rewardDisplaysHideTimerRef.current);
       }
     };
   }, []);
@@ -243,6 +355,10 @@ export function AiPracticeChatPanel({
     setInterimTranscript("");
     setHelpOpen(false);
     setPending(true);
+    const previousAssistantMessage = [...requestMessages]
+      .reverse()
+      .find((message) => message.role === "assistant")?.content ?? initialOpeningLine;
+    void scoreUserMessage(userMessage, previousAssistantMessage, true, false);
 
     try {
       const response = await fetch("/api/ai-practice/chat", {
@@ -304,7 +420,6 @@ export function AiPracticeChatPanel({
             scenario_id: scenario.id,
           },
         });
-        await scoreUserMessage(userMessage, payload.reply);
       } else {
         const reader = response.body.getReader();
         const decoder = new TextDecoder();
@@ -335,7 +450,7 @@ export function AiPracticeChatPanel({
               tier,
             },
           });
-          await scoreUserMessage(userMessage, streamedText);
+          await scoreUserMessage(userMessage, streamedText, false, true);
         }
       }
     } catch {
@@ -347,7 +462,12 @@ export function AiPracticeChatPanel({
     }
   }
 
-  async function scoreUserMessage(userMessage: ClientMessage, assistantText: string) {
+  async function scoreUserMessage(
+    userMessage: ClientMessage,
+    assistantText: string,
+    awardPoints: boolean,
+    includeEvaluation: boolean,
+  ) {
     try {
       const response = await fetch("/api/ai-practice/score", {
         method: "POST",
@@ -356,9 +476,12 @@ export function AiPracticeChatPanel({
         },
         body: JSON.stringify({
           language,
+          uiLocale: locale,
           characterId: character.id,
           userMessage: userMessage.content,
           assistantMessage: assistantText,
+          awardPoints,
+          includeEvaluation,
         }),
       });
 
@@ -366,15 +489,22 @@ export function AiPracticeChatPanel({
         return;
       }
 
-      const payload = (await response.json()) as { points?: unknown };
+      const payload = (await response.json()) as { points?: unknown; evaluation?: unknown };
       const points = Number(payload.points);
+      const evaluation = includeEvaluation ? parseAiPracticeEvaluation(payload.evaluation) : null;
 
-      if (points !== 5 && points !== 10) {
+      if (evaluation) {
+        updateMessageEvaluation(userMessage.id, evaluation);
+        flashEvaluationLabel(userMessage.id);
+      }
+
+      if (points !== 25) {
         return;
       }
 
-      updateMessageScore(userMessage.id, points);
-      playSoundEffect("points");
+      const pointsBeforeAward = Math.max(stats.totalPoints, latestKnownPointsRef.current);
+      latestKnownPointsRef.current = pointsBeforeAward + points;
+      updateMessageScore(userMessage.id, points, pointsBeforeAward);
       refreshLeaderboardPositions();
       void refreshStats();
       void syncMissionsFromClientState();
@@ -383,7 +513,8 @@ export function AiPracticeChatPanel({
     }
   }
 
-  function updateMessageScore(messageId: string, score: number) {
+  function updateMessageScore(messageId: string, score: number, basePoints: number) {
+    pendingScoreAwardsRef.current.set(messageId, { amount: score, basePoints });
     setMessages((current) => current.map((message) => (message.id === messageId ? { ...message, score } : message)));
   }
 
@@ -412,8 +543,8 @@ export function AiPracticeChatPanel({
     );
   }
 
-  async function requestScenarioHelp() {
-    if (!scenario || pending) {
+  async function requestHelp() {
+    if (pending) {
       return;
     }
 
@@ -440,8 +571,8 @@ export function AiPracticeChatPanel({
         body: JSON.stringify({
           language,
           characterId: character.id,
-          mode: "scenario",
-          scenarioId: scenario.id,
+          mode: scenario ? "scenario" : "character",
+          ...(scenario ? { scenarioId: scenario.id } : {}),
           requestType: "help",
           uiLocale: locale,
           tier,
@@ -646,9 +777,11 @@ export function AiPracticeChatPanel({
 
     recognitionRef.current = recognition;
     setIsRecording(true);
+    const audioSessionId = ++audioVisualizerSessionRef.current;
 
     try {
-      await startAudioVisualizer();
+      await startAudioVisualizer(audioSessionId);
+      if (audioSessionId !== audioVisualizerSessionRef.current) return;
       recognition.start();
     } catch {
       shouldSendTranscriptRef.current = false;
@@ -658,32 +791,63 @@ export function AiPracticeChatPanel({
     }
   }
 
-  async function startAudioVisualizer() {
-    if (typeof navigator === "undefined" || !navigator.mediaDevices) {
+  async function startAudioVisualizer(sessionId: number) {
+    if (
+      typeof navigator === "undefined"
+      || !navigator.mediaDevices?.getUserMedia
+      || typeof window.AudioContext !== "function"
+    ) {
       return;
     }
 
+    let stream: MediaStream | null = null;
+    let audioContext: AudioContext | null = null;
+
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      microphoneStreamRef.current = stream;
-      const audioContext = new AudioContext();
+      audioContext = new window.AudioContext();
       audioContextRef.current = audioContext;
+      const resumePromise = audioContext.state === "suspended"
+        ? audioContext.resume().catch(() => undefined)
+        : Promise.resolve();
+
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (sessionId !== audioVisualizerSessionRef.current) {
+        stream.getTracks().forEach((track) => track.stop());
+        if (audioContext.state !== "closed") void audioContext.close();
+        return;
+      }
+
+      microphoneStreamRef.current = stream;
+      await resumePromise;
+      if (sessionId !== audioVisualizerSessionRef.current) {
+        stream.getTracks().forEach((track) => track.stop());
+        if (audioContext.state !== "closed") void audioContext.close();
+        return;
+      }
+
       const analyser = audioContext.createAnalyser();
-      analyser.fftSize = 256;
-      analyserRef.current = analyser;
+      analyser.fftSize = 512;
+      analyser.smoothingTimeConstant = 0.72;
       const source = audioContext.createMediaStreamSource(stream);
       source.connect(analyser);
+      setAudioAnalyser(analyser);
     } catch {
+      stream?.getTracks().forEach((track) => track.stop());
+      if (microphoneStreamRef.current === stream) microphoneStreamRef.current = null;
+      if (audioContextRef.current === audioContext) audioContextRef.current = null;
+      if (audioContext && audioContext.state !== "closed") void audioContext.close();
+      if (sessionId === audioVisualizerSessionRef.current) setAudioAnalyser(null);
       // Ignore visualizer errors; speech recognition can still work.
     }
   }
 
   function stopAudioVisualizer() {
+    audioVisualizerSessionRef.current += 1;
     microphoneStreamRef.current?.getTracks().forEach((track) => track.stop());
     microphoneStreamRef.current = null;
     void audioContextRef.current?.close();
     audioContextRef.current = null;
-    analyserRef.current = null;
+    setAudioAnalyser(null);
   }
 
   return (
@@ -715,6 +879,10 @@ export function AiPracticeChatPanel({
         characterName={conversationPartnerName}
         languageName={languageName}
         pending={pending}
+        scorePulseMessageId={scorePulseMessageId}
+        onScorePulseComplete={(messageId) => {
+          setScorePulseMessageId((current) => (current === messageId ? null : current));
+        }}
         evaluationFlashMessageId={evaluationFlashMessageId}
         expandedEvaluationMessageId={expandedEvaluationMessageId}
         onTranslate={translateMessage}
@@ -724,29 +892,27 @@ export function AiPracticeChatPanel({
         }}
       />
       <div className="relative z-10 shrink-0 bg-background-card/85 backdrop-blur-sm">
-        {scenario ? (
-          <ScenarioHelpMenu
-            latestUserMessage={getLatestUserMessage(messages)}
-            open={helpOpen}
-            loading={helpLoading}
-            pending={pending}
-            onToggle={() => {
-              if (helpOpen) {
-                setHelpOpen(false);
-              } else {
-                void requestScenarioHelp();
-              }
-            }}
-            onSelectSuggestion={selectHelpSuggestion}
-          />
-        ) : null}
+        <ChatHelpMenu
+          latestUserMessage={getLatestUserMessage(messages)}
+          open={helpOpen}
+          loading={helpLoading}
+          pending={pending}
+          onToggle={() => {
+            if (helpOpen) {
+              setHelpOpen(false);
+            } else {
+              void requestHelp();
+            }
+          }}
+          onSelectSuggestion={selectHelpSuggestion}
+        />
         <ChatComposer
           draft={isRecording && interimTranscript ? interimTranscript : draft}
           pending={pending}
           isRecording={isRecording}
           microphoneSupported={microphoneSupported}
           textareaRef={textareaRef}
-          analyser={analyserRef.current}
+          analyser={audioAnalyser}
           onChange={setDraft}
           onKeyDown={handleKeyDown}
           onSubmit={submitMessage}
@@ -756,6 +922,53 @@ export function AiPracticeChatPanel({
           }}
         />
       </div>
+
+      {activePointsScatter ? (
+        <RewardScatter
+          key={activePointsScatter.id}
+          points={{
+            amount: activePointsScatter.amount,
+            source: activePointsScatter.source,
+            target: mainPointsTargetRef,
+            iconSize: 32,
+            flightStaggerMs: 780,
+            zIndex: 270,
+            arrivalSoundEffect: "points",
+            vibrateOnArrival: true,
+          }}
+          onPointsStart={handlePointsScatterStart}
+          onPointsArrive={handlePointsScatterArrive}
+          onPointsComplete={completePointsScatter}
+        />
+      ) : null}
+
+      {rewardDisplaysVisible && typeof document !== "undefined" ? createPortal(
+        <div
+          className={rewardDisplaysExiting ? "animate-ai-practice-reward-hud-exit" : "animate-streak-reward-hud-enter"}
+          data-ai-practice-reward-displays
+          style={{
+            position: "fixed",
+            insetInline: 0,
+            top: "1rem",
+            zIndex: 260,
+            display: "flex",
+            flexDirection: "column",
+            alignItems: "center",
+            justifyContent: "center",
+            gap: "0.25rem",
+            pointerEvents: "none",
+          }}
+        >
+          <MainPointsDisplay
+            targetRef={mainPointsTargetRef}
+            pulse={rewardScorePulse}
+            data-ai-practice-main-points
+            value={formatNumber(locale, rewardDisplayPoints)}
+          />
+          <RewardGemHud animate hudRole="reward" />
+        </div>,
+        document.body,
+      ) : null}
 
       <UpgradeDialog
         open={limitError !== null}
@@ -811,6 +1024,8 @@ function MessageList({
   characterName,
   languageName,
   pending,
+  scorePulseMessageId,
+  onScorePulseComplete,
   evaluationFlashMessageId,
   expandedEvaluationMessageId,
   onTranslate,
@@ -823,6 +1038,8 @@ function MessageList({
   characterName: string;
   languageName: string;
   pending: boolean;
+  scorePulseMessageId: string | null;
+  onScorePulseComplete: (messageId: string) => void;
   evaluationFlashMessageId: string | null;
   expandedEvaluationMessageId: string | null;
   onTranslate: (message: ClientMessage) => void;
@@ -862,6 +1079,8 @@ function MessageList({
               key={message.id}
               message={message}
               pending={pending && message.role === "assistant" && !message.content}
+              scorePulseActive={scorePulseMessageId === message.id}
+              onScorePulseComplete={() => onScorePulseComplete(message.id)}
               evaluationFlashVisible={evaluationFlashMessageId === message.id}
               evaluationExpanded={expandedEvaluationMessageId === message.id}
               onTranslate={() => onTranslate(message)}
@@ -878,6 +1097,8 @@ function MessageList({
 function ChatMessage({
   message,
   pending,
+  scorePulseActive,
+  onScorePulseComplete,
   evaluationFlashVisible,
   evaluationExpanded,
   onTranslate,
@@ -886,6 +1107,8 @@ function ChatMessage({
 }: {
   message: ClientMessage;
   pending: boolean;
+  scorePulseActive: boolean;
+  onScorePulseComplete: () => void;
   evaluationFlashVisible: boolean;
   evaluationExpanded: boolean;
   onTranslate: () => void;
@@ -902,16 +1125,19 @@ function ChatMessage({
           <div
             className={cn(
               "min-h-20 rounded-2xl px-5 py-4 text-sm leading-6",
+              scorePulseActive ? "animate-ai-practice-score-bubble-pulse" : null,
               isUser
                 ? "bg-background-inverse text-foreground-inverse"
                 : "relative bg-white text-slate-950 shadow-sm whitespace-pre-wrap before:absolute before:-left-1.5 before:top-4 before:size-3 before:rotate-45 before:bg-white",
             )}
+            data-ai-practice-message-bubble={isUser ? message.id : undefined}
+            onAnimationEnd={scorePulseActive ? onScorePulseComplete : undefined}
           >
             {pending ? <TypingIndicator label={t("common.loading")} /> : message.content}
           </div>
+          {isUser && message.score ? <ScoreBadge messageId={message.id} score={message.score} /> : null}
           {!pending && message.content ? (
             <>
-              {isUser && message.score ? <ScoreBadge score={message.score} /> : null}
               {isUser && message.evaluation ? (
                 <ScenarioEvaluationIndicator
                   evaluation={message.evaluation}
@@ -930,16 +1156,10 @@ function ChatMessage({
   );
 }
 
-const SCENARIO_EVALUATION_DOT_CLASSES: Record<ScenarioEvaluation["tier"], string> = {
-  green: "bg-emerald-500",
-  yellow: "bg-amber-400",
-  red: "bg-rose-500",
-};
-
 const SCENARIO_EVALUATION_PANEL_CLASSES: Record<ScenarioEvaluation["tier"], string> = {
-  green: "border-emerald-400/40 bg-emerald-500/10 text-emerald-950 dark:text-emerald-100",
-  yellow: "border-amber-400/40 bg-amber-400/10 text-amber-950 dark:text-amber-100",
-  red: "border-rose-400/40 bg-rose-500/10 text-rose-950 dark:text-rose-100",
+  green: "border-emerald-400/40 bg-emerald-500/10",
+  yellow: "border-amber-400/40 bg-amber-400/10",
+  red: "border-rose-400/40 bg-rose-500/10",
 };
 
 function ScenarioEvaluationIndicator({
@@ -961,15 +1181,13 @@ function ScenarioEvaluationIndicator({
   } as const;
 
   return (
-    <div className="mt-2 flex flex-col items-end gap-1.5" data-scenario-evaluation={evaluation.tier}>
+    <div className="mt-2 flex flex-col items-end gap-1.5 text-white" data-scenario-evaluation={evaluation.tier}>
       <div className="flex items-center gap-1.5">
         <span
           className={cn(
             "overflow-hidden whitespace-nowrap text-[11px] font-semibold transition-[max-width,opacity,transform] duration-300",
             flashVisible ? "max-w-40 translate-x-0 opacity-100" : "pointer-events-none max-w-0 translate-x-1 opacity-0",
-            evaluation.tier === "green" && "text-emerald-500",
-            evaluation.tier === "yellow" && "text-amber-500",
-            evaluation.tier === "red" && "text-rose-500",
+            "text-white",
           )}
         >
           {t(labelKey[evaluation.tier])}
@@ -979,9 +1197,9 @@ function ScenarioEvaluationIndicator({
           onClick={onToggle}
           aria-label={t("aiPractice.scenario.evaluation.showDetails")}
           aria-expanded={expanded}
-          className="inline-flex size-6 items-center justify-center rounded-full transition-transform duration-300 hover:scale-110 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground"
+          className="inline-flex size-6 items-center justify-center rounded-full transition-transform duration-300 hover:scale-110 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
         >
-          <span className={cn("size-3 rounded-full ring-2 ring-white/60", SCENARIO_EVALUATION_DOT_CLASSES[evaluation.tier])} />
+          <span className="size-3 rounded-full bg-white ring-2 ring-white/60" />
         </button>
       </div>
       <div
@@ -991,7 +1209,7 @@ function ScenarioEvaluationIndicator({
         )}
       >
         <div className="min-h-0 overflow-hidden">
-          <div className={cn("rounded-xl border px-3 py-2 text-left text-xs leading-5", SCENARIO_EVALUATION_PANEL_CLASSES[evaluation.tier])}>
+          <div className={cn("rounded-xl border px-3 py-2 text-left text-xs leading-5 text-white", SCENARIO_EVALUATION_PANEL_CLASSES[evaluation.tier])}>
             <p>{evaluation.explanation}</p>
             <p className="mt-1.5 font-semibold">
               {t("aiPractice.scenario.evaluation.suggestedReply")}: <span className="font-normal">{evaluation.suggestedReply}</span>
@@ -1016,14 +1234,14 @@ function MessageActions({
   const isTranslating = message.translation?.status === "loading";
 
   return (
-    <div className="mt-1.5 flex items-center gap-1.5 text-foreground-muted">
+    <div className="mt-1.5 flex items-center gap-1.5 text-white">
       <button
         type="button"
         onClick={onTranslate}
         disabled={isTranslating}
         aria-label={t("aiPractice.chat.translate")}
         title={t("aiPractice.chat.translate")}
-        className="inline-flex size-8 items-center justify-center rounded-md transition-colors hover:bg-background-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground"
+        className="inline-flex size-8 items-center justify-center rounded-md transition-colors hover:bg-white/10 hover:text-white disabled:pointer-events-none disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
       >
         {isTranslating ? <Loader2 className="size-4 animate-spin" aria-hidden="true" /> : <Languages className="size-4" aria-hidden="true" />}
       </button>
@@ -1032,7 +1250,7 @@ function MessageActions({
         onClick={onSpeak}
         aria-label={t("aiPractice.chat.speakMessage")}
         title={t("aiPractice.chat.speakMessage")}
-        className="inline-flex size-8 items-center justify-center rounded-md transition-colors hover:bg-background-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground"
+        className="inline-flex size-8 items-center justify-center rounded-md transition-colors hover:bg-white/10 hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
       >
         <Volume2 className="size-4" aria-hidden="true" />
       </button>
@@ -1040,14 +1258,18 @@ function MessageActions({
   );
 }
 
-function ScoreBadge({ score }: { score: number }) {
+function ScoreBadge({ messageId, score }: { messageId: string; score: number }) {
   const t = useT();
-  const label = score === 10 ? t("aiPractice.chat.perfectAnswer") : t("aiPractice.chat.niceAnswer");
+  const label = `+${score} ${t("common.points")}`;
 
   return (
-    <div className="mt-2 inline-flex items-center gap-1.5 rounded-full bg-[var(--score-start)]/10 px-2.5 py-1 text-xs font-bold text-[var(--score-start)]">
-      <Coins className="size-3.5" aria-hidden="true" />
-      <span>{label}</span>
+    <div
+      role="status"
+      aria-label={label}
+      data-ai-practice-score-badge={messageId}
+      className="mt-2 inline-flex items-center gap-1.5 rounded-full bg-white/10 px-2.5 py-1 text-sm font-bold text-white"
+    >
+      <ScoreIcon size={18} />
       <span>+{score}</span>
     </div>
   );
@@ -1061,7 +1283,7 @@ function TranslationView({ translation }: { translation?: ClientMessage["transla
   }
 
   if (translation.status === "loading") {
-    return <p className="mt-1.5 text-xs text-foreground-muted"><SuperWaterText>{t("aiPractice.chat.translating")}</SuperWaterText></p>;
+    return <p className="mt-1.5 text-xs text-white"><SuperWaterText>{t("aiPractice.chat.translating")}</SuperWaterText></p>;
   }
 
   if (translation.status === "error") {
@@ -1069,13 +1291,13 @@ function TranslationView({ translation }: { translation?: ClientMessage["transla
   }
 
   return (
-    <p className="mt-2 rounded-md border border-border bg-background-card px-3 py-2 text-xs leading-5 text-foreground-secondary">
+    <p className="mt-2 rounded-md border border-white/15 bg-white/10 px-3 py-2 text-xs leading-5 text-white">
       {translation.text}
     </p>
   );
 }
 
-function ScenarioHelpMenu({
+function ChatHelpMenu({
   latestUserMessage,
   open,
   loading,
@@ -1125,7 +1347,7 @@ function ScenarioHelpMenu({
       {open ? (
         <div
           className="pointer-events-auto w-[min(21rem,calc(100vw-1.5rem))] rounded-2xl border border-border bg-background-card/95 p-2.5 shadow-md backdrop-blur-md"
-          data-ai-scenario-help="menu"
+          data-ai-practice-help="menu"
           role="menu"
         >
           <div className="flex items-center justify-between gap-2 px-1 pb-2">
@@ -1169,8 +1391,8 @@ function ScenarioHelpMenu({
         disabled={!latestUserMessage || pending}
         aria-label={t("aiPractice.scenario.help")}
         aria-expanded={open}
-        className="pointer-events-auto inline-flex items-center gap-1.5 rounded-full border border-border bg-background-card px-3 py-2 text-xs font-semibold text-foreground shadow-sm transition-[transform,background-color] duration-200 hover:-translate-y-0.5 hover:bg-background-muted disabled:pointer-events-none disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand"
-        data-ai-scenario-help="button"
+        className="pointer-events-auto relative -top-3 inline-flex items-center gap-1.5 rounded-full border border-border bg-background-card px-3 py-2 text-xs font-semibold text-foreground shadow-sm transition-[transform,background-color] duration-200 hover:-translate-y-0.5 hover:bg-background-muted disabled:pointer-events-none disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand"
+        data-ai-practice-help="button"
       >
         {open ? <X className="size-3.5" aria-hidden="true" /> : <HelpCircle className="size-3.5" aria-hidden="true" />}
         <span>{open ? t("aiPractice.scenario.closeHelp") : t("aiPractice.scenario.help")}</span>

@@ -302,21 +302,30 @@ export function MobileGemDetailsSheet({
   }
 
   const content = (
-    <div
-      className={cn(
-        "gem-details-overlay fixed inset-0 z-[90] flex items-center justify-center bg-transparent px-5 lg:hidden",
-        !entered && !closing && "gem-details-overlay--preparing",
-        closing && "gem-details-overlay--closing",
-      )}
-      style={{ transformOrigin: `${origin.x}px ${origin.y}px` }}
-      role="dialog"
-      aria-modal="true"
-      aria-label={t("gems.detailsTitle")}
-      data-mobile-gem-details
-      onClick={(event) => {
-        if (event.target === event.currentTarget) handleClose();
-      }}
-    >
+    <>
+      <div
+        aria-hidden="true"
+        className={cn(
+          "pointer-events-none fixed inset-0 z-[89] bg-black/60 transition-opacity duration-500 ease-out motion-reduce:duration-0 lg:hidden",
+          entered && !closing ? "opacity-100" : "opacity-0",
+        )}
+        data-mobile-gem-details-backdrop
+      />
+      <div
+        className={cn(
+          "gem-details-overlay fixed inset-0 z-[90] flex items-center justify-center bg-transparent px-5 lg:hidden",
+          !entered && !closing && "gem-details-overlay--preparing",
+          closing && "gem-details-overlay--closing",
+        )}
+        style={{ transformOrigin: `${origin.x}px ${origin.y}px` }}
+        role="dialog"
+        aria-modal="true"
+        aria-label={t("gems.detailsTitle")}
+        data-mobile-gem-details
+        onClick={(event) => {
+          if (event.target === event.currentTarget) handleClose();
+        }}
+      >
       <div
         className={cn(
           "relative w-full max-w-[22rem] -translate-y-[2.25rem] pt-20",
@@ -422,7 +431,8 @@ export function MobileGemDetailsSheet({
           }}
         />
       ))}
-    </div>
+      </div>
+    </>
   );
 
   return createPortal(content, document.body);

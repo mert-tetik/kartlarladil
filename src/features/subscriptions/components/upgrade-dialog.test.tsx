@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, vi } from "vitest";
 import { UpgradeDialog } from "@/features/subscriptions/components/upgrade-dialog";
 import { LocaleProvider } from "@/i18n/locale-provider";
+import { formatSuperWaterUppercaseText } from "@/lib/super-water";
 import type { ActiveCardLimitDetails } from "@/types/domain";
 
 const mockPush = vi.fn();
@@ -282,6 +283,16 @@ describe("UpgradeDialog", () => {
     expect(screen.queryByRole("link", { name: /İLK AY ÜCRETSİZ/i })).not.toBeInTheDocument();
   });
 
+  it("uses Super Water typography for the card and site language mismatch title", () => {
+    renderDialog({ open: true, errorCode: "language_match_not_allowed" });
+
+    const title = screen.getByRole("heading");
+    expect(title).toHaveClass("font-super-water");
+    expect(title).toHaveTextContent(
+      formatSuperWaterUppercaseText("tr", "Kart dili ve site dili aynı olamaz"),
+    );
+  });
+
   it("shows the already learning card message without a pricing link", () => {
     renderDialog({ open: true, errorCode: "inventory_card_already_active" });
 
@@ -300,6 +311,7 @@ describe("UpgradeDialog", () => {
     renderDialog({ open: true, errorCode: "game_language_match_not_allowed" });
 
     expect(screen.getByRole("heading")).toHaveTextContent("Oyun dili ve site dili aynı olamaz");
+    expect(screen.getByRole("heading")).not.toHaveClass("font-super-water");
     expect(screen.getByRole("dialog")).toHaveClass("bg-brand");
     expect(screen.getByRole("button", { name: "Şimdi değil" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Dillerin yerlerini değiştir" })).not.toBeInTheDocument();

@@ -2,7 +2,7 @@ import { z } from "zod";
 
 const scenarioEvaluationTierSchema = z.enum(["green", "yellow", "red"]);
 
-export const scenarioEvaluationSchema = z.object({
+export const aiPracticeEvaluationSchema = z.object({
   tier: scenarioEvaluationTierSchema,
   explanation: z.string().trim().min(1).max(1_200),
   suggestedReply: z.string().trim().min(1).max(900),
@@ -10,7 +10,7 @@ export const scenarioEvaluationSchema = z.object({
 
 export const aiPracticeScenarioResponseSchema = z.object({
   reply: z.string().trim().min(1).max(900),
-  evaluation: scenarioEvaluationSchema,
+  evaluation: aiPracticeEvaluationSchema,
 });
 
 export const aiPracticeScenarioHelpResponseSchema = z.object({
@@ -18,7 +18,7 @@ export const aiPracticeScenarioHelpResponseSchema = z.object({
 });
 
 export type ScenarioEvaluationTier = z.infer<typeof scenarioEvaluationTierSchema>;
-export type ScenarioEvaluation = z.infer<typeof scenarioEvaluationSchema>;
+export type ScenarioEvaluation = z.infer<typeof aiPracticeEvaluationSchema>;
 export type AiPracticeScenarioResponse = z.infer<typeof aiPracticeScenarioResponseSchema>;
 export type AiPracticeScenarioHelpResponse = z.infer<typeof aiPracticeScenarioHelpResponseSchema>;
 
@@ -96,4 +96,9 @@ export function parseAiPracticeScenarioHelpResponse(raw: string) {
   } catch {
     return null;
   }
+}
+
+export function parseAiPracticeEvaluation(value: unknown): ScenarioEvaluation | null {
+  const parsed = aiPracticeEvaluationSchema.safeParse(value);
+  return parsed.success ? parsed.data : null;
 }

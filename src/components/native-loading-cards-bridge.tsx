@@ -34,6 +34,7 @@ declare global {
       setEssentialDataReady?: () => void;
       setProfileDataReady?: () => void;
       setPerformanceDiagnosticsContext?: (enabled: boolean, ownerHash: string) => void;
+      setWebNavigationTiming?: (payload: string) => void;
       getPerformanceDeviceInfo?: () => string;
       getPendingPerformanceSnapshots?: () => string;
       acknowledgePerformanceSnapshot?: (eventId: string) => void;
@@ -56,6 +57,37 @@ export function NativeLoadingCardsBridge() {
     () => user?.profile.preferredLanguageCode ?? readLandingCardLanguage() ?? locale,
     () => user?.profile.preferredLanguageCode ?? locale,
   );
+
+  useEffect(() => {
+    const nativeLoading = window.FoxiesDeckNativeLoading;
+    if (!nativeLoading?.setWebNavigationTiming) return;
+    const setWebNavigationTiming = nativeLoading.setWebNavigationTiming;
+
+    const finiteTimingValue = (value: number | undefined) => (
+      typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined
+    );
+    const frame = window.requestAnimationFrame(() => {
+      const navigation = performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined;
+      const paints = performance.getEntriesByType("paint");
+      const firstPaint = paints.find((entry) => entry.name === "first-paint");
+      const firstContentfulPaint = paints.find((entry) => entry.name === "first-contentful-paint");
+      if (!navigation) return;
+
+      setWebNavigationTiming(JSON.stringify({
+        request_start_ms: finiteTimingValue(navigation.requestStart),
+        response_start_ms: finiteTimingValue(navigation.responseStart),
+        response_end_ms: finiteTimingValue(navigation.responseEnd),
+        dom_interactive_ms: finiteTimingValue(navigation.domInteractive),
+        dom_content_loaded_ms: finiteTimingValue(navigation.domContentLoadedEventEnd),
+        load_event_end_ms: finiteTimingValue(navigation.loadEventEnd),
+        first_paint_ms: finiteTimingValue(firstPaint?.startTime),
+        first_contentful_paint_ms: finiteTimingValue(firstContentfulPaint?.startTime),
+        navigation_type: navigation.type,
+      }));
+    });
+
+    return () => window.cancelAnimationFrame(frame);
+  }, []);
 
   useEffect(() => {
     const nativeLoading = window.FoxiesDeckNativeLoading;

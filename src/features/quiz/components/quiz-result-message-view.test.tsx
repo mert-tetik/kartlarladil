@@ -5,6 +5,7 @@ import { QuizResultMessageView } from "@/features/quiz/components/quiz-result-me
 import { LocaleProvider } from "@/i18n/locale-provider";
 import { playSoundEffect } from "@/lib/sound-effects";
 import { vibrate } from "@/lib/vibration";
+import { formatSuperWaterUppercaseText } from "@/lib/super-water";
 import type { VocabularyCard } from "@/types/domain";
 
 vi.mock("@/lib/sound-effects", () => ({ playSoundEffect: vi.fn() }));
@@ -19,9 +20,10 @@ function renderResultView(
   onResultActionPress?: () => void,
   learnedCards: readonly VocabularyCard[] = [],
   advancedCards: readonly VocabularyCard[] = [],
+  initialLocale: "en" | "tr" = "en",
 ) {
   return render(
-    <LocaleProvider initialLocale="en">
+    <LocaleProvider initialLocale={initialLocale}>
       <QuizResultMessageView
         onComplete={vi.fn()}
         onResultActionPress={onResultActionPress}
@@ -40,16 +42,32 @@ describe("QuizResultMessageView continue action feedback", () => {
   it("shows learned and level-up counts even when both are zero", () => {
     renderResultView();
 
-    expect(screen.getByTestId("achievement-learned")).toHaveTextContent("You learned 0 cards");
-    expect(screen.getByTestId("achievement-advanced")).toHaveTextContent("0 cards levelled up");
+    expect(screen.getByTestId("achievement-learned")).toHaveTextContent("Learned cards:");
+    expect(screen.getByTestId("achievement-advanced")).toHaveTextContent("Level-up cards:");
+    expect(screen.getByText("YOU LEARNED 0 CARDS")).toBeInTheDocument();
+    expect(screen.getByText("0 CARDS LEVELLED UP")).toBeInTheDocument();
   });
 
   it("uses the actual learned and level-up card counts", () => {
     const card = VOCABULARY_CARDS[0];
     renderResultView(undefined, [card, card], [card, card, card]);
 
-    expect(screen.getByTestId("achievement-learned")).toHaveTextContent("You learned 2 cards");
-    expect(screen.getByTestId("achievement-advanced")).toHaveTextContent("3 cards levelled up");
+    expect(screen.getByTestId("achievement-learned")).toHaveTextContent("Learned cards:");
+    expect(screen.getByTestId("achievement-advanced")).toHaveTextContent("Level-up cards:");
+    expect(screen.getByText("YOU LEARNED 2 CARDS")).toBeInTheDocument();
+    expect(screen.getByText("3 CARDS LEVELLED UP")).toBeInTheDocument();
+  });
+
+  it("shows the four requested labels and count copies in Turkish", () => {
+    const card = VOCABULARY_CARDS[0];
+    renderResultView(undefined, [card, card], [card, card, card], "tr");
+
+    expect(screen.getByTestId("achievement-learned")).toHaveTextContent("Öğrenilen kartlar:");
+    expect(screen.getByTestId("achievement-advanced")).toHaveTextContent("Seviye atlayan kartlar:");
+    expect(screen.getByTestId("quiz-result-count-summary")).toBeInTheDocument();
+    expect(screen.getByText(formatSuperWaterUppercaseText("tr", "2 kart öğrendin"))).toBeInTheDocument();
+    expect(screen.getByText(formatSuperWaterUppercaseText("tr", "3 kart seviye atladı"))).toBeInTheDocument();
+    expect(document.querySelectorAll("[data-quiz-result-count-copy]")).toHaveLength(2);
   });
 
   it("plays the shared result-action sound callback and a firm phone vibration once", async () => {

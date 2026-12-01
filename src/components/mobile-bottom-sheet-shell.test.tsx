@@ -58,6 +58,25 @@ describe("MobileBottomSheetShell", () => {
     expect(circle?.getAttribute("style")).toContain("background-color: white");
   });
 
+  it("marks all controls in an opted-in sheet for firm tap vibration", async () => {
+    render(
+      <LocaleProvider initialLocale="en">
+        <MobileBottomSheetShell
+          open
+          onClose={vi.fn()}
+          title="Custom card"
+          visual={<span />}
+          tapVibration="firm"
+        >
+          <button type="button">Generate card</button>
+        </MobileBottomSheetShell>
+      </LocaleProvider>,
+    );
+
+    const dialog = await screen.findByRole("dialog", { name: "Custom card" });
+    expect(dialog).toHaveAttribute("data-tap-vibration", "firm");
+  });
+
   it("supports the mission gold tone", async () => {
     renderShell(vi.fn(), "mission");
 

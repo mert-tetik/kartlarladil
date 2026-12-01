@@ -120,6 +120,11 @@ export function AppNavigation({ user }: { user: AuthShellUser | null }) {
   const paidPlan = entitlements?.effectivePlan === "basic" || entitlements?.effectivePlan === "pro"
     ? entitlements.effectivePlan
     : null;
+  const pathnameSegments = pathname.split("/").filter(Boolean);
+  const isAiPracticeChatRoute =
+    pathnameSegments[0] === "ai-practice" &&
+    pathnameSegments.length === 3 &&
+    pathnameSegments[2] !== "character";
   const isGamePlayRoute = pathname.startsWith("/games/");
   const isGamesRoute = pathname === "/games" || isGamePlayRoute;
 
@@ -266,9 +271,11 @@ export function AppNavigation({ user }: { user: AuthShellUser | null }) {
             </div>
             {visibleUser ? (
               <>
-                <div className="max-lg:hidden">
-                  <RankProgressPopover stats={stats} userId={visibleUser.id} navbar />
-                </div>
+                {!isAiPracticeChatRoute ? (
+                  <div className="max-lg:hidden">
+                    <RankProgressPopover stats={stats} userId={visibleUser.id} navbar />
+                  </div>
+                ) : null}
                 <AccountMenu user={visibleUser} navbar />
               </>
             ) : (

@@ -107,21 +107,30 @@ export function MobileMedalDetailsSheet({
   }
 
   return createPortal(
-    <div
-      className={cn(
-        "star-details-overlay fixed inset-0 z-[90] flex items-center justify-center bg-transparent px-5 lg:hidden",
-        !entered && !closing && "star-details-overlay--preparing",
-        closing && "star-details-overlay--closing",
-      )}
-      style={{ transformOrigin: origin }}
-      role="dialog"
-      aria-modal="true"
-      aria-label={title}
-      data-mobile-medal-details
-      onClick={(event) => {
-        if (event.target === event.currentTarget) onClose();
-      }}
-    >
+    <>
+      <div
+        aria-hidden="true"
+        className={cn(
+          "pointer-events-none fixed inset-0 z-[89] bg-black/60 transition-opacity duration-500 ease-out motion-reduce:duration-0 lg:hidden",
+          entered && !closing ? "opacity-100" : "opacity-0",
+        )}
+        data-mobile-medal-details-backdrop
+      />
+      <div
+        className={cn(
+          "star-details-overlay fixed inset-0 z-[90] flex items-center justify-center bg-transparent px-5 lg:hidden",
+          !entered && !closing && "star-details-overlay--preparing",
+          closing && "star-details-overlay--closing",
+        )}
+        style={{ transformOrigin: origin }}
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+        data-mobile-medal-details
+        onClick={(event) => {
+          if (event.target === event.currentTarget) onClose();
+        }}
+      >
       <div
         className={cn(
         "relative w-full max-w-[22rem] -translate-y-[2.25rem] pt-20",
@@ -208,7 +217,8 @@ export function MobileMedalDetailsSheet({
           />
         </div>
       </div>
-    </div>,
+      </div>
+    </>,
     document.body,
   );
 }

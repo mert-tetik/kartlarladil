@@ -58,6 +58,7 @@ export function MobileCustomCardLanguagePicker({
         showCounts={false}
         optionStyle="navbar"
         tutorialLayer="custom-card"
+        tapVibration="firm"
       />
     </>
   );

@@ -33,6 +33,13 @@ describe("aiPracticeChatRequestSchema", () => {
     }).success).toBe(true);
   });
 
+  it("allows the separate help suggestions request in normal character practice", () => {
+    expect(aiPracticeChatRequestSchema.safeParse({
+      ...validRequest,
+      requestType: "help",
+    }).success).toBe(true);
+  });
+
   it("requires a scenario id for situation role-play", () => {
     expect(aiPracticeChatRequestSchema.safeParse({ ...validRequest, mode: "scenario" }).success).toBe(false);
   });

@@ -11,7 +11,7 @@ import {
   buildAiPracticeInput,
   buildAiPracticeInstructions,
   buildAiPracticeScenarioEvaluationInstructions,
-  buildAiPracticeScenarioHelpInstructions,
+  buildAiPracticeHelpInstructions,
 } from "@/features/ai-practice/ai-practice-prompts";
 import {
   AI_PRACTICE_SCENARIO_HELP_RESPONSE_FORMAT,
@@ -89,44 +89,70 @@ export async function POST(request: Request) {
     messages: parsed.data.messages,
   });
 
-  if (scenario) {
-    const instructions = parsed.data.requestType === "help"
-      ? buildAiPracticeScenarioHelpInstructions({
-          character,
-          language: parsed.data.language,
-          tier: parsed.data.tier,
-          scenario,
-          uiLocale: parsed.data.uiLocale,
-        })
-      : buildAiPracticeScenarioEvaluationInstructions({
-          character,
-          language: parsed.data.language,
-          tier: parsed.data.tier,
-          scenario,
-          uiLocale: parsed.data.uiLocale,
-        });
+  if (parsed.data.requestType === "help") {
+    const instructions = buildAiPracticeHelpInstructions({
+      character,
+      language: parsed.data.language,
+      tier: parsed.data.tier,
+      scenario: scenario ?? undefined,
+      uiLocale: parsed.data.uiLocale,
+    });
 
     try {
       const response = await openai.responses.create({
         model,
         instructions,
         input,
-        max_output_tokens: parsed.data.requestType === "help" ? 180 : MAX_OUTPUT_TOKENS,
+        max_output_tokens: 180,
+        reasoning: { effort: "minimal" },
+        store: false,
+        text: { format: AI_PRACTICE_SCENARIO_HELP_RESPONSE_FORMAT, verbosity: "low" },
+        truncation: "auto",
+        safety_identifier: createAiPracticeSafetyIdentifier(user.id),
+      });
+      const rawOutput = response.output_text || extractResponseOutputText(response);
+      const payload = parseAiPracticeScenarioHelpResponse(rawOutput);
+
+      if (!payload) {
+        return Response.json({ errorCode: "upstream_error" }, { status: 502 });
+      }
+
+      return Response.json(payload, {
+        headers: {
+          "Cache-Control": "no-store",
+        },
+      });
+    } catch {
+      return Response.json({ errorCode: "upstream_error" }, { status: 502 });
+    }
+  }
+
+  if (scenario) {
+    const instructions = buildAiPracticeScenarioEvaluationInstructions({
+      character,
+      language: parsed.data.language,
+      tier: parsed.data.tier,
+      scenario,
+      uiLocale: parsed.data.uiLocale,
+    });
+
+    try {
+      const response = await openai.responses.create({
+        model,
+        instructions,
+        input,
+        max_output_tokens: MAX_OUTPUT_TOKENS,
         reasoning: { effort: "minimal" },
         store: false,
         text: {
-          format: parsed.data.requestType === "help"
-            ? AI_PRACTICE_SCENARIO_HELP_RESPONSE_FORMAT
-            : AI_PRACTICE_SCENARIO_RESPONSE_FORMAT,
+          format: AI_PRACTICE_SCENARIO_RESPONSE_FORMAT,
           verbosity: "low",
         },
         truncation: "auto",
         safety_identifier: createAiPracticeSafetyIdentifier(user.id),
       });
       const rawOutput = response.output_text || extractResponseOutputText(response);
-      const payload = parsed.data.requestType === "help"
-        ? parseAiPracticeScenarioHelpResponse(rawOutput)
-        : parseAiPracticeScenarioResponse(rawOutput);
+      const payload = parseAiPracticeScenarioResponse(rawOutput);
 
       if (!payload) {
         return Response.json({ errorCode: "upstream_error" }, { status: 502 });

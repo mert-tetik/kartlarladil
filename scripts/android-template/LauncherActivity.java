@@ -38,6 +38,7 @@ import android.webkit.ValueCallback;
 import android.webkit.JavascriptInterface;
 import org.json.JSONArray;
 import org.json.JSONObject;
+import org.json.JSONTokener;
 
 import com.google.android.play.core.appupdate.AppUpdateInfo;
 import com.google.android.play.core.appupdate.AppUpdateManager;
@@ -90,11 +91,13 @@ public class LauncherActivity extends Activity {
     private long nativeWebViewInitStartedAtMs;
     private long nativeWebViewSetupFinishedAtMs;
     private long nativeDocumentLoadStartedAtMs;
+    private long nativePageStartedAtMs;
     private long nativeFirstPageCommitAtMs;
     private long nativeBootstrapReadyAtMs;
     private long nativeProfileDataReadyAtMs;
     private long nativeEssentialDataReadyAtMs;
     private long nativeStartupCompletedAtMs;
+    private JSONObject nativeWebNavigationTiming;
     private String[] nativeLoadingStatuses;
     private String nativeLoadingFallbackStatus = "Foxies are stretching their tails...";
     private int nativeLoadingProgressPercent = 8;
@@ -210,7 +213,12 @@ public class LauncherActivity extends Activity {
         // over. This is a visual handoff only; it does not delay WebView work.
         setNativeLoadingState("Foxies are stretching their tails...", 8);
         showNativeLoadingScreen();
-        contentRoot.post(this::initializeWebView);
+        contentRoot.post(() -> NativeWebViewStartup.runWhenReady(
+                this,
+                getString(R.string.launchUrl),
+                this::initializeWebView,
+                this::initializeWebViewWithoutAsyncStartup
+        ));
     }
 
     private void beginNativeLoadingVisualTest() {
@@ -290,16 +298,27 @@ public class LauncherActivity extends Activity {
     }
 
     private void initializeWebView() {
+        initializeWebView(true);
+    }
+
+    private void initializeWebView(boolean asyncStartupReady) {
         if (webView != null || isFinishing()) return;
 
         nativeWebViewInitStartedAtMs = SystemClock.elapsedRealtime();
+        logNativeStartupStage(asyncStartupReady
+                ? "webview_startup_ready"
+                : "webview_startup_direct_fallback");
         setNativeLoadingState("Waking up the card cave...", 24);
         logNativeStartupStage("webview_init_started");
+        logNativeStartupStage("webview_instance_preheat_started");
+
+        NativeWebViewStartup.preconnectAfterStartup(this, getString(R.string.launchUrl));
 
         NativeMediaStore mediaStore = new NativeMediaStore(this);
         LocalMediaWebViewClient mediaWebViewClient = new LocalMediaWebViewClient(
                 this,
                 mediaStore,
+                this::handleNativePageStarted,
                 this::handleNativePageCommitVisible
         );
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
@@ -416,7 +435,18 @@ public class LauncherActivity extends Activity {
         // visible while the update check runs independently in the background.
         setNativeLoadingState("Shuffling the word deck...", 48);
         continueLaunch();
+        // Meta is deliberately initialized after WebView setup and after the
+        // first navigation has been scheduled. Its events remain explicit and
+        // allowlisted; a slow analytics SDK cannot extend the loader window.
+        contentRoot.post(() -> NativeMetaAnalytics.initialize(getApplication()));
         contentRoot.post(this::checkForImmediateUpdate);
+    }
+
+    private void initializeWebViewWithoutAsyncStartup() {
+        if (webView != null || isFinishing()) return;
+
+        logNativeStartupStage("webview_startup_fallback");
+        initializeWebView(false);
     }
 
     private void setNativeLoadingState(String status, int progressPercent) {
@@ -457,6 +487,7 @@ public class LauncherActivity extends Activity {
             nativeFirstPageCommitAtMs = SystemClock.elapsedRealtime();
         }
         logNativeStartupStage("first_page_commit");
+        captureNativeWebNavigationTiming();
         if (isOfflineScreenVisible()) {
             // The bundled offline shell does not boot the remote React app, so
             // it cannot send the regular bootstrap/cards/essential-data
@@ -481,6 +512,44 @@ public class LauncherActivity extends Activity {
                 }
             }, 220L);
         }
+    }
+
+    private void handleNativePageStarted() {
+        if (nativePageStartedAtMs == 0L) {
+            nativePageStartedAtMs = SystemClock.elapsedRealtime();
+        }
+        logNativeStartupStage("page_started");
+    }
+
+    private void captureNativeWebNavigationTiming() {
+        if (!nativeLoadingDiagnosticsEnabled || webView == null || isOfflineScreenVisible()) return;
+
+        String script = "(function(){"
+                + "var n=performance.getEntriesByType('navigation')[0];"
+                + "if(!n)return '';"
+                + "var p=performance.getEntriesByType('paint');"
+                + "var fp=p.find(function(e){return e.name==='first-paint';});"
+                + "var fcp=p.find(function(e){return e.name==='first-contentful-paint';});"
+                + "return JSON.stringify({"
+                + "request_start_ms:n.requestStart,response_start_ms:n.responseStart,"
+                + "response_end_ms:n.responseEnd,dom_interactive_ms:n.domInteractive,"
+                + "dom_content_loaded_ms:n.domContentLoadedEventEnd,load_event_end_ms:n.loadEventEnd,"
+                + "first_paint_ms:fp?fp.startTime:null,"
+                + "first_contentful_paint_ms:fcp?fcp.startTime:null,"
+                + "navigation_type:n.type"
+                + "});"
+                + "})()";
+        webView.evaluateJavascript(script, rawResult -> {
+            if (rawResult == null || "null".equals(rawResult)) return;
+            try {
+                Object decoded = new JSONTokener(rawResult).nextValue();
+                if (decoded instanceof String) {
+                    recordNativeWebNavigationTiming((String) decoded);
+                }
+            } catch (Exception ignored) {
+                // Diagnostics must never affect the launch flow.
+            }
+        });
     }
 
     private void suppressWebBootstrapOverlay() {
@@ -600,6 +669,8 @@ public class LauncherActivity extends Activity {
             );
             putDuration(stages, "activity_to_webview_ms", nativeWebViewInitStartedAtMs, nativeLaunchStartedAtMs);
             putDuration(stages, "webview_setup_ms", nativeWebViewSetupFinishedAtMs, nativeWebViewInitStartedAtMs);
+            putDuration(stages, "document_start_to_page_started_ms", nativePageStartedAtMs, nativeDocumentLoadStartedAtMs);
+            putDuration(stages, "page_started_to_commit_ms", nativeFirstPageCommitAtMs, nativePageStartedAtMs);
             putDuration(stages, "document_commit_ms", nativeFirstPageCommitAtMs, nativeDocumentLoadStartedAtMs);
             putDuration(stages, "page_commit_to_shell_handoff_ms", nativeBootstrapReadyAtMs, nativeFirstPageCommitAtMs);
             putDuration(stages, "profile_bootstrap_ms", nativeProfileDataReadyAtMs, nativeDocumentLoadStartedAtMs);
@@ -611,6 +682,9 @@ public class LauncherActivity extends Activity {
             event.put("device", getPerformanceDeviceInfo());
             event.put("startup_ms", totalStartupMs);
             event.put("startup_stage_ms", stages);
+            if (nativeWebNavigationTiming != null) {
+                event.put("web_navigation_timing", nativeWebNavigationTiming);
+            }
 
             JSONArray pending = new JSONArray(preferences.getString(NATIVE_PERFORMANCE_PENDING, "[]"));
             JSONArray updated = new JSONArray();
@@ -623,6 +697,46 @@ public class LauncherActivity extends Activity {
             nativeStartupSnapshotSaved = true;
         } catch (Exception ignored) {
             // Startup diagnostics are optional and must never affect launch.
+        }
+    }
+
+    private void recordNativeWebNavigationTiming(String payload) {
+        if (!nativeLoadingDiagnosticsEnabled || payload == null || payload.length() > 4000) return;
+
+        try {
+            JSONObject input = new JSONObject(payload);
+            JSONObject sanitized = new JSONObject();
+            String[] numericKeys = {
+                    "request_start_ms",
+                    "response_start_ms",
+                    "response_end_ms",
+                    "dom_interactive_ms",
+                    "dom_content_loaded_ms",
+                    "load_event_end_ms",
+                    "first_paint_ms",
+                    "first_contentful_paint_ms"
+            };
+            for (String key : numericKeys) {
+                if (!input.has(key) || input.isNull(key)) continue;
+                double value = input.optDouble(key, Double.NaN);
+                if (Double.isFinite(value) && value >= 0d && value <= 300_000d) {
+                    sanitized.put(key, value);
+                }
+            }
+            String navigationType = input.optString("navigation_type", "");
+            if (navigationType.matches("[a-zA-Z-]{1,32}")) {
+                sanitized.put("navigation_type", navigationType);
+            }
+            nativeWebNavigationTiming = sanitized;
+            Log.i(
+                    NATIVE_STARTUP_LOG_TAG,
+                    "stage=web_navigation_timing"
+                            + " elapsed_ms=" + Math.max(0L, SystemClock.elapsedRealtime() - nativeLaunchStartedAtMs)
+                            + " progress=" + nativeLoadingProgressPercent
+                            + " timing=" + sanitized
+            );
+        } catch (Exception ignored) {
+            // Diagnostics must never affect the launch flow.
         }
     }
 
@@ -673,6 +787,11 @@ public class LauncherActivity extends Activity {
         public void logStage(String stage) {
             if (stage == null || !stage.matches("[a-z0-9_.-]{1,80}")) return;
             logNativeStartupStage("web_" + stage);
+        }
+
+        @JavascriptInterface
+        public void setWebNavigationTiming(String payload) {
+            recordNativeWebNavigationTiming(payload);
         }
 
         @JavascriptInterface
@@ -1305,6 +1424,7 @@ public class LauncherActivity extends Activity {
     @Override
     protected void onDestroy() {
         nativeLoadingTestHandler.removeCallbacks(nativeLoadingTestRunnable);
+        NativeWebViewStartup.cancel(this);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(androidBackCallback);
         }

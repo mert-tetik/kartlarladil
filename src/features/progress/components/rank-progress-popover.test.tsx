@@ -49,6 +49,12 @@ describe("RankProgressPopover", () => {
     expect(screen.getByRole("button", { name: "Rank ilerlemesini göster" }).parentElement).not.toHaveClass("hidden");
   });
 
+  it("keeps the navbar score counter separate from AI practice reward flights", () => {
+    renderRank(<RankProgressPopover stats={makeStats(0)} navbar mobileCompact />);
+
+    expect(screen.getByRole("button")).not.toHaveAttribute("data-ai-practice-points-target");
+  });
+
   it("opens the rank ladder from the navbar rank display", () => {
     const rankProgress = getNextRankProgress(500);
 

@@ -4367,6 +4367,7 @@ export function QuizStation({
   if (phase === "celebration" && lastLearned) {
     return (
       <CelebrationView
+        key={`${easyLearningCelebrationIndex}:${lastLearned.id}`}
         card={lastLearned}
         basePoints={celebrationBasePoints ?? stats.totalPoints}
         enterWithCss={useCssQuizTransition}

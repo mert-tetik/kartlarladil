@@ -2837,6 +2837,36 @@ describe("QuizStation practice presentation", () => {
       expect(document.querySelector("[data-quiz-celebration]")).toBeInTheDocument();
       expect(useInventoryStore.getState().cards.every((card) => card.status === "learned")).toBe(true);
     }, { timeout: 5_000 });
+
+    const getCelebrationCardId = () => {
+      const celebrationCard = document.querySelector<HTMLElement>("[data-quiz-celebration-card]");
+      if (!celebrationCard) return null;
+      return batchCards.find((card) => celebrationCard.textContent?.includes(card.term))?.id ?? null;
+    };
+
+    const firstCelebrationCardId = getCelebrationCardId();
+    expect(firstCelebrationCardId).not.toBeNull();
+    expect(document.querySelector("[data-quiz-celebration-card]"))
+      .not.toHaveClass("animate-quiz-learned-card-reward");
+
+    fireEvent.click(document.querySelector<HTMLElement>("[data-quiz-celebration]")!);
+    let secondCelebrationCardId: string | null = null;
+    await waitFor(() => {
+      secondCelebrationCardId = getCelebrationCardId();
+      expect(secondCelebrationCardId).not.toBeNull();
+      expect(secondCelebrationCardId).not.toBe(firstCelebrationCardId);
+    }, { timeout: 10_000 });
+    expect(document.querySelector("[data-quiz-celebration-card]"))
+      .not.toHaveClass("animate-quiz-learned-card-reward");
+
+    fireEvent.click(document.querySelector<HTMLElement>("[data-quiz-celebration]")!);
+    await waitFor(() => {
+      const thirdCelebrationCardId = getCelebrationCardId();
+      expect(thirdCelebrationCardId).not.toBeNull();
+      expect(thirdCelebrationCardId).not.toBe(secondCelebrationCardId);
+    }, { timeout: 10_000 });
+    expect(document.querySelector("[data-quiz-celebration-card]"))
+      .not.toHaveClass("animate-quiz-learned-card-reward");
   });
 
   it("keeps easy-practice cards face down and blocks swiping until they are revealed", async () => {

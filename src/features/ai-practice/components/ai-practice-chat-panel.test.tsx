@@ -7,9 +7,12 @@ import { getAiPracticeScenarios } from "@/features/ai-practice/ai-practice-scena
 import { AiPracticeChatPanel } from "@/features/ai-practice/components/ai-practice-chat-panel";
 import { LocaleProvider } from "@/i18n/locale-provider";
 import { playSoundEffect } from "@/lib/sound-effects";
+import { vibrate } from "@/lib/vibration";
 
-const { sendTwaAnalyticsEventMock } = vi.hoisted(() => ({
+const { sendTwaAnalyticsEventMock, rewardScatterPropsMock, vibrateMock } = vi.hoisted(() => ({
   sendTwaAnalyticsEventMock: vi.fn(),
+  rewardScatterPropsMock: vi.fn(),
+  vibrateMock: vi.fn(),
 }));
 
 vi.mock("@/lib/twa-analytics", () => ({
@@ -40,8 +43,43 @@ vi.mock("@/lib/sound-effects", () => ({
   playSoundEffect: vi.fn(),
 }));
 
+vi.mock("@/lib/vibration", () => ({
+  vibrate: vibrateMock,
+}));
+
+vi.mock("@/features/ai-practice/components/audio-visualizer", () => ({
+  AudioVisualizer: ({ analyser }: { analyser: AnalyserNode | null }) => (
+    <div data-testid="audio-visualizer" data-analyser-ready={String(Boolean(analyser))} />
+  ),
+}));
+
+vi.mock("@/features/progress/components/reward-scatter", () => ({
+  RewardScatter: (props: unknown) => {
+    rewardScatterPropsMock(props);
+    return null;
+  },
+}));
+
+vi.mock("@/features/progress/components/main-points-display", () => ({
+  MainPointsDisplay: ({ value, targetRef, pulse }: {
+    value: string;
+    targetRef?: React.Ref<HTMLSpanElement>;
+    pulse?: number;
+  }) => (
+    <div data-main-points-display data-pulse={pulse}>
+      <span ref={targetRef}>{value}</span>
+    </div>
+  ),
+}));
+
+vi.mock("@/features/progress/components/reward-gem-hud", () => ({
+  RewardGemHud: ({ hudRole }: { hudRole?: string }) => (
+    <div data-reward-gem-hud data-reward-gem-hud-role={hudRole} />
+  ),
+}));
+
 vi.mock("@/features/progress/progress-client", () => ({
-  useProgressStats: () => ({ refreshStats: vi.fn() }),
+  useProgressStats: () => ({ stats: { totalPoints: 100 }, refreshStats: vi.fn() }),
 }));
 
 vi.mock("@/features/subscriptions/components/upgrade-dialog", () => ({
@@ -49,15 +87,23 @@ vi.mock("@/features/subscriptions/components/upgrade-dialog", () => ({
 }));
 
 const testCharacter = getAiPracticeCharacters()[0]!;
+const initialMediaDevicesDescriptor = Object.getOwnPropertyDescriptor(navigator, "mediaDevices");
 
 afterEach(() => {
   sendTwaAnalyticsEventMock.mockReset();
+  rewardScatterPropsMock.mockReset();
+  vibrateMock.mockReset();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   Object.defineProperty(window, "visualViewport", {
     configurable: true,
     value: undefined,
   });
+  if (initialMediaDevicesDescriptor) {
+    Object.defineProperty(navigator, "mediaDevices", initialMediaDevicesDescriptor);
+  } else {
+    Reflect.deleteProperty(navigator, "mediaDevices");
+  }
 });
 
 describe("AiPracticeChatPanel", () => {
@@ -182,7 +228,9 @@ describe("AiPracticeChatPanel", () => {
     await user.click(screen.getByRole("button", { name: "Show reply feedback" }));
     expect(screen.getByText("Yanıtın duruma uygun ve anlaşılır.")).toBeVisible();
 
-    await user.click(screen.getByRole("button", { name: "Ask for help" }));
+    const helpButton = screen.getByRole("button", { name: "Ask for help" });
+    expect(helpButton).toHaveClass("-top-3");
+    await user.click(helpButton);
     expect(await screen.findByRole("menuitem", { name: "Could I see the menu, please?" })).toBeVisible();
 
     await user.click(screen.getByRole("menuitem", { name: "Could I see the menu, please?" }));
@@ -195,6 +243,66 @@ describe("AiPracticeChatPanel", () => {
       const body = (init as RequestInit | undefined)?.body;
       return body ? JSON.parse(String(body)).requestType === "help" : false;
     })).toHaveLength(1);
+  });
+
+  it("brings feedback and on-demand help into normal character practice", async () => {
+    const user = userEvent.setup();
+    const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+
+      if (url.includes("/api/ai-practice/score")) {
+        return Promise.resolve(Response.json({
+          points: 0,
+          evaluation: {
+            tier: "green",
+            explanation: "Your reply sounds natural.",
+            suggestedReply: "That sounds fun. What happened next?",
+          },
+        }));
+      }
+
+      if (url.includes("/api/ai-practice/chat")) {
+        const body = init?.body ? JSON.parse(String(init.body)) as { requestType?: string } : null;
+        if (body?.requestType === "help") {
+          return Promise.resolve(Response.json({ suggestions: ["I went with a friend."] }));
+        }
+        return Promise.resolve(new Response("That sounds like a good weekend."));
+      }
+
+      return Promise.resolve(Response.json({}));
+    });
+
+    vi.stubGlobal("fetch", fetchMock);
+    renderPanel();
+
+    await sendMessage(user, "I went to the beach.");
+    expect(await screen.findByText("On-track reply")).toBeVisible();
+
+    const feedbackToggle = screen.getByRole("button", { name: "Show reply feedback" });
+    expect(feedbackToggle.parentElement?.parentElement).toHaveClass("text-white");
+    expect(feedbackToggle.querySelector("span")).toHaveClass("bg-white");
+    await user.click(feedbackToggle);
+    expect(await screen.findByText("Your reply sounds natural.")).toBeVisible();
+
+    const translateButton = screen.getAllByRole("button", { name: "Translate" })[0]!;
+    expect(translateButton.parentElement).toHaveClass("text-white");
+
+    await user.click(screen.getByRole("button", { name: "Ask for help" }));
+    expect(await screen.findByRole("menuitem", { name: "I went with a friend." })).toBeVisible();
+    await user.click(screen.getByRole("menuitem", { name: "I went with a friend." }));
+    expect(screen.getByPlaceholderText("Write your message...")).toHaveValue("I went with a friend.");
+
+    const helpCall = fetchMock.mock.calls.find(([input, init]) => {
+      if (!String(input).includes("/api/ai-practice/chat")) return false;
+      return JSON.parse(String(init?.body)).requestType === "help";
+    });
+    expect(JSON.parse(String(helpCall?.[1]?.body))).toMatchObject({ mode: "character", requestType: "help" });
+
+    const scoreCall = fetchMock.mock.calls.find(([input, init]) =>
+      String(input).includes("/api/ai-practice/score") &&
+      JSON.parse(String(init?.body)).awardPoints === false,
+    );
+    expect(JSON.parse(String(scoreCall?.[1]?.body))).toMatchObject({ awardPoints: false, includeEvaluation: true, uiLocale: "en" });
   });
 
   it("translates a message once and reuses the cached translation", async () => {
@@ -278,17 +386,142 @@ describe("AiPracticeChatPanel", () => {
     expect(await screen.findByText("voice answer")).toBeVisible();
   });
 
-  it("shows a score badge and plays a sound when the message earns points", async () => {
+  it("connects the microphone analyser to the live visualizer and releases audio resources", async () => {
+    const user = userEvent.setup();
+    const recognition = installSpeechRecognitionMock();
+    const stopTrack = vi.fn();
+    const stream = { getTracks: () => [{ stop: stopTrack }] } as unknown as MediaStream;
+    const analyser = { fftSize: 0, frequencyBinCount: 256, smoothingTimeConstant: 0 } as AnalyserNode;
+    const source = { connect: vi.fn() };
+    const resume = vi.fn(async () => undefined);
+    const close = vi.fn(async () => undefined);
+
+    class MockAudioContext {
+      state: AudioContextState = "suspended";
+      createAnalyser = vi.fn(() => analyser);
+      createMediaStreamSource = vi.fn(() => source);
+      resume = resume;
+      close = close;
+    }
+
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: { getUserMedia: vi.fn(async () => stream) },
+    });
+    vi.stubGlobal("AudioContext", MockAudioContext);
+
+    renderPanel();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Start microphone" })).toBeEnabled());
+    await user.click(screen.getByRole("button", { name: "Start microphone" }));
+
+    const visualizer = await screen.findByTestId("audio-visualizer");
+    await waitFor(() => expect(visualizer).toHaveAttribute("data-analyser-ready", "true"));
+    expect(resume).toHaveBeenCalledOnce();
+    expect(analyser.fftSize).toBe(512);
+    expect(source.connect).toHaveBeenCalledWith(analyser);
+    expect(recognition.instance?.start).toHaveBeenCalledOnce();
+
+    await user.click(screen.getByRole("button", { name: "Stop recording" }));
+    expect(stopTrack).toHaveBeenCalledOnce();
+    expect(close).toHaveBeenCalledOnce();
+  });
+
+  it("scatters points from the message with the shared reward sound and haptic feedback", async () => {
     const user = userEvent.setup();
 
-    vi.stubGlobal("fetch", makeFetchMock({ chatText: "great answer", score: 5 }));
+    vi.stubGlobal("fetch", makeFetchMock({ chatText: "great answer", score: 25 }));
 
     renderPanel();
     await sendMessage(user, "hello");
 
     expect(await screen.findByText("great answer")).toBeVisible();
-    expect(await screen.findByText("Nice Answer!")).toBeVisible();
-    expect(playSoundEffect).toHaveBeenCalledWith("points");
+    const pointsText = await screen.findByText("+25");
+    const scoreBadge = pointsText.closest<HTMLElement>("[data-ai-practice-score-badge]");
+    expect(scoreBadge).toHaveAttribute("role", "status");
+    expect(scoreBadge?.querySelector('img[src="/score-icon.webp"]')).toBeInTheDocument();
+    expect(playSoundEffect).not.toHaveBeenCalledWith("points");
+
+    await waitFor(() => expect(rewardScatterPropsMock).toHaveBeenCalled());
+    const scatterProps = rewardScatterPropsMock.mock.calls
+      .map(([props]) => props as {
+        points?: {
+          amount?: number;
+          source?: HTMLElement;
+          target?: { current: HTMLElement | null };
+          targetSelector?: string;
+          zIndex?: number;
+          iconSize?: number;
+          flightStaggerMs?: number;
+          arrivalSoundEffect?: string | false;
+          vibrateOnArrival?: boolean;
+        };
+        onPointsStart?: () => void;
+        onPointsArrive?: (amount: number, index: number) => void;
+        onPointsComplete?: () => void;
+      })
+      .find((props) => props.points?.amount === 25);
+    const messageBubble = document.querySelector<HTMLElement>("[data-ai-practice-message-bubble]");
+    expect(scatterProps?.points?.source).toBe(messageBubble);
+    expect(scatterProps?.points?.targetSelector).toBeUndefined();
+    expect(scatterProps?.points?.zIndex).toBe(270);
+    expect(scatterProps?.points).toMatchObject({
+      iconSize: 32,
+      flightStaggerMs: 780,
+      arrivalSoundEffect: "points",
+      vibrateOnArrival: true,
+    });
+
+    act(() => scatterProps?.onPointsStart?.());
+    expect(playSoundEffect).toHaveBeenCalledWith("quiz-reward-box-pulse");
+    expect(vibrate).toHaveBeenCalledWith("quiz-reward-pulse");
+    expect(messageBubble).toHaveClass("animate-ai-practice-score-bubble-pulse");
+    expect(document.querySelector("[data-reward-gem-hud-role='reward']")).toBeInTheDocument();
+    const mainPointsDisplay = document.querySelector<HTMLElement>("[data-main-points-display]");
+    expect(mainPointsDisplay).toHaveTextContent("100");
+    expect(scatterProps?.points?.target?.current).toBe(mainPointsDisplay?.querySelector("span"));
+
+    act(() => scatterProps?.onPointsArrive?.(5, 0));
+    expect(mainPointsDisplay).toHaveTextContent("105");
+
+    act(() => scatterProps?.onPointsComplete?.());
+    expect(document.querySelector("[data-ai-practice-reward-displays]"))
+      .toHaveClass("animate-ai-practice-reward-hud-exit");
+  });
+
+  it("awards points and launches the scatter while the assistant is still responding", async () => {
+    const user = userEvent.setup();
+    let resolveChatResponse: ((response: Response) => void) | null = null;
+    const fetchMock = vi.fn((input: RequestInfo | URL) => {
+      if (String(input).includes("/api/ai-practice/score")) {
+        return Promise.resolve(Response.json({ points: 25 }));
+      }
+
+      return new Promise<Response>((resolve) => {
+        resolveChatResponse = resolve;
+      });
+    });
+
+    vi.stubGlobal("fetch", fetchMock);
+    renderPanel();
+
+    await sendMessage(user, "A message before the reply.");
+    const scoreBadge = await screen.findByText("+25");
+    expect(scoreBadge).toBeVisible();
+    expect(screen.queryByText("Assistant reply arrives later.")).not.toBeInTheDocument();
+
+    const scatterProps = rewardScatterPropsMock.mock.calls
+      .map(([props]) => props as { points?: { amount?: number; source?: HTMLElement }; onPointsStart?: () => void })
+      .find((props) => props.points?.amount === 25);
+    expect(scatterProps?.points?.source).toHaveAttribute("data-ai-practice-message-bubble");
+
+    act(() => scatterProps?.onPointsStart?.());
+    expect(document.querySelector("[data-ai-practice-reward-displays]")).toBeInTheDocument();
+    expect(scatterProps?.points?.source).toHaveClass("animate-ai-practice-score-bubble-pulse");
+
+    await act(async () => {
+      resolveChatResponse?.(new Response("Assistant reply arrives later."));
+    });
+    expect(await screen.findByText("Assistant reply arrives later.")).toBeVisible();
   });
 
   it("keeps the composer docked at the bottom without fixed positioning when the viewport shrinks", () => {
@@ -336,7 +569,7 @@ function makeFetchMock({
   translation?: string;
   score?: number;
 }) {
-  return vi.fn((input: RequestInfo | URL) => {
+  return vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
 
     if (url.includes("/api/ai-practice/translate")) {
@@ -344,7 +577,8 @@ function makeFetchMock({
     }
 
     if (url.includes("/api/ai-practice/score")) {
-      return Promise.resolve(Response.json({ points: score }));
+      const body = init?.body ? JSON.parse(String(init.body)) as { awardPoints?: boolean } : null;
+      return Promise.resolve(Response.json({ points: body?.awardPoints === false ? 0 : score }));
     }
 
     return Promise.resolve(new Response(chatText));

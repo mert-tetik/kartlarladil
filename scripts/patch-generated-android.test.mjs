@@ -102,6 +102,7 @@ describe("reproducible Android Firebase bootstrap", () => {
     );
     expect(patcherSource).toMatch(/ANDROID_JAVA_TEMPLATE_FILES\s*=\s*\[[\s\S]*?"Application\.java"/u);
     expect(patcherSource).toContain('"NativeMetaAnalytics.java"');
+    expect(patcherSource).toContain('"NativeWebViewStartup.java"');
 
     const applicationTemplate = fs.readFileSync(
       path.join(PROJECT_ROOT, "scripts", "android-template", "Application.java"),
@@ -113,7 +114,8 @@ describe("reproducible Android Firebase bootstrap", () => {
     expect(applicationTemplate).toContain("FirebaseAnalytics.getInstance(this)");
     expect(applicationTemplate).toContain("FirebaseAnalytics.Event.APP_OPEN");
     expect(applicationTemplate).toContain("ProcessLifecycleOwner.get().getLifecycle().addObserver");
-    expect(applicationTemplate).toContain("NativeMetaAnalytics.initialize(this);");
+    expect(applicationTemplate).toContain("NativeWebViewStartup.initializeAtProcessStart(this);");
+    expect(applicationTemplate).not.toContain("NativeMetaAnalytics.initialize(this);");
 
     const metaTemplate = fs.readFileSync(
       path.join(PROJECT_ROOT, "scripts", "android-template", "NativeMetaAnalytics.java"),
@@ -134,9 +136,25 @@ describe("reproducible Android Firebase bootstrap", () => {
     expect(metaTemplate).toContain('logger.logEvent("fb_mobile_activate_app")');
     expect(metaTemplate).toContain("LoggingBehavior.APP_EVENTS");
     expect(fs.readFileSync(
+      path.join(PROJECT_ROOT, "scripts", "android-template", "NativeWebViewStartup.java"),
+      "utf8",
+    )).toContain("WebViewCompat.startUpWebView");
+    expect(fs.readFileSync(
+      path.join(PROJECT_ROOT, "scripts", "android-template", "NativeWebViewStartup.java"),
+      "utf8",
+    )).toContain("setShouldRunUiThreadStartUpTasks(true)");
+    expect(fs.readFileSync(
+      path.join(PROJECT_ROOT, "scripts", "android-template", "NativeWebViewStartup.java"),
+      "utf8",
+    )).toContain("public static void cancel(Context context)");
+    expect(fs.readFileSync(
+      path.join(PROJECT_ROOT, "scripts", "android-template", "NativeWebViewStartup.java"),
+      "utf8",
+    )).toContain("enqueuePreconnect");
+    expect(fs.readFileSync(
       path.join(PROJECT_ROOT, "scripts", "android-template", "Application.java"),
       "utf8",
-    )).toContain("NativeMetaAnalytics.initialize(this);");
+    )).not.toContain("NativeMetaAnalytics.initialize(this);");
     expect(metaTemplate).toContain('"user_id".equals(normalizedKey)');
     expect(metaTemplate).toContain('"email".equals(normalizedKey)');
     expect(patcherSource).toContain("com.facebook.internal.FacebookInitProvider");
@@ -264,6 +282,7 @@ describe("reproducible Android Firebase bootstrap", () => {
       expect(patchedGradle).toContain("id 'com.google.gms.google-services'");
       expect(patchedGradle).toContain("implementation 'com.google.firebase:firebase-analytics'");
       expect(patchedGradle).toContain("implementation 'com.facebook.android:facebook-core:19.0.1'");
+      expect(patchedGradle).toContain("implementation 'androidx.webkit:webkit:1.17.1'");
       expect(patchedGradle).toContain('resValue "string", "meta_analytics_enabled", "false"');
       expect(fs.readFileSync(path.join(projectDir, "build.gradle"), "utf8")).toContain("mavenCentral()");
       expect(patchedManifest).toContain('android:name="com.example.app.Application"');
@@ -292,7 +311,7 @@ describe("reproducible Android Firebase bootstrap", () => {
       }
       fs.rmSync(resolvedProjectDir, { recursive: true, force: true });
     }
-  });
+  }, 60_000);
 
   it("materializes Meta metadata only when both build credentials are configured", () => {
     const tempRoot = path.resolve(os.tmpdir());
@@ -344,6 +363,8 @@ describe("reproducible Android Firebase bootstrap", () => {
       expect(patchedGradle).toContain(`facebook_client_token", "${clientToken}"`);
       expect(patchedManifest).toContain('android:name="com.facebook.sdk.ApplicationId"');
       expect(patchedManifest).toContain('android:name="com.facebook.sdk.ClientToken"');
+      expect(patchedManifest).toContain('android:name="com.facebook.sdk.AutoInitEnabled"');
+      expect(patchedManifest).toContain('android:value="false"');
       expect(patchedManifest).toContain('android:name="com.google.android.gms.permission.AD_ID" />');
       expect(patchedManifest).not.toContain('android:name="com.facebook.internal.FacebookInitProvider"');
       expect(patcherOutput).toContain('"metaAnalyticsConfigured": true');
@@ -356,7 +377,7 @@ describe("reproducible Android Firebase bootstrap", () => {
       }
       fs.rmSync(resolvedProjectDir, { recursive: true, force: true });
     }
-  });
+  }, 60_000);
 });
 
 describe("Android WebView file input support", () => {

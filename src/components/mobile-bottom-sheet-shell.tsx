@@ -133,6 +133,7 @@ export interface MobileBottomSheetShellProps {
   tone?: MobileBottomSheetTone;
   showProtrusionCircle?: boolean;
   showTutorialClosePointer?: boolean;
+  tapVibration?: "firm";
 }
 
 export function MobileBottomSheetShell({
@@ -162,6 +163,7 @@ export function MobileBottomSheetShell({
   tone = "brand",
   showProtrusionCircle = true,
   showTutorialClosePointer = false,
+  tapVibration,
 }: MobileBottomSheetShellProps) {
   const t = useT();
   const { locale } = useLocale();
@@ -314,6 +316,7 @@ export function MobileBottomSheetShell({
       data-mobile-bottom-sheet
       data-mobile-presentation={presentation}
       data-tutorial-layer={tutorialLayer}
+      data-tap-vibration={tapVibration}
     >
       <button
         type="button"

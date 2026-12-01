@@ -1,7 +1,8 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { LocaleProvider } from "@/i18n/locale-provider";
 import { MobileLanguageBottomSheet } from "@/app/components/mobile-language-bottom-sheet";
+import { vibrate } from "@/lib/vibration";
 
 vi.mock("@/lib/vibration", () => ({
   vibrate: vi.fn(),
@@ -40,5 +41,28 @@ describe("MobileLanguageBottomSheet", () => {
     expect(unselected.querySelector("span.min-h-8")).toHaveClass("text-base", "font-semibold");
     expect(unselected.querySelector("[style*='filter']")).toBeNull();
     expect(document.querySelector("[data-tutorial-layer='custom-card']")).toBeInTheDocument();
+  });
+
+  it("uses a single firm vibration when an opted-in language option is selected", async () => {
+    render(
+      <LocaleProvider initialLocale="en">
+        <MobileLanguageBottomSheet
+          isOpen
+          onClose={vi.fn()}
+          options={[{ code: "en", count: 1 }, { code: "tr", count: 0 }]}
+          selectedLanguage="en"
+          onSelect={vi.fn()}
+          optionStyle="navbar"
+          showCounts={false}
+          tapVibration="firm"
+        />
+      </LocaleProvider>,
+    );
+
+    const option = await screen.findByRole("button", { name: /Türkçe/i });
+    fireEvent.click(option);
+
+    expect(vibrate).toHaveBeenCalledExactlyOnceWith("firm-tap");
+    expect(option).toHaveAttribute("data-no-tap-vibrate", "");
   });
 });

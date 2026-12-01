@@ -338,7 +338,7 @@ describe("MobileLandingDashboard language sync", () => {
     expect(screen.getByRole("button", { name: /\u00f6\u011frenmeye ba\u015fla/i })).toHaveAttribute("aria-disabled", "false");
   });
 
-  it("keeps quiz access available from resolved cached cards while an old unresolved card refreshes", () => {
+  it("keeps resolved cached counts and quiz access available while an old unresolved card refreshes", () => {
     const card = VOCABULARY_CARDS.find((candidate) => candidate.language === "en")!;
     inventoryCardsMock.value = [
       {
@@ -363,6 +363,11 @@ describe("MobileLandingDashboard language sync", () => {
     );
 
     expect(screen.getByRole("button", { name: /\u00f6\u011frenmeye ba\u015fla/i })).toHaveAttribute("aria-disabled", "false");
+    const statusRow = document.querySelector("[data-landing-inventory-status-row]");
+    expect(statusRow?.querySelector('[data-landing-status-block="active"]')).toHaveTextContent("1");
+    expect(statusRow?.querySelector('[data-landing-status-block="worked"]')).toHaveTextContent("0");
+    expect(statusRow?.querySelector('[data-landing-status-block="learned"]')).toHaveTextContent("0");
+    expect(statusRow).not.toHaveTextContent("…");
   });
 
   it("shows the current user's leaderboard position", () => {
@@ -408,7 +413,7 @@ describe("MobileLandingDashboard language sync", () => {
 
     const closingMenu = document.querySelector('[data-mobile-bottom-sheet][data-mobile-presentation="centered-dialog"]');
     expect(closingMenu).toHaveAttribute("aria-hidden", "true");
-    expect(closingMenu?.querySelector("[data-mobile-dialog-accent]")).toHaveClass("bg-action-learned");
+    expect(closingMenu?.querySelector("[data-mobile-dialog-accent]")).toBeNull();
 
     await waitFor(() => {
       expect(document.querySelector('[data-mobile-bottom-sheet][data-mobile-presentation="centered-dialog"]')).toBeNull();
@@ -531,6 +536,42 @@ describe("MobileLandingDashboard language sync", () => {
     );
 
     expect(document.querySelector("[data-mobile-landing-info-action]")).toHaveAttribute("hidden");
+  });
+
+  it("smoothly darkens the landing behind an opened gem menu", async () => {
+    render(
+      <LocaleProvider initialLocale="tr">
+        <MobileLandingDashboard />
+      </LocaleProvider>,
+    );
+
+    const gemButtons = document.querySelector("[data-mobile-gem-counters]")?.querySelectorAll("button");
+    expect(gemButtons).toHaveLength(4);
+    fireEvent.click(gemButtons![0]!);
+
+    await screen.findByRole("dialog", { name: "Gem detayları" });
+    await waitFor(() => {
+      const backdrop = document.querySelector("[data-mobile-gem-details-backdrop]");
+      expect(backdrop).toHaveClass("bg-black/60", "transition-opacity", "duration-500", "opacity-100");
+    });
+  });
+
+  it("smoothly darkens the landing behind an opened medal menu", async () => {
+    render(
+      <LocaleProvider initialLocale="tr">
+        <MobileLandingDashboard />
+      </LocaleProvider>,
+    );
+
+    const counterButtons = document.querySelector("[data-mobile-gem-counters]")?.querySelectorAll("button");
+    expect(counterButtons).toHaveLength(4);
+    fireEvent.click(counterButtons![3]!);
+
+    await screen.findByRole("dialog", { name: "Madalyaların detayları" });
+    await waitFor(() => {
+      const backdrop = document.querySelector("[data-mobile-medal-details-backdrop]");
+      expect(backdrop).toHaveClass("bg-black/60", "transition-opacity", "duration-500", "opacity-100");
+    });
   });
 
   it("expands the card center before enabling landing scroll", async () => {

@@ -20,10 +20,10 @@ public class Application extends android.app.Application {
     @Override
     public void onCreate() {
         super.onCreate();
-        // Meta must register its Activity lifecycle callbacks before the
-        // launcher Activity starts; otherwise manual events are marked as
-        // background events and the SDK emits a lifecycle warning.
-        NativeMetaAnalytics.initialize(this);
+        // Start the complete WebView provider startup before the launcher
+        // Activity exists. The real Activity WebView is created immediately
+        // after the callback and remains behind the native loading overlay.
+        NativeWebViewStartup.initializeAtProcessStart(this);
         // Firebase is ancillary to the first frame. Defer its setup until the
         // Activity launch message has returned so analytics cannot extend the
         // native launch window or delay the native loading handoff.

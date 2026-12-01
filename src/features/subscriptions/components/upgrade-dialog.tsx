@@ -5,7 +5,8 @@ import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { Button } from "@/components/ui/button";
 import { useRequireAuthAction } from "@/features/auth/auth-client";
-import { useT } from "@/i18n/locale-provider";
+import { useLocale } from "@/i18n/locale-provider";
+import { canUseSuperWater, formatSuperWaterUppercaseText } from "@/lib/super-water";
 import { vibrate } from "@/lib/vibration";
 import { navigateWithRouteTransition } from "@/lib/route-transition";
 import { cn } from "@/lib/utils";
@@ -49,7 +50,7 @@ export function UpgradeDialog({
   overlayClassName,
   onPurchaseSuccess,
 }: UpgradeDialogProps) {
-  const t = useT();
+  const { locale, t } = useLocale();
   const router = useRouter();
   const requireAuthAction = useRequireAuthAction();
   const [renderedErrorCode, setRenderedErrorCode] = useState<UpgradeDialogErrorCode | null>(errorCode);
@@ -92,6 +93,7 @@ export function UpgradeDialog({
   const showsUpgradeCta = content.variant === "upgrade";
   const isLanguageMatchDialog =
     activeErrorCode === "language_match_not_allowed" || activeErrorCode === "game_language_match_not_allowed";
+  const usesSuperWaterTitle = activeErrorCode === "language_match_not_allowed" && canUseSuperWater(locale);
   const surfaceAnimationClass = cn(
     "origin-center transition-[opacity,transform] duration-300 ease-out",
     isVisible ? "translate-y-0 scale-100 opacity-100" : "translate-y-5 scale-[0.96] opacity-0",
@@ -108,9 +110,12 @@ export function UpgradeDialog({
     >
       <h2
         id="upgrade-dialog-title"
-        className="text-xl font-bold leading-tight text-white sm:text-2xl"
+        className={cn(
+          "text-xl font-bold leading-tight text-white sm:text-2xl",
+          usesSuperWaterTitle && "font-super-water",
+        )}
       >
-        {content.title}
+        {usesSuperWaterTitle ? formatSuperWaterUppercaseText(locale, content.title) : content.title}
       </h2>
       <p className={cn("mt-2 text-sm leading-6 sm:text-base", isLanguageMatchDialog ? "text-white" : "text-orange-50")}>
         {activeErrorCode === "free_active_card_limit" ? activeCardLimitDescription ?? content.description : content.description}
@@ -212,7 +217,7 @@ export function UpgradeDialog({
 
 function getLimitContent(
   errorCode: UpgradeDialogErrorCode,
-  t: ReturnType<typeof useT>,
+  t: ReturnType<typeof useLocale>["t"],
   activeCardLimitDetails?: ActiveCardLimitDetails | null,
 ): { title: string; description: string; variant: "upgrade" | "message" } {
   switch (errorCode) {

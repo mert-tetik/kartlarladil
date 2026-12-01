@@ -82,6 +82,13 @@ export function QuizResultMessageView({
     completionTimerRef.current = window.setTimeout(completeExit, RESULT_MESSAGE_TRANSITION_DURATION_MS);
   };
 
+  const learnedCountTitle = t("quiz.resultLearnedCount", {
+    count: formatNumber(locale, learnedCards.length),
+  });
+  const advancedCountTitle = t("quiz.resultAdvancedCount", {
+    count: formatNumber(locale, advancedCards.length),
+  });
+
   return (
     <div
       className={cn(
@@ -93,10 +100,37 @@ export function QuizResultMessageView({
       data-quiz-result-message-cards
       data-quiz-end-triple-tap-screen
     >
+      <div
+        className="pointer-events-none absolute inset-x-3 top-[calc(env(safe-area-inset-top)+0.75rem)] z-10 mx-auto flex max-w-4xl flex-col items-center gap-1 text-center"
+        data-quiz-result-count-summary
+        data-testid="quiz-result-count-summary"
+      >
+        <p
+          className={cn(
+            "w-full max-w-full break-words text-[clamp(1.15rem,6.2vw,2rem)] font-bold leading-tight [overflow-wrap:anywhere]",
+            canUseSuperWater(locale) && "font-super-water",
+            "text-sky-400",
+          )}
+          data-quiz-result-count-copy="learned"
+        >
+          {formatSuperWaterUppercaseText(locale, learnedCountTitle)}
+        </p>
+        <p
+          className={cn(
+            "w-full max-w-full break-words text-[clamp(1.15rem,6.2vw,2rem)] font-bold leading-tight [overflow-wrap:anywhere]",
+            canUseSuperWater(locale) && "font-super-water",
+            "text-emerald-400",
+          )}
+          data-quiz-result-count-copy="advanced"
+        >
+          {formatSuperWaterUppercaseText(locale, advancedCountTitle)}
+        </p>
+      </div>
+
       <div className="pointer-events-auto h-full min-h-0 w-full overflow-y-auto overscroll-contain pb-24">
-        <div className="mx-auto flex min-h-full w-full max-w-4xl flex-col justify-center gap-8 p-4 sm:p-6">
+        <div className="mx-auto flex min-h-full w-full max-w-4xl flex-col justify-center gap-8 p-4 pt-20 sm:p-6 sm:pt-24">
           <AchievementCardSection
-            title={t("quiz.resultLearnedCount", { count: formatNumber(locale, learnedCards.length) })}
+            title={t("quiz.resultLearnedLabel")}
             cards={learnedCards}
             tone="learned"
             reveal={cardsVisible}
@@ -104,7 +138,7 @@ export function QuizResultMessageView({
             staggerOffsetMs={0}
           />
           <AchievementCardSection
-            title={t("quiz.resultAdvancedCount", { count: formatNumber(locale, advancedCards.length) })}
+            title={t("quiz.resultAdvancedLabel")}
             cards={advancedCards}
             tone="advanced"
             progressByCardId={advancedCardProgress}

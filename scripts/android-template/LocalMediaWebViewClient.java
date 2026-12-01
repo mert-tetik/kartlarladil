@@ -29,6 +29,7 @@ public final class LocalMediaWebViewClient extends WebViewClient {
     private static final String LOCAL_MEDIA_LOCAL_MISS_EVENT = "foxiesdeck:native-media-local-miss";
     private final Activity activity;
     private final NativeMediaStore mediaStore;
+    private final Runnable onPageStarted;
     private final Runnable onPageCommitVisible;
     private final Set<String> loggedRemoteFallbacks = Collections.synchronizedSet(new HashSet<>());
     private final AtomicBoolean loggedFirstChestFrameHit = new AtomicBoolean(false);
@@ -38,10 +39,12 @@ public final class LocalMediaWebViewClient extends WebViewClient {
     public LocalMediaWebViewClient(
             Activity activity,
             NativeMediaStore mediaStore,
+            Runnable onPageStarted,
             Runnable onPageCommitVisible
     ) {
         this.activity = activity;
         this.mediaStore = mediaStore;
+        this.onPageStarted = onPageStarted;
         this.onPageCommitVisible = onPageCommitVisible;
     }
 
@@ -61,6 +64,14 @@ public final class LocalMediaWebViewClient extends WebViewClient {
                 );
             }
         };
+    }
+
+    @Override
+    public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+        super.onPageStarted(view, url, favicon);
+        if (onPageStarted != null) {
+            view.post(onPageStarted);
+        }
     }
 
     @Override
