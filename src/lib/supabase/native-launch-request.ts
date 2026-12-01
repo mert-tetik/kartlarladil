@@ -1,6 +1,14 @@
 import type { NextRequest } from "next/server";
 
 export const NATIVE_LAUNCH_REQUEST_HEADER = "x-foxiesdeck-native-launch";
+export const NATIVE_LAUNCH_CACHE_CONTROL = "public, max-age=0, must-revalidate";
+export const NATIVE_LAUNCH_VERCEL_CDN_CACHE_CONTROL =
+  "public, s-maxage=60, stale-while-revalidate=300";
+
+export function applyNativeLaunchCacheHeaders(headers: Headers): void {
+  headers.set("Cache-Control", NATIVE_LAUNCH_CACHE_CONTROL);
+  headers.set("Vercel-CDN-Cache-Control", NATIVE_LAUNCH_VERCEL_CDN_CACHE_CONTROL);
+}
 
 export function isDedicatedNativeLaunchPath(pathname: string): boolean {
   return pathname === "/native-launch";

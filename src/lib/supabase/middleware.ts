@@ -3,18 +3,28 @@ import { type NextRequest, NextResponse } from "next/server";
 import { getSupabaseBrowserConfig } from "@/lib/supabase/config";
 import { SUPABASE_COOKIE_OPTIONS } from "@/lib/supabase/cookie-options";
 import {
+  applyNativeLaunchCacheHeaders,
   getSupabaseForwardedRequestHeaders,
   isDedicatedNativeLaunchPath,
 } from "@/lib/supabase/native-launch-request";
 
 export async function updateSession(request: NextRequest) {
   const config = getSupabaseBrowserConfig();
-  const createForwardedResponse = () => NextResponse.next({
-    request: { headers: getSupabaseForwardedRequestHeaders(request) },
-  });
+  const isNativeLaunch = isDedicatedNativeLaunchPath(request.nextUrl.pathname);
+  const createForwardedResponse = () => {
+    const response = NextResponse.next({
+      request: { headers: getSupabaseForwardedRequestHeaders(request) },
+    });
+
+    if (isNativeLaunch) {
+      applyNativeLaunchCacheHeaders(response.headers);
+    }
+
+    return response;
+  };
   let response = createForwardedResponse();
 
-  if (isDedicatedNativeLaunchPath(request.nextUrl.pathname)) {
+  if (isNativeLaunch) {
     return response;
   }
 
