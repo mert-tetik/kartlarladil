@@ -158,6 +158,10 @@ const nextConfig: NextConfig = {
           // edge to reuse this user-independent launch shell briefly.
           { key: "Cache-Control", value: "public, max-age=0, must-revalidate" },
           {
+            key: "CDN-Cache-Control",
+            value: "public, s-maxage=60, stale-while-revalidate=300",
+          },
+          {
             key: "Vercel-CDN-Cache-Control",
             value: "public, s-maxage=60, stale-while-revalidate=300",
           },
