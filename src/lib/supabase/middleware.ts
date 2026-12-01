@@ -2,7 +2,10 @@ import { createServerClient } from "@supabase/ssr";
 import { type NextRequest, NextResponse } from "next/server";
 import { getSupabaseBrowserConfig } from "@/lib/supabase/config";
 import { SUPABASE_COOKIE_OPTIONS } from "@/lib/supabase/cookie-options";
-import { getSupabaseForwardedRequestHeaders } from "@/lib/supabase/native-launch-request";
+import {
+  getSupabaseForwardedRequestHeaders,
+  isDedicatedNativeLaunchPath,
+} from "@/lib/supabase/native-launch-request";
 
 export async function updateSession(request: NextRequest) {
   const config = getSupabaseBrowserConfig();
@@ -10,6 +13,10 @@ export async function updateSession(request: NextRequest) {
     request: { headers: getSupabaseForwardedRequestHeaders(request) },
   });
   let response = createForwardedResponse();
+
+  if (isDedicatedNativeLaunchPath(request.nextUrl.pathname)) {
+    return response;
+  }
 
   const supabase = createServerClient(config.url, config.publishableKey, {
     cookies: {

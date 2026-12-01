@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { lazy, Suspense, useEffect, useState, useSyncExternalStore } from "react";
 import type { ComponentType, ReactNode, SVGProps } from "react";
 import Image from "next/image";
 import Link from "next/link";
@@ -30,7 +30,6 @@ import { AccountMenu } from "@/features/auth/components/account-menu";
 import { ThemePickerDialog } from "@/features/auth/components/theme-picker-dialog";
 import { useAuthSession } from "@/features/auth/auth-client";
 import type { AuthShellUser } from "@/features/auth/auth-types";
-import { RankProgressPopover } from "@/features/progress/components/rank-progress-popover";
 import { useProgressStats } from "@/features/progress/progress-client";
 import { PlanBadge } from "@/features/subscriptions/components/plan-badge";
 import { useSubscription } from "@/features/subscriptions/subscription-client";
@@ -40,6 +39,12 @@ import { cn } from "@/lib/utils";
 import { vibrate } from "@/lib/vibration";
 import { canUseSuperWater, formatSuperWaterText } from "@/lib/super-water";
 import type { TranslationKey } from "@/i18n/dictionaries";
+
+const RankProgressPopover = lazy(() =>
+  import("@/features/progress/components/rank-progress-popover").then((module) => ({
+    default: module.RankProgressPopover,
+  })),
+);
 
 type NavItem = {
   href: string;
@@ -273,7 +278,9 @@ export function AppNavigation({ user }: { user: AuthShellUser | null }) {
               <>
                 {!isAiPracticeChatRoute ? (
                   <div className="max-lg:hidden">
-                    <RankProgressPopover stats={stats} userId={visibleUser.id} navbar />
+                    <Suspense fallback={null}>
+                      <RankProgressPopover stats={stats} userId={visibleUser.id} navbar />
+                    </Suspense>
                   </div>
                 ) : null}
                 <AccountMenu user={visibleUser} navbar />

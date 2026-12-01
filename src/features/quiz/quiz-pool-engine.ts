@@ -184,6 +184,14 @@ export async function buildQuizPool(
     });
   const randomizedSource = shuffle(sourceEntries);
   const prioritizedSource = randomizedSource.sort((left, right) => {
+    if (mode === "active") {
+      const leftHasNoProgress = left.inventory.correctCount === 0;
+      const rightHasNoProgress = right.inventory.correctCount === 0;
+      if (leftHasNoProgress !== rightHasNoProgress) {
+        return leftHasNoProgress ? -1 : 1;
+      }
+    }
+
     const leftStudy = getLocalCardStudyRecord(studyByCardId, left.inventory.cardId, left.card.id, left.card.sourceKey);
     const rightStudy = getLocalCardStudyRecord(studyByCardId, right.inventory.cardId, right.card.id, right.card.sourceKey);
     const leftPriority = mode === "learned"

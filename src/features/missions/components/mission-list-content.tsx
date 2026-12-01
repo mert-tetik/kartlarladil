@@ -12,7 +12,7 @@ export interface MissionListContentProps {
   visible?: boolean;
   redirectWhenSignedOut?: boolean;
   onInitialClaimableAvailabilityResolved?: (hasClaimableMissions: boolean) => void;
-  onPendingChange?: (pending: boolean) => void;
+  onContinueBlockedChange?: (blocked: boolean) => void;
   onMissionNavigate?: (target: MissionNavigationTarget) => void;
 }
 
@@ -24,7 +24,7 @@ export function MissionListContent({
   visible = true,
   redirectWhenSignedOut = true,
   onInitialClaimableAvailabilityResolved,
-  onPendingChange,
+  onContinueBlockedChange,
   onMissionNavigate,
 }: MissionListContentProps) {
   if (testMode) {
@@ -34,7 +34,7 @@ export function MissionListContent({
         claimableCount={claimableCount}
         claimableFirst={claimableFirst}
         visible={visible}
-        onPendingChange={onPendingChange}
+        onContinueBlockedChange={onContinueBlockedChange}
       />
     );
   }
@@ -45,7 +45,7 @@ export function MissionListContent({
       visible={visible}
       redirectWhenSignedOut={redirectWhenSignedOut}
       onInitialClaimableAvailabilityResolved={onInitialClaimableAvailabilityResolved}
-      onPendingChange={onPendingChange}
+      onContinueBlockedChange={onContinueBlockedChange}
       onMissionNavigate={onMissionNavigate}
     />
   );

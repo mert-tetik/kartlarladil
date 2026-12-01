@@ -149,6 +149,22 @@ const nextConfig: NextConfig = {
       { source: "/twitter-automation", destination: "/content-automation", permanent: true },
     ];
   },
+  async headers() {
+    return [
+      {
+        source: "/native-launch",
+        headers: [
+          // Keep the browser response revalidated while allowing Vercel's
+          // edge to reuse this user-independent launch shell briefly.
+          { key: "Cache-Control", value: "public, max-age=0, must-revalidate" },
+          {
+            key: "Vercel-CDN-Cache-Control",
+            value: "public, s-maxage=60, stale-while-revalidate=300",
+          },
+        ],
+      },
+    ];
+  },
 };
 
 export default withPWA({

@@ -14,6 +14,11 @@ export interface MissionRewardAnimationEntry {
   animationComplete: boolean;
 }
 
+/** An opening chest is an interactive reward; point/gem scatters may run in the background. */
+export function hasBlockingMissionRewardAnimation(queue: MissionRewardAnimationEntry[]) {
+  return queue.some((entry) => entry.mode.kind === "chest" && !entry.animationComplete);
+}
+
 export function enqueueMissionRewardAnimation(
   queue: MissionRewardAnimationEntry[],
   mode: MissionRewardAnimationMode,

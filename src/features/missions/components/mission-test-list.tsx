@@ -11,6 +11,7 @@ import { useMissionDisplayOrder } from "../use-mission-display-order";
 import {
   completeMissionRewardAnimation,
   enqueueMissionRewardAnimation,
+  hasBlockingMissionRewardAnimation,
   getMissionRewardOverlayModes,
   type MissionRewardAnimationEntry,
   type MissionRewardAnimationMode,
@@ -21,7 +22,7 @@ interface MissionTestListProps {
   claimableCount?: number;
   claimableFirst?: boolean;
   visible?: boolean;
-  onPendingChange?: (pending: boolean) => void;
+  onContinueBlockedChange?: (blocked: boolean) => void;
 }
 
 export function MissionTestList({
@@ -29,7 +30,7 @@ export function MissionTestList({
   claimableCount,
   claimableFirst = false,
   visible = true,
-  onPendingChange,
+  onContinueBlockedChange,
 }: MissionTestListProps) {
   const [missions, setMissions] = useState<MissionTestViewModel[]>(() => (
     createMissionTestViewModels(seed, claimableCount === undefined ? undefined : { claimableCount })
@@ -48,8 +49,8 @@ export function MissionTestList({
   });
 
   useEffect(() => {
-    onPendingChange?.(rewardQueue.length > 0 || pendingMissionIds.size > 0);
-  }, [onPendingChange, pendingMissionIds.size, rewardQueue.length]);
+    onContinueBlockedChange?.(hasBlockingMissionRewardAnimation(rewardQueue));
+  }, [onContinueBlockedChange, rewardQueue]);
 
   const handleClaim = useCallback((missionId: string, source?: DOMRect) => {
     if (pendingMissionIdsRef.current.has(missionId)) return;

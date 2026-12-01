@@ -4383,6 +4383,7 @@ export function QuizStation({
           <EasyLearningMatchingView
             question={easyLearningQuestion}
             language={selectedLanguage}
+            enterWithCss={useCssQuizTransition}
             onComplete={handleEasyLearningComplete}
           />
         </div>
@@ -7495,6 +7496,51 @@ function QuizFeedbackStatusIcon({ isCorrect }: { isCorrect: boolean }) {
 }
 
 const LEARNED_CARD_ROTATION_DURATION_MS = 1000;
+const LEARNED_CARD_ROTATION_FAST_FORWARD_RATE = 2;
+
+function accelerateLearnedCardRotation(card: HTMLElement | null, onComplete: () => void) {
+  const flipElement = card?.querySelector<HTMLElement>(".animate-quiz-card-continuous-two-turn");
+  if (!flipElement) {
+    onComplete();
+    return;
+  }
+
+  let rotationAnimation: Animation | undefined;
+  try {
+    rotationAnimation = flipElement.getAnimations().find((animation) => animation.playState !== "idle");
+  } catch {
+    // Older embedded browsers can still signal the CSS animation end event.
+  }
+
+  if (rotationAnimation?.playState === "finished") {
+    onComplete();
+    return;
+  }
+
+  if (rotationAnimation) {
+    void rotationAnimation.finished.then(onComplete, () => undefined);
+    try {
+      if (typeof rotationAnimation.updatePlaybackRate === "function") {
+        rotationAnimation.updatePlaybackRate(LEARNED_CARD_ROTATION_FAST_FORWARD_RATE);
+      } else {
+        rotationAnimation.playbackRate = LEARNED_CARD_ROTATION_FAST_FORWARD_RATE;
+      }
+    } catch {
+      // The completion promise still advances as soon as the natural rotation ends.
+    }
+    return;
+  }
+
+  const handleAnimationEnd = (event: AnimationEvent) => {
+    if (
+      event.target !== flipElement ||
+      event.animationName !== "quiz-card-continuous-two-turn"
+    ) return;
+    flipElement.removeEventListener("animationend", handleAnimationEnd);
+    onComplete();
+  };
+  flipElement.addEventListener("animationend", handleAnimationEnd);
+}
 
 export function CelebrationView({
   card,
@@ -7517,8 +7563,6 @@ export function CelebrationView({
   const onContinueRef = useRef(onContinue);
   const rewardStartedRef = useRef(false);
   const scatterFastForwardedRef = useRef(false);
-  const rewardCompletedRef = useRef(false);
-  const continueRequestedRef = useRef(false);
   const continuationStartedRef = useRef(false);
   const lastFastForwardTapAtRef = useRef(0);
   const scoreRef = useRef<HTMLSpanElement | null>(null);
@@ -7527,19 +7571,12 @@ export function CelebrationView({
   const continueOnce = useCallback(() => {
     if (continuationStartedRef.current) return;
     continuationStartedRef.current = true;
+    void refreshStats();
     onContinueRef.current();
-  }, []);
+  }, [refreshStats]);
   const rewardAnimationGate = useRewardAnimationGate({
     onPointsComplete: () => {
-      if (rewardCompletedRef.current) return;
-      rewardCompletedRef.current = true;
-      void refreshStats();
-      if (!scatterFastForwardedRef.current) {
-        continueOnce();
-      } else if (continueRequestedRef.current) {
-        vibrate("firm-tap");
-        continueOnce();
-      }
+      if (!scatterFastForwardedRef.current) continueOnce();
     },
   });
 
@@ -7573,15 +7610,8 @@ export function CelebrationView({
     if (!scatterFastForwardedRef.current) {
       scatterFastForwardedRef.current = true;
       setScatterFastForwardSignal((current) => current + 1);
-      if (cardRef.current) finishCurrentWebAnimations(cardRef.current);
+      accelerateLearnedCardRotation(cardRef.current, continueOnce);
       vibrate("quiz-animation-fast-forward");
-      return;
-    }
-
-    continueRequestedRef.current = true;
-    if (rewardCompletedRef.current) {
-      vibrate("firm-tap");
-      continueOnce();
     }
   }
 
@@ -7977,7 +8007,7 @@ export function ResultFlowView({
   const deckAdditionScheduleSessionRef = useRef<string | null>(null);
   const canShowDeckCardAddition =
     resultProps.mode === "active" &&
-    ownedCardCount <= 15 &&
+    ownedCardCount <= 35 &&
     deckAdditionSchedule?.sessionId === resultProps.quizSessionId &&
     deckAdditionSchedule?.scheduled === true;
 
@@ -9305,7 +9335,7 @@ export function ResultView({
         <RankUpMenu
           rank={performanceRewardRankUp.rank}
           fromRank={performanceRewardRankUp.fromRank}
-          enableQuizEndTripleTapContinue
+          disableRapidScreenSkip
           firmCloseVibration
           onClose={handlePerformanceRankOverlayClose}
           onOpen={handlePerformanceRankOverlayPresented}

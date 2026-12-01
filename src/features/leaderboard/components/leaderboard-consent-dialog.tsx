@@ -29,31 +29,15 @@ export function LeaderboardConsentDialog({
   const { showMessage } = useAppMessage();
   const phase = open ? "open" : "closed";
   const [hasOpened, setHasOpened] = useState(open);
-  const [transformOrigin, setTransformOrigin] = useState("0px 0px");
+  const transformOrigin = sourceRect
+    ? `${sourceRect.left + sourceRect.width / 2}px ${sourceRect.top + sourceRect.height / 2}px`
+    : "50% 50%";
 
   useEffect(() => {
     if (error) {
       showMessage(t("leaderboard.loadFailed"), "error");
     }
   }, [error, showMessage, t]);
-
-  useEffect(() => {
-    if (!open) {
-      return;
-    }
-
-    const origin = sourceRect
-      ? {
-          x: sourceRect.left + sourceRect.width / 2,
-          y: sourceRect.top + sourceRect.height / 2,
-        }
-      : {
-          x: window.innerWidth / 2,
-          y: window.innerHeight / 2,
-        };
-
-    setTransformOrigin(`${origin.x}px ${origin.y}px`);
-  }, [open, sourceRect]);
 
   useEffect(() => {
     if (!open) return;
@@ -65,7 +49,7 @@ export function LeaderboardConsentDialog({
   return (
     <div
       className={cn(
-        "fixed inset-0 z-[75] flex items-end justify-center p-4 sm:items-center",
+        "fixed inset-0 z-[75] flex items-center justify-center p-4",
         open && hasOpened && "leaderboard-consent-overlay",
         open && !hasOpened && "leaderboard-consent-overlay--preparing",
         !open && hasOpened && "leaderboard-consent-overlay--closing",
@@ -81,15 +65,15 @@ export function LeaderboardConsentDialog({
         role="dialog"
         aria-modal="true"
         aria-labelledby="leaderboard-consent-title"
-        className="leaderboard-consent-overlay__item w-full max-w-md rounded-xl border border-border bg-background-card p-6 shadow-sm"
+        className="leaderboard-consent-overlay__item w-full max-w-md rounded-3xl border border-brand-foreground/25 bg-brand p-6 text-brand-foreground shadow-sm"
       >
         <h2
           id="leaderboard-consent-title"
-          className={`text-xl font-semibold text-foreground ${canUseSuperWater(locale) ? "font-super-water" : ""}`}
+          className={`text-xl font-semibold text-brand-foreground ${canUseSuperWater(locale) ? "font-super-water" : ""}`}
         >
           {formatSuperWaterText(locale, t("leaderboard.allowTitle"))}
         </h2>
-        <p className="mt-2 text-sm leading-6 text-white">
+        <p className="mt-2 text-sm leading-6 text-brand-foreground">
           {t("leaderboard.allowDescription")}
         </p>
         <div className="mt-6 flex flex-col gap-3 sm:flex-row sm:justify-end">
@@ -97,16 +81,21 @@ export function LeaderboardConsentDialog({
             type="button"
             disabled={busy}
             onClick={onConfirm}
-            className="text-white transition-[filter] hover:brightness-105"
-            style={{
-              backgroundImage:
-                "linear-gradient(90deg, #4da3ff 0%, #8acbff 100%)",
-            }}
+            className="rounded-full bg-white text-brand transition-colors hover:bg-white/90"
           >
             {busy ? <Loader2 className="size-4 animate-spin" aria-hidden="true" /> : null}
-            {busy ? <SuperWaterText>{t("common.loading")}</SuperWaterText> : t("leaderboard.allowConfirm")}
+            {busy ? (
+              <SuperWaterText>{t("common.loading")}</SuperWaterText>
+            ) : (
+              <SuperWaterText>{t("leaderboard.allowConfirm")}</SuperWaterText>
+            )}
           </Button>
-          <Button type="button" disabled={busy} onClick={onClose} className="bg-red-500 text-white hover:bg-red-600">
+          <Button
+            type="button"
+            disabled={busy}
+            onClick={onClose}
+            className="rounded-full bg-red-500 text-white hover:bg-red-600"
+          >
             {t("leaderboard.allowCancel")}
           </Button>
         </div>

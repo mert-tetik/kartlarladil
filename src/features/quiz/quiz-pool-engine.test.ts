@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { VOCABULARY_CARDS } from "@/data/cards";
 import { buildQuizPool } from "@/features/quiz/quiz-pool-engine";
+import { buildPreparedQuizDeck } from "@/features/quiz/quiz-pool-deck";
 import type { QuizPoolProgressUpdate } from "@/features/quiz/quiz-pool-types";
 
 describe("buildQuizPool", () => {
@@ -78,6 +79,47 @@ describe("buildQuizPool", () => {
       cards[1]!.id,
       cards[2]!.id,
     ]);
+  });
+
+  it("selects zero-progress active cards before progressed cards even when they were studied less recently", async () => {
+    const cards = VOCABULARY_CARDS
+      .filter((item) => item.language === "en" && item.tier === "C1")
+      .slice(0, 4);
+    expect(cards).toHaveLength(4);
+
+    const zeroProgressCards = cards.slice(0, 2);
+    const progressedCards = cards.slice(2);
+    const pool = await buildQuizPool({
+      key: "zero-progress-priority",
+      seed: "zero-progress-priority",
+      cards: cards.map((card, index) => ({
+        cardId: card.id,
+        status: "active" as const,
+        correctCount: index < 2 ? 0 : 1,
+        addedAt: "2026-01-01T00:00:00.000Z",
+      })),
+      studyByCardId: {
+        [zeroProgressCards[0]!.id]: { lastStudiedAt: "2026-11-20T10:00:00.000Z", familiarityLevel: 0, nextReviewAt: null },
+        [zeroProgressCards[1]!.id]: { lastStudiedAt: "2026-11-20T11:00:00.000Z", familiarityLevel: 0, nextReviewAt: null },
+        [progressedCards[0]!.id]: { lastStudiedAt: "2026-11-25T10:00:00.000Z", familiarityLevel: 0, nextReviewAt: null },
+        [progressedCards[1]!.id]: { lastStudiedAt: "2026-11-25T11:00:00.000Z", familiarityLevel: 0, nextReviewAt: null },
+      },
+      customCards: [],
+      language: "en",
+      mode: "active",
+      locale: "en",
+      normalQuestionType: "text",
+      bonusAfterEachNormalQuestion: false,
+    });
+    const selectedCards = buildPreparedQuizDeck(pool, {
+      targetRegularCount: 2,
+      sessionId: "zero-progress-priority-session",
+      hasFixedQuestionType: true,
+      bonusAfterEachNormalQuestion: false,
+      includeBonusQuestions: false,
+    }).items.map((item) => item.card.id);
+
+    expect(new Set(selectedCards)).toEqual(new Set(zeroProgressCards.map((card) => card.id)));
   });
 
   it("includes only learned cards whose local review time is due", async () => {

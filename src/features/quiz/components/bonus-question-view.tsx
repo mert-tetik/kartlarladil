@@ -1204,16 +1204,24 @@ export function EasyLearningMatchingView({
   question,
   language,
   onComplete,
+  enterWithCss = false,
 }: {
   question: MatchingBonusQuestion;
   language: LanguageCode;
   onComplete: (outcomes: Array<{ termId: string; meaningId: string; correct: boolean }>) => void;
+  enterWithCss?: boolean;
 }) {
   const { locale } = useLocale();
   const copy = getBonusCopy(locale);
 
   return (
-    <div className="animate-screen-pop flex w-full max-w-2xl flex-col items-center gap-5 px-3 py-4 text-foreground" data-easy-learning-matching-screen>
+    <div
+      className={cn(
+        enterWithCss && "quiz-flow-enter-right",
+        "flex w-full max-w-2xl flex-col items-center gap-5 px-3 py-4 text-foreground",
+      )}
+      data-easy-learning-matching-screen
+    >
       <h2 className={cn("text-center text-3xl font-semibold text-white sm:text-4xl", canUseSuperWater(locale) && "font-super-water")}>
         {formatSuperWaterText(locale, copy.matchingTitle)}
       </h2>

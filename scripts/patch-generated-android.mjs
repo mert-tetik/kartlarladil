@@ -150,7 +150,7 @@ android {
 
         resValue "string", "appName", "FoxiesDeck"
         resValue "string", "launcherName", "FoxiesDeck"
-        resValue "string", "launchUrl", "https://${quoteGroovy(host)}/"
+        resValue "string", "launchUrl", "https://${quoteGroovy(host)}/native-launch"
         resValue "string", "hostName", "${quoteGroovy(host)}"
 ${metaResValues}
     }

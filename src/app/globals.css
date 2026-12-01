@@ -2096,6 +2096,15 @@ html[data-quiz-flow-reverse-transition="true"] .quiz-flow-enter-right {
   inset: 0 !important;
 }
 
+/* The easy-learning matching screen is normally centered by its live flex
+   stage. Its detached fallback snapshot fills the viewport while sliding, so
+   keep the same centered composition instead of letting it jump to the top. */
+.quiz-transition-fallback-old[data-easy-learning-matching-screen] {
+  align-items: center !important;
+  justify-content: center !important;
+  max-width: none !important;
+}
+
 .quiz-transition-fallback-old[data-quiz-transition-fallback-count] {
   inset: 0 !important;
   height: 100dvh !important;

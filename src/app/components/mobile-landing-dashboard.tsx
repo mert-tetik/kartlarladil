@@ -124,15 +124,17 @@ type LandingEmptyActionsTestVariant = "active" | "learned";
 export function MobileLandingDashboard() {
   const { mode: themeMode } = useTheme();
   const isTutorialVisible = useTutorialStore(isTutorialVisibleState);
+  const pathname = usePathname();
 
   useEffect(() => {
+    if (pathname === "/native-launch") return;
+
     preloadDayStreakFrames(themeMode);
     preloadQuizCountSelectionFrames();
     preloadQuizPresentationSelectionImages();
-  }, [themeMode]);
+  }, [pathname, themeMode]);
 
   const router = useRouter();
-  const pathname = usePathname();
   const searchParams = useSearchParams();
   const landingEmptyActionsTestParam = searchParams.get(LANDING_EMPTY_ACTIONS_TEST_PARAM);
   const isLandingEmptyActionsTest = ["1", "true", "active", "learned"].includes(

@@ -6,6 +6,7 @@ import { MissionListContent } from "@/features/missions/components/mission-list-
 import { QUIZ_END_ACTION_TAP_GUARD_GRACE_MS } from "@/features/quiz/quiz-end-triple-tap";
 import { canUseSuperWater, formatSuperWaterText } from "@/lib/super-water";
 import { cn } from "@/lib/utils";
+import { vibrate } from "@/lib/vibration";
 
 const QUIZ_FLOW_TRANSITION_MS = 360;
 const QUIZ_FLOW_TRANSITION_FAILSAFE_MS = 520;
@@ -29,7 +30,7 @@ export function QuizMissionRewardsView({
   const t = useT();
   const { locale } = useLocale();
   const [exiting, setExiting] = useState(false);
-  const [pending, setPending] = useState(false);
+  const [continueBlocked, setContinueBlocked] = useState(false);
   const [missionCardTapGuardActive, setMissionCardTapGuardActive] = useState(false);
   const continueConsumedRef = useRef(false);
   const onContinueRef = useRef(onContinue);
@@ -122,9 +123,10 @@ export function QuizMissionRewardsView({
   }, [exiting, visible]);
 
   function handleContinue() {
-    if (pending || continueConsumedRef.current) return;
+    if (continueBlocked || continueConsumedRef.current) return;
     continueConsumedRef.current = true;
     onActionPress();
+    vibrate("firm-tap");
     setExiting(true);
   }
 
@@ -133,6 +135,7 @@ export function QuizMissionRewardsView({
       data-quiz-mission-rewards
       data-quiz-end-triple-tap-screen
       data-mission-tap-guard-active={missionCardTapGuardActive ? "true" : "false"}
+      data-continue-blocked={continueBlocked ? "true" : "false"}
       data-transition-state={!visible ? "hidden" : exiting ? "exiting" : "entering"}
       aria-hidden={!visible}
       className={cn(
@@ -165,7 +168,7 @@ export function QuizMissionRewardsView({
           visible={visible}
           redirectWhenSignedOut={false}
           onInitialClaimableAvailabilityResolved={onInitialClaimableAvailabilityResolved}
-          onPendingChange={setPending}
+          onContinueBlockedChange={setContinueBlocked}
         />
       </div>
 
@@ -179,7 +182,8 @@ export function QuizMissionRewardsView({
           data-quiz-mission-rewards-continue
           data-quiz-end-continue
           data-tap-vibration="firm"
-          disabled={pending || exiting}
+          data-no-tap-vibrate
+          disabled={continueBlocked || exiting}
           onClick={handleContinue}
           className={cn(
             "pointer-events-auto mx-auto block h-14 w-full max-w-md rounded-2xl bg-brand px-5 text-lg font-bold uppercase text-brand-foreground shadow-[0_6px_0_var(--brand-hover)] transition-[opacity,transform] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] active:translate-y-1 active:shadow-[0_2px_0_var(--brand-hover)] disabled:pointer-events-none disabled:opacity-60 sm:h-16",

@@ -3,11 +3,16 @@ import type { ComponentProps } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { QUIZ_END_ACTION_TAP_GUARD_GRACE_MS } from "@/features/quiz/quiz-end-triple-tap";
 import { LocaleProvider } from "@/i18n/locale-provider";
+import { playSoundEffect } from "@/lib/sound-effects";
+import { vibrate } from "@/lib/vibration";
 import { QuizMissionRewardsView } from "./quiz-mission-rewards-view";
+
+vi.mock("@/lib/sound-effects", () => ({ playSoundEffect: vi.fn() }));
+vi.mock("@/lib/vibration", () => ({ vibrate: vi.fn() }));
 
 vi.mock("@/features/missions/components/mission-list-content", () => ({
   MissionListContent: (props: Record<string, unknown>) => {
-    const onPendingChange = props.onPendingChange as ((pending: boolean) => void) | undefined;
+    const onContinueBlockedChange = props.onContinueBlockedChange as ((blocked: boolean) => void) | undefined;
 
     return (
       <div
@@ -17,8 +22,9 @@ vi.mock("@/features/missions/components/mission-list-content", () => ({
         data-claimable-first={String(props.claimableFirst)}
         data-visible={String(props.visible)}
       >
-        <button type="button" onClick={() => onPendingChange?.(true)}>Claim test reward</button>
-        <button type="button" onClick={() => onPendingChange?.(false)}>Finish test reward</button>
+        <button type="button" onClick={() => onContinueBlockedChange?.(false)}>Start point/gem scatter</button>
+        <button type="button" onClick={() => onContinueBlockedChange?.(true)}>Start chest opening</button>
+        <button type="button" onClick={() => onContinueBlockedChange?.(false)}>Finish chest opening</button>
       </div>
     );
   },
@@ -39,9 +45,11 @@ afterEach(() => {
 });
 
 function renderMissionRewards(props?: Partial<ComponentProps<typeof QuizMissionRewardsView>>) {
+  vi.mocked(playSoundEffect).mockClear();
+  vi.mocked(vibrate).mockClear();
   const onInitialClaimableAvailabilityResolved = vi.fn();
   const onContinue = vi.fn();
-  const onActionPress = vi.fn();
+  const onActionPress = vi.fn(() => playSoundEffect("result-action-press"));
 
   render(
     <LocaleProvider initialLocale="en">
@@ -141,14 +149,19 @@ describe("QuizMissionRewardsView", () => {
     vi.useFakeTimers();
     const continueButton = screen.getByRole("button", { name: "Continue" });
 
-    fireEvent.click(screen.getByRole("button", { name: "Claim test reward" }));
+    fireEvent.click(screen.getByRole("button", { name: "Start point/gem scatter" }));
+    expect(continueButton).toBeEnabled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Start chest opening" }));
     expect(continueButton).toBeDisabled();
 
-    fireEvent.click(screen.getByRole("button", { name: "Finish test reward" }));
+    fireEvent.click(screen.getByRole("button", { name: "Finish chest opening" }));
     expect(continueButton).toBeEnabled();
     fireEvent.click(continueButton);
 
     expect(onActionPress).toHaveBeenCalledOnce();
+    expect(playSoundEffect).toHaveBeenCalledExactlyOnceWith("result-action-press");
+    expect(vibrate).toHaveBeenCalledExactlyOnceWith("firm-tap");
     expect(root).toHaveAttribute("data-transition-state", "exiting");
     expect(root).not.toHaveClass("quiz-flow-enter-right", "quiz-flow-exit-left");
     expect(animateMock).toHaveBeenCalledTimes(6);

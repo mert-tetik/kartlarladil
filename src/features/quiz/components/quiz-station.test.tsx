@@ -677,7 +677,14 @@ describe("ResultView medal stages", () => {
       const missionScreen = document.querySelector<HTMLElement>("[data-quiz-mission-rewards]");
       const missionContinue = document.querySelector<HTMLButtonElement>("[data-quiz-mission-rewards-continue]");
       if (missionScreen?.dataset.transitionState !== "hidden" && missionContinue) {
+        vi.mocked(playSoundEffect).mockClear();
+        vi.mocked(vibrate).mockClear();
         fireEvent.click(missionContinue);
+        expect(playSoundEffect).toHaveBeenCalledExactlyOnceWith(
+          "result-action-press",
+          expect.objectContaining({ playbackRate: expect.any(Number) }),
+        );
+        expect(vibrate).toHaveBeenCalledExactlyOnceWith("firm-tap");
         continue;
       }
 
@@ -1475,6 +1482,10 @@ describe("QuizStation rank-up flow", () => {
       { timeout: 6_000 },
     );
     expect(document.querySelector('[data-quiz-card-term="' + nextTerm + '"]')).not.toBeInTheDocument();
+
+    const rankUpDialog = screen.getByRole("dialog", { name: /RÃ¼tbe|rank/i });
+    expect(rankUpDialog).not.toHaveAttribute("data-no-quiz-fast-forward");
+    expect(rankUpDialog).toHaveAttribute("data-quiz-end-triple-tap-screen");
 
     const continueButton = await screen.findByRole("button", { name: /Devam|continue/i }, { timeout: 5_000 });
     fireEvent.click(continueButton);
@@ -2823,6 +2834,8 @@ describe("QuizStation practice presentation", () => {
       expect(document.querySelector("[data-easy-learning-matching-screen]")).toBeInTheDocument();
       expect(document.querySelectorAll("[data-bonus-term]")).toHaveLength(5);
     }, { timeout: 5_000 });
+    expect(document.querySelector("[data-easy-learning-matching-screen]"))
+      .toHaveClass("quiz-flow-enter-right");
     expect(useInventoryStore.getState().cards.every((card) => card.correctCount === 1)).toBe(true);
 
     const pairIds = Array.from(document.querySelectorAll<HTMLElement>("[data-bonus-term]"))
@@ -2834,7 +2847,12 @@ describe("QuizStation practice presentation", () => {
     }
 
     await waitFor(() => {
-      expect(document.querySelector("[data-quiz-celebration]")).toBeInTheDocument();
+      expect(document.querySelector("[data-quiz-transition-fallback-old][data-easy-learning-matching-screen]"))
+        .toBeInTheDocument();
+      expect(document.querySelector("[data-quiz-celebration]"))
+        .toHaveClass("quiz-flow-enter-right");
+    }, { timeout: 5_000 });
+    await waitFor(() => {
       expect(useInventoryStore.getState().cards.every((card) => card.status === "learned")).toBe(true);
     }, { timeout: 5_000 });
 

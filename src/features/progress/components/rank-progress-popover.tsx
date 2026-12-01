@@ -395,6 +395,7 @@ export function RankUpMenu({
   zIndex = 50,
   firmCloseVibration = false,
   enableQuizEndTripleTapContinue = false,
+  disableRapidScreenSkip = false,
 }: {
   rank: RankDefinition;
   fromRank?: RankDefinition;
@@ -403,6 +404,7 @@ export function RankUpMenu({
   zIndex?: number;
   firmCloseVibration?: boolean;
   enableQuizEndTripleTapContinue?: boolean;
+  disableRapidScreenSkip?: boolean;
 }) {
   const { locale } = useLocale();
   const t = useT();
@@ -574,6 +576,7 @@ export function RankUpMenu({
       role="dialog"
       aria-label={t("rank.up")}
       className={cn("rank-up-menu fixed inset-0 z-50 flex", closing && "rank-up-menu--closing")}
+      data-no-quiz-fast-forward={disableRapidScreenSkip ? "" : undefined}
       data-quiz-end-triple-tap-screen={enableQuizEndTripleTapContinue ? "" : undefined}
       onPointerDown={handleReveal}
       onClick={handleTripleTapContinue}
@@ -632,7 +635,7 @@ export function RankUpMenu({
         <div
           className="relative z-10 flex min-h-full w-full items-center justify-center lg:p-4"
           onMouseDown={(event) => {
-            if (event.target === event.currentTarget) {
+            if (!disableRapidScreenSkip && event.target === event.currentTarget) {
               handleClose();
             }
           }}

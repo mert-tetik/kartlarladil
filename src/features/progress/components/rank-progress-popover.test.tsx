@@ -3,7 +3,7 @@ import { act } from "react";
 import type { ReactElement } from "react";
 import { vi } from "vitest";
 import { EMPTY_PROGRESS_STATS, RANKS, getNextRankProgress } from "@/features/progress/progress-stats";
-import { RankProgressPopover } from "@/features/progress/components/rank-progress-popover";
+import { RankProgressPopover, RankUpMenu } from "@/features/progress/components/rank-progress-popover";
 import { setQuizRankUpDeferred } from "@/features/progress/rank-up-flow";
 import { useTutorialStore } from "@/features/tutorial/tutorial-store";
 import { LocaleProvider } from "@/i18n/locale-provider";
@@ -169,6 +169,46 @@ describe("RankProgressPopover", () => {
       vi.advanceTimersByTime(520);
     });
     expect(screen.queryByRole("dialog", { name: /Rütbe atlad/ })).not.toBeInTheDocument();
+  });
+
+  it("keeps the quiz-end rank-up screen open through rapid taps but allows Continue", () => {
+    vi.useFakeTimers();
+    const onClose = vi.fn();
+
+    renderRank(
+      <RankUpMenu
+        rank={RANKS[1]!}
+        fromRank={RANKS[0]!}
+        disableRapidScreenSkip
+        onClose={onClose}
+      />,
+    );
+
+    const rankUpDialog = screen.getByRole("dialog", { name: /R.tbe|rank/i });
+    expect(rankUpDialog).toHaveAttribute("data-no-quiz-fast-forward");
+    expect(rankUpDialog).not.toHaveAttribute("data-quiz-end-triple-tap-screen");
+
+    fireEvent.pointerDown(rankUpDialog);
+    const blankScreenArea = rankUpDialog.querySelector(".rank-up-foreground > div");
+    expect(blankScreenArea).not.toBeNull();
+    fireEvent.mouseDown(blankScreenArea!);
+    fireEvent.click(rankUpDialog, { detail: 1 });
+    fireEvent.click(rankUpDialog, { detail: 2 });
+    fireEvent.click(rankUpDialog, { detail: 3 });
+
+    expect(rankUpDialog).toBeInTheDocument();
+    expect(rankUpDialog).not.toHaveClass("rank-up-menu--closing");
+    expect(onClose).not.toHaveBeenCalled();
+
+    fireEvent.click(within(rankUpDialog).getByRole("button"));
+    expect(rankUpDialog).toHaveClass("rank-up-menu--closing");
+
+    act(() => {
+      vi.advanceTimersByTime(1140);
+    });
+
+    expect(onClose).toHaveBeenCalledOnce();
+    expect(rankUpDialog).toHaveClass("rank-up-menu--closing");
   });
 
   it("defers the rank-up menu until the landing tutorial has finished", () => {

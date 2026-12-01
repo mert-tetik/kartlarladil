@@ -4,6 +4,7 @@ import type { GemBalances } from "@/features/gems/gem-types";
 import {
   completeMissionRewardAnimation,
   enqueueMissionRewardAnimation,
+  hasBlockingMissionRewardAnimation,
   getActiveMissionRewardAnimations,
   getMissionRewardOverlayModes,
   removeMissionRewardAnimation,
@@ -14,6 +15,19 @@ const points = (missionId: string) => ({ missionId, kind: "points" as const, amo
 const gems = (missionId: string) => ({ missionId, kind: "gems" as const, gemType: "green" as const, amount: 4 });
 
 describe("mission reward animation queue", () => {
+  it("does not block quiz continuation for point or gem scatters, but blocks an opening chest", () => {
+    expect(hasBlockingMissionRewardAnimation([enqueueMissionRewardAnimation([], points("points"))[0]!])).toBe(false);
+    expect(hasBlockingMissionRewardAnimation([enqueueMissionRewardAnimation([], gems("gems"))[0]!])).toBe(false);
+
+    const chestQueue = enqueueMissionRewardAnimation([], {
+      missionId: "chest",
+      kind: "chest",
+      tier: CHEST_TIERS[0],
+    });
+    expect(hasBlockingMissionRewardAnimation(chestQueue)).toBe(true);
+    expect(hasBlockingMissionRewardAnimation(completeMissionRewardAnimation(chestQueue, "chest"))).toBe(false);
+  });
+
   it("starts every points scatter immediately instead of waiting for the previous flight", () => {
     let queue = enqueueMissionRewardAnimation([], points("first"));
     queue = enqueueMissionRewardAnimation(queue, points("second"));

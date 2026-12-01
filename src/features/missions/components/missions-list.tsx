@@ -33,6 +33,7 @@ import { MissionDetailsOverlay, type MissionDetailsData } from "./mission-detail
 import {
   completeMissionRewardAnimation,
   enqueueMissionRewardAnimation,
+  hasBlockingMissionRewardAnimation,
   getMissionRewardOverlayModes,
   removeMissionRewardAnimation,
   settleMissionRewardAnimation,
@@ -54,7 +55,7 @@ export interface MissionsListProps {
   visible?: boolean;
   redirectWhenSignedOut?: boolean;
   onInitialClaimableAvailabilityResolved?: (hasClaimableMissions: boolean) => void;
-  onPendingChange?: (pending: boolean) => void;
+  onContinueBlockedChange?: (blocked: boolean) => void;
 }
 
 export function MissionsList({
@@ -63,7 +64,7 @@ export function MissionsList({
   visible = true,
   redirectWhenSignedOut = true,
   onInitialClaimableAvailabilityResolved,
-  onPendingChange,
+  onContinueBlockedChange,
 }: MissionsListProps) {
   const t = useT();
   const router = useRouter();
@@ -283,13 +284,11 @@ export function MissionsList({
     setRewardQueue((queue) => completeMissionRewardAnimation(queue, missionId));
   }, []);
 
-  const hasPendingRewards = rewardQueue.length > 0 || (
-    Boolean(user) && pendingClaimOwnerId === user?.id && pendingClaimIds.size > 0
-  );
+  const hasBlockingRewardAnimation = hasBlockingMissionRewardAnimation(rewardQueue);
 
   useEffect(() => {
-    onPendingChange?.(hasPendingRewards);
-  }, [hasPendingRewards, onPendingChange]);
+    onContinueBlockedChange?.(hasBlockingRewardAnimation);
+  }, [hasBlockingRewardAnimation, onContinueBlockedChange]);
 
   if (!user) {
     return null;

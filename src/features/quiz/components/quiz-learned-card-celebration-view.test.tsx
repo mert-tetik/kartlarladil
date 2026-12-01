@@ -69,6 +69,31 @@ function completePointScatter() {
   act(() => vi.advanceTimersByTime(500));
 }
 
+function installRunningRotationAnimation() {
+  let resolveFinished!: (animation: Animation) => void;
+  const finished = new Promise<Animation>((resolve) => {
+    resolveFinished = resolve;
+  });
+  const animation = {
+    playState: "running",
+    playbackRate: 1,
+    finished,
+    updatePlaybackRate: vi.fn((rate: number) => {
+      animation.playbackRate = rate;
+    }),
+  } as unknown as Animation;
+  const flipElement = document.querySelector<HTMLElement>(".animate-quiz-card-continuous-two-turn")!;
+  Object.defineProperty(flipElement, "getAnimations", {
+    configurable: true,
+    value: () => [animation],
+  });
+
+  return {
+    animation,
+    finish: () => resolveFinished(animation),
+  };
+}
+
 describe("learned-card celebration fast-forward", () => {
   beforeEach(() => {
     scatterState.fastForwardSignal = 0;
@@ -82,35 +107,29 @@ describe("learned-card celebration fast-forward", () => {
     vi.useRealTimers();
   });
 
-  it("fast-forwards the reward scatter, waits on the celebration, then continues on a second double tap", () => {
+  it("one double tap speeds up the scatter and rotation, then transitions as soon as rotation ends", async () => {
     const { onContinue } = renderCelebration();
     const surface = document.querySelector<HTMLElement>("[data-quiz-celebration]")!;
 
     tap(surface);
+    const rotation = installRunningRotationAnimation();
     doubleTap(surface);
 
     expect(scatterState.fastForwardSignal).toBe(1);
     expect(surface).toHaveAttribute("data-quiz-celebration-fast-forwarded", "true");
-
-    completePointScatter();
+    expect(rotation.animation.updatePlaybackRate).toHaveBeenCalledWith(2);
     expect(onContinue).not.toHaveBeenCalled();
 
-    doubleTap(surface);
-    expect(onContinue).toHaveBeenCalledTimes(1);
-  });
-
-  it("queues the second double tap until the reward scatter and HUD pulse finish", () => {
-    const { onContinue } = renderCelebration();
-    const surface = document.querySelector<HTMLElement>("[data-quiz-celebration]")!;
-
-    tap(surface);
-    doubleTap(surface);
-    doubleTap(surface);
-
-    expect(scatterState.fastForwardSignal).toBe(1);
+    act(() => {
+      scatterState.onPointsArrive?.(50);
+      scatterState.onPointsComplete?.();
+    });
     expect(onContinue).not.toHaveBeenCalled();
 
-    completePointScatter();
+    await act(async () => {
+      rotation.finish();
+      await rotation.animation.finished;
+    });
     expect(onContinue).toHaveBeenCalledTimes(1);
   });
 

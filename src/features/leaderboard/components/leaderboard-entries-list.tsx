@@ -67,7 +67,7 @@ export function LeaderboardEntriesList({
           <div className="space-y-2">
             <p
               className={cn(
-                "text-3xl font-semibold leading-tight text-foreground sm:text-4xl",
+                "text-3xl font-semibold leading-tight text-black sm:text-4xl",
                 canUseSuperWater(locale) && "font-super-water",
               )}
             >
@@ -75,7 +75,7 @@ export function LeaderboardEntriesList({
             </p>
             <p
               className={cn(
-                "text-lg font-medium leading-7 text-white sm:text-xl",
+                "text-lg font-medium leading-7 text-black sm:text-xl",
                 canUseSuperWater(locale) && "font-super-water",
               )}
             >

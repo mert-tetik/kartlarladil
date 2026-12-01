@@ -12,7 +12,7 @@ const EMPTY_SNAPSHOT: QuizDeckAdditionScheduleSnapshot = {
   lastQuizWasScheduled: false,
 };
 
-/** Schedules quiz #2, #5, #8… once per browser-tab session. */
+/** Schedules every even-numbered quiz once per browser-tab session. */
 export function isQuizDeckAdditionScheduled(
   sessionId: string,
   storage: Pick<Storage, "getItem" | "setItem">,
@@ -42,7 +42,7 @@ export function isQuizDeckAdditionScheduled(
   }
 
   const completedQuizCount = snapshot.completedQuizCount + 1;
-  const scheduled = completedQuizCount % 3 === 2;
+  const scheduled = completedQuizCount % 2 === 0;
   const nextSnapshot: QuizDeckAdditionScheduleSnapshot = {
     completedQuizCount,
     lastQuizSessionId: normalizedSessionId,

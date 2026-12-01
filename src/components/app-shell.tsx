@@ -11,6 +11,7 @@ import { RouteTransitionProvider } from "@/components/route-transition-provider"
 import { SiteFooter } from "@/components/site-footer";
 import { ThemeProvider } from "@/components/theme-provider";
 import { TwaAnalyticsProvider } from "@/components/twa-analytics-provider";
+import { AppVisualTestOverlayGate } from "@/components/app-visual-test-overlay-gate";
 import { AuthSessionProvider } from "@/features/auth/auth-client";
 import { MobileAuthGateway } from "@/features/auth/components/mobile-auth-gateway";
 import { NativeGoogleAuthCallback } from "@/features/auth/components/native-google-auth-callback";
@@ -20,8 +21,6 @@ import { LeaderboardOverlayProvider } from "@/features/leaderboard/components/le
 import { AskOverlayProvider } from "@/features/ask/components/ask-overlay-provider";
 import { PushNotificationsProvider } from "@/features/push/components/push-notifications-provider";
 import { ProgressStatsProvider } from "@/features/progress/progress-client";
-import { RankUpTestOverlay } from "@/features/progress/components/rank-up-test-overlay";
-import { ChestOpeningTestOverlay } from "@/features/quiz/components/chest-opening-test-overlay";
 import { QuizPoolAuthBoundary } from "@/features/quiz/components/quiz-pool-auth-boundary";
 import { SubscriptionProvider } from "@/features/subscriptions/subscription-client";
 import { LandingTutorial } from "@/features/tutorial/landing-tutorial";
@@ -88,8 +87,7 @@ export function AppShell({
                           <AskOverlayProvider>
                             <div className="flex min-h-screen flex-col bg-background text-foreground">
                               <AppNavigation user={user} />
-                              {user ? null : <RankUpTestOverlay />}
-                              <ChestOpeningTestOverlay />
+                              <AppVisualTestOverlayGate />
                               <MobileAuthGateway countryCode={onboardingCountryCode} />
                               <NativeGoogleAuthCallback />
                               <PostPracticeLeaderboardConsentGate />

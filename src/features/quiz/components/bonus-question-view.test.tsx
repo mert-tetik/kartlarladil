@@ -42,6 +42,23 @@ describe("BonusQuestionView", () => {
     ],
   };
 
+  it("uses the horizontal quiz entrance without stacking a screen-pop transform", () => {
+    const { container } = render(
+      <LocaleProvider initialLocale="en">
+        <EasyLearningMatchingView
+          question={matchingQuestion}
+          language="en"
+          enterWithCss
+          onComplete={vi.fn()}
+        />
+      </LocaleProvider>,
+    );
+
+    const screen = container.querySelector("[data-easy-learning-matching-screen]");
+    expect(screen).toHaveClass("quiz-flow-enter-right");
+    expect(screen).not.toHaveClass("animate-screen-pop");
+  });
+
   it("keeps a wrong easy-learning match wrong while allowing the remaining cards to finish", async () => {
     const question = {
       ...matchingQuestion,

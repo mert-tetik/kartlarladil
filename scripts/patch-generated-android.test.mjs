@@ -284,6 +284,7 @@ describe("reproducible Android Firebase bootstrap", () => {
       expect(patchedGradle).toContain("implementation 'com.facebook.android:facebook-core:19.0.1'");
       expect(patchedGradle).toContain("implementation 'androidx.webkit:webkit:1.17.1'");
       expect(patchedGradle).toContain('resValue "string", "meta_analytics_enabled", "false"');
+      expect(patchedGradle).toContain('resValue "string", "launchUrl", "https://www.foxiesdeck.com/native-launch"');
       expect(fs.readFileSync(path.join(projectDir, "build.gradle"), "utf8")).toContain("mavenCentral()");
       expect(patchedManifest).toContain('android:name="com.example.app.Application"');
       expect(patchedManifest).toContain('android:name="com.example.app.NativeAnalyticsReceiver"');

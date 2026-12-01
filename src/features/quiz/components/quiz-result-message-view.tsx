@@ -101,51 +101,55 @@ export function QuizResultMessageView({
       data-quiz-end-triple-tap-screen
     >
       <div
-        className="pointer-events-none absolute inset-x-3 top-[calc(env(safe-area-inset-top)+0.75rem)] z-10 mx-auto flex max-w-4xl flex-col items-center gap-1 text-center"
-        data-quiz-result-count-summary
-        data-testid="quiz-result-count-summary"
+        className="pointer-events-auto h-full min-h-0 w-full overflow-y-auto overscroll-contain pb-24"
+        data-quiz-result-scroll-content
       >
-        <p
-          className={cn(
-            "w-full max-w-full break-words text-[clamp(1.15rem,6.2vw,2rem)] font-bold leading-tight [overflow-wrap:anywhere]",
-            canUseSuperWater(locale) && "font-super-water",
-            "text-sky-400",
-          )}
-          data-quiz-result-count-copy="learned"
-        >
-          {formatSuperWaterUppercaseText(locale, learnedCountTitle)}
-        </p>
-        <p
-          className={cn(
-            "w-full max-w-full break-words text-[clamp(1.15rem,6.2vw,2rem)] font-bold leading-tight [overflow-wrap:anywhere]",
-            canUseSuperWater(locale) && "font-super-water",
-            "text-emerald-400",
-          )}
-          data-quiz-result-count-copy="advanced"
-        >
-          {formatSuperWaterUppercaseText(locale, advancedCountTitle)}
-        </p>
-      </div>
-
-      <div className="pointer-events-auto h-full min-h-0 w-full overflow-y-auto overscroll-contain pb-24">
-        <div className="mx-auto flex min-h-full w-full max-w-4xl flex-col justify-center gap-8 p-4 pt-20 sm:p-6 sm:pt-24">
-          <AchievementCardSection
-            title={t("quiz.resultLearnedLabel")}
-            cards={learnedCards}
-            tone="learned"
-            reveal={cardsVisible}
-            exiting={exiting}
-            staggerOffsetMs={0}
-          />
-          <AchievementCardSection
-            title={t("quiz.resultAdvancedLabel")}
-            cards={advancedCards}
-            tone="advanced"
-            progressByCardId={advancedCardProgress}
-            reveal={cardsVisible}
-            exiting={exiting}
-            staggerOffsetMs={learnedCards.length > 0 ? 850 : 0}
-          />
+        <div className="mx-auto flex min-h-full w-full max-w-4xl flex-col justify-center gap-8 p-4 sm:p-6">
+          <section className="flex flex-col gap-2" data-quiz-result-category="learned">
+            <p
+              className={cn(
+                "w-full max-w-full break-words text-center text-[clamp(1.15rem,6.2vw,2rem)] font-bold leading-tight [overflow-wrap:anywhere]",
+                canUseSuperWater(locale) && "font-super-water",
+                "text-sky-400",
+              )}
+              data-quiz-result-count-copy="learned"
+            >
+              {formatSuperWaterUppercaseText(locale, learnedCountTitle)}
+            </p>
+            {learnedCards.length > 0 ? (
+              <AchievementCardSection
+                title={t("quiz.resultLearnedLabel")}
+                cards={learnedCards}
+                tone="learned"
+                reveal={cardsVisible}
+                exiting={exiting}
+                staggerOffsetMs={0}
+              />
+            ) : null}
+          </section>
+          <section className="flex flex-col gap-2" data-quiz-result-category="advanced">
+            <p
+              className={cn(
+                "w-full max-w-full break-words text-center text-[clamp(1.15rem,6.2vw,2rem)] font-bold leading-tight [overflow-wrap:anywhere]",
+                canUseSuperWater(locale) && "font-super-water",
+                "text-emerald-400",
+              )}
+              data-quiz-result-count-copy="advanced"
+            >
+              {formatSuperWaterUppercaseText(locale, advancedCountTitle)}
+            </p>
+            {advancedCards.length > 0 ? (
+              <AchievementCardSection
+                title={t("quiz.resultAdvancedLabel")}
+                cards={advancedCards}
+                tone="advanced"
+                progressByCardId={advancedCardProgress}
+                reveal={cardsVisible}
+                exiting={exiting}
+                staggerOffsetMs={learnedCards.length > 0 ? 850 : 0}
+              />
+            ) : null}
+          </section>
         </div>
       </div>
 
