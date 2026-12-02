@@ -16,6 +16,9 @@ import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.text.InputType;
+import android.text.Layout;
+import android.text.StaticLayout;
+import android.text.TextPaint;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -28,6 +31,8 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+
+import androidx.core.graphics.PathParser;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -86,6 +91,19 @@ public final class NativeEntryView extends FrameLayout {
     private String selectedLearningLanguage = "es";
     private int selectedProfilePicture;
     private boolean emailRegister;
+    private boolean emailMode;
+    private final String[] introTierOrder = {"A1", "A2", "B1"};
+    private int introFocusIndex = 1;
+    private FrameLayout introCardStage;
+    private final Runnable introRotationRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (introCardStage == null || !isShown()) return;
+            introFocusIndex = (introFocusIndex + 1) % introTierOrder.length;
+            renderIntroCards();
+            postDelayed(this, 2_600L);
+        }
+    };
 
     public NativeEntryView(Context context, NativeEntryCopy copy, Listener listener) {
         super(context);
@@ -151,7 +169,8 @@ public final class NativeEntryView extends FrameLayout {
             onboardingStep = 0;
             showOnboarding();
         } else if ("auth".equals(state)) {
-            emailRegister = false;
+            emailRegister = registerFlow;
+            emailMode = false;
             showAuth();
         } else {
             showIntro();
@@ -159,6 +178,12 @@ public final class NativeEntryView extends FrameLayout {
     }
 
     public void setRegistrationFlow(boolean registration) {
+        registerFlow = registration;
+        emailRegister = registration;
+        emailMode = false;
+    }
+
+    public void setRegistrationMode(boolean registration) {
         registerFlow = registration;
         emailRegister = registration;
     }
@@ -182,9 +207,10 @@ public final class NativeEntryView extends FrameLayout {
         cardStage.setClipChildren(false);
         cardStage.setMinimumHeight(dp(248));
         root.addView(cardStage, new LinearLayout.LayoutParams(-1, 0, 1f));
-        addIntroCard(cardStage, "house", "ev", "A1", BLUE, -10f);
-        addIntroCard(cardStage, "choose", "seçmek", "A2", Color.rgb(62, 190, 202), 1f);
-        addIntroCard(cardStage, "achieve", "başarmak", "B1", PURPLE, 10f);
+        introCardStage = cardStage;
+        introFocusIndex = (int) (System.currentTimeMillis() % introTierOrder.length);
+        renderIntroCards();
+        postDelayed(introRotationRunnable, 2_600L);
 
         TextView title = text(copy.get(uiLocale, "auth.intro.title"), 30, Color.rgb(0, 0, 0), true);
         if (superWaterTypeface != null && canUseSuperWater(uiLocale)) title.setTypeface(superWaterTypeface);
@@ -199,7 +225,9 @@ public final class NativeEntryView extends FrameLayout {
             listener.onNativeEvent("native_tutorial_started");
             listener.onIntroStart();
         });
-        root.addView(start, fullButton(0));
+        LinearLayout.LayoutParams startParams = fullButton(0);
+        startParams.width = buttonWidth();
+        root.addView(depthButton(start, darken(CARD_A1)), startParams);
 
         FrameLayout eyeStage = new FrameLayout(getContext());
         eyeStage.setClipChildren(false);
@@ -208,7 +236,7 @@ public final class NativeEntryView extends FrameLayout {
         FrameLayout.LayoutParams circleParams = new FrameLayout.LayoutParams(dp(1200), dp(1200), Gravity.TOP | Gravity.CENTER_HORIZONTAL);
         circleParams.topMargin = dp(30);
         eyeStage.addView(orangeCircle, circleParams);
-        ImageView eyes = image(R.drawable.native_intro_eyes, ImageView.ScaleType.CENTER_INSIDE);
+        BlinkingEyesView eyes = new BlinkingEyesView(getContext());
         FrameLayout.LayoutParams eyesParams = new FrameLayout.LayoutParams(dp(312), dp(195), Gravity.TOP | Gravity.CENTER_HORIZONTAL);
         eyesParams.topMargin = dp(30);
         eyeStage.addView(eyes, eyesParams);
@@ -225,7 +253,7 @@ public final class NativeEntryView extends FrameLayout {
         addView(root, matchParent());
 
         FrameLayout visual = new FrameLayout(getContext());
-        ImageView eyes = image(R.drawable.native_intro_eyes, ImageView.ScaleType.CENTER_INSIDE);
+        BlinkingEyesView eyes = new BlinkingEyesView(getContext());
         visual.addView(eyes, new FrameLayout.LayoutParams(-1, dp(205), Gravity.CENTER));
         LinearLayout.LayoutParams visualParams = new LinearLayout.LayoutParams(-1, dp(205));
         visualParams.topMargin = dp(4);
@@ -281,54 +309,105 @@ public final class NativeEntryView extends FrameLayout {
             }
         });
         LinearLayout.LayoutParams buttonParams = fullButton(6);
-        buttonParams.width = (int) (getResources().getDisplayMetrics().widthPixels * 0.92f);
-        panel.addView(continueButton, buttonParams);
+        buttonParams.width = buttonWidth();
+        panel.addView(depthButton(
+                continueButton,
+                darken(onboardingStep == 0 ? GREEN : onboardingStep == 1 ? BLUE : RED)
+        ), buttonParams);
     }
 
     public void showAuth() {
-        clearSurface(DARK_BACKGROUND);
-        listener.onNativeEvent(emailRegister ? "native_register_viewed" : "native_login_viewed");
+        clearSurface(ORANGE);
+        listener.onNativeEvent(emailMode
+                ? (emailRegister ? "native_register_viewed" : "native_login_viewed")
+                : "native_auth_viewed");
+        if (emailMode) showEmailAuth();
+        else showAuthChooser();
+    }
 
-        ScrollView scroll = new ScrollView(getContext());
-        scroll.setFillViewport(true);
-        addView(scroll, matchParent());
-        LinearLayout root = vertical(0, 0, Gravity.CENTER_HORIZONTAL);
-        root.setPadding(dp(24), dp(24), dp(24), dp(16));
-        scroll.addView(root, new ScrollView.LayoutParams(-1, -2));
+    private void showAuthChooser() {
+        FrameLayout root = new FrameLayout(getContext());
+        addView(root, matchParent());
+
+        LinearLayout content = vertical(0, 0, Gravity.CENTER_HORIZONTAL);
+        content.setPadding(dp(24), dp(16), dp(24), dp(16));
+        content.setGravity(Gravity.CENTER_HORIZONTAL);
+        FrameLayout.LayoutParams contentParams = new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER);
+        root.addView(content, contentParams);
 
         ImageView logo = image(R.drawable.native_splash, ImageView.ScaleType.CENTER_INSIDE);
-        root.addView(logo, new LinearLayout.LayoutParams(-1, dp(60)));
+        content.addView(logo, new LinearLayout.LayoutParams(-1, dp(50)));
 
         String welcome = copy.format(uiLocale, "auth.mobile.welcomeDescription", "language", languageName(learningLanguage));
         TextView description = text(welcome, 23, Color.WHITE, true);
         description.setGravity(Gravity.CENTER);
         description.setMaxLines(3);
         LinearLayout.LayoutParams descriptionParams = new LinearLayout.LayoutParams(-1, -2);
-        descriptionParams.topMargin = dp(24);
-        root.addView(description, descriptionParams);
+        descriptionParams.topMargin = dp(22);
+        content.addView(description, descriptionParams);
 
-        TextView google = action(copy.get(uiLocale, emailRegister ? "auth.google.signUp" : "auth.google.signIn"),
-                TEXT, Color.WHITE, Color.WHITE, 56);
+        TextView google = action("G  " + (emailRegister ? copy.get(uiLocale, "auth.google.signUp") : copy.get(uiLocale, "auth.google.signIn")),
+                TEXT, Color.WHITE, Color.TRANSPARENT, 56);
         google.setOnClickListener(view -> listener.onGoogleAuth(emailRegister, buildNextPath()));
-        LinearLayout.LayoutParams googleParams = fullButton(34);
-        root.addView(google, googleParams);
+        LinearLayout.LayoutParams googleParams = fullButton(28);
+        content.addView(google, googleParams);
 
-        TextView separator = text(copy.get(uiLocale, "common.or"), 12, Color.LTGRAY, false);
-        separator.setGravity(Gravity.CENTER);
-        root.addView(separator, new LinearLayout.LayoutParams(-1, dp(30)));
+        TextView emailButton = action("✉  " + copy.get(uiLocale, "auth.mobile.useEmailInstead"), Color.WHITE,
+                GREEN, Color.TRANSPARENT, 56);
+        emailButton.setOnClickListener(view -> {
+            emailMode = true;
+            showAuth();
+        });
+        content.addView(depthButton(emailButton, darken(GREEN)), fullButton(16));
+
+        TextView consent = text(copy.get(uiLocale, "register.consentPrefix")
+                + copy.get(uiLocale, "register.consentTerms")
+                + copy.get(uiLocale, "register.consentAnd")
+                + copy.get(uiLocale, "register.consentPrivacy")
+                + copy.get(uiLocale, "register.consentSuffix"), 13, Color.WHITE, true);
+        consent.setGravity(Gravity.CENTER);
+        consent.setPadding(dp(2), dp(16), dp(2), 0);
+        content.addView(consent, new LinearLayout.LayoutParams(-1, -2));
+    }
+
+    private void showEmailAuth() {
+        FrameLayout root = new FrameLayout(getContext());
+        addView(root, matchParent());
+
+        BlinkingEyesView eyes = new BlinkingEyesView(getContext());
+        root.addView(eyes, new FrameLayout.LayoutParams(-1, dp(205), Gravity.TOP | Gravity.CENTER_HORIZONTAL));
+
+        TextView back = text("‹", 42, Color.WHITE, false);
+        back.setGravity(Gravity.CENTER);
+        back.setContentDescription(copy.get(uiLocale, "common.back"));
+        back.setOnClickListener(view -> {
+            emailMode = false;
+            showAuth();
+        });
+        FrameLayout.LayoutParams backParams = new FrameLayout.LayoutParams(dp(52), dp(52), Gravity.TOP | Gravity.START);
+        backParams.setMargins(dp(4), dp(6), 0, 0);
+        root.addView(back, backParams);
+
+        ScrollView scroll = new ScrollView(getContext());
+        scroll.setFillViewport(true);
+        FrameLayout.LayoutParams scrollParams = new FrameLayout.LayoutParams(-1, -1);
+        scrollParams.topMargin = dp(205);
+        root.addView(scroll, scrollParams);
+
+        LinearLayout form = vertical(0, 0, Gravity.CENTER_HORIZONTAL);
+        form.setPadding(dp(24), dp(12), dp(24), dp(24));
+        scroll.addView(form, new ScrollView.LayoutParams(-1, -2));
 
         TextView heading = text(copy.get(uiLocale, emailRegister ? "auth.register.title" : "auth.login.title"), 25, Color.WHITE, true);
-        heading.setGravity(Gravity.CENTER_HORIZONTAL);
-        root.addView(heading, new LinearLayout.LayoutParams(-1, dp(42)));
+        heading.setTypeface(Typeface.create("serif", Typeface.BOLD));
+        heading.setGravity(Gravity.START);
+        form.addView(heading, new LinearLayout.LayoutParams(-1, dp(44)));
 
         final EditText name = emailRegister
-                ? field(copy.get(uiLocale, "common.displayName"), InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS)
+                ? labeledField(form, copy.get(uiLocale, "common.displayName"), InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS)
                 : null;
-        if (name != null) root.addView(name, fieldParams());
-        EditText email = field(copy.get(uiLocale, "common.email"), InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
-        root.addView(email, fieldParams());
-        EditText password = field(copy.get(uiLocale, "common.password"), InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        root.addView(password, fieldParams());
+        EditText email = labeledField(form, copy.get(uiLocale, "common.email"), InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
+        EditText password = labeledField(form, copy.get(uiLocale, "common.password"), InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
 
         CheckBox consent = null;
         if (emailRegister) {
@@ -338,14 +417,14 @@ public final class NativeEntryView extends FrameLayout {
                     + copy.get(uiLocale, "register.consentAnd")
                     + copy.get(uiLocale, "register.consentPrivacy")
                     + copy.get(uiLocale, "register.consentSuffix"));
-            consent.setTextColor(Color.LTGRAY);
+            consent.setTextColor(Color.WHITE);
             consent.setTextSize(13);
             consent.setPadding(0, dp(4), 0, dp(4));
-            root.addView(consent, new LinearLayout.LayoutParams(-1, -2));
+            form.addView(consent, new LinearLayout.LayoutParams(-1, -2));
         }
 
-        TextView submit = action(copy.get(uiLocale, emailRegister ? "auth.register.title" : "auth.login.title"), Color.WHITE,
-                emailRegister ? GREEN : ORANGE, Color.TRANSPARENT, 56);
+        TextView submit = action(copy.get(uiLocale, emailRegister ? "auth.register.title" : "auth.login.title"),
+                Color.WHITE, Color.TRANSPARENT, Color.TRANSPARENT, 56);
         final CheckBox consentField = consent;
         submit.setOnClickListener(view -> listener.onEmailAuth(
                 emailRegister,
@@ -355,14 +434,14 @@ public final class NativeEntryView extends FrameLayout {
                 buildNextPath(),
                 consentField == null || consentField.isChecked()
         ));
-        root.addView(submit, fullButton(10));
+        form.addView(submit, fullButton(10));
 
         if (!emailRegister) {
-            TextView forgot = text(copy.get(uiLocale, "auth.login.forgotPassword"), 13, Color.LTGRAY, true);
+            TextView forgot = text(copy.get(uiLocale, "auth.login.forgotPassword"), 13, Color.WHITE, true);
             forgot.setGravity(Gravity.CENTER);
             forgot.setPadding(8, dp(6), 8, dp(8));
             forgot.setOnClickListener(view -> listener.onForgotPassword());
-            root.addView(forgot, new LinearLayout.LayoutParams(-1, dp(38)));
+            form.addView(forgot, new LinearLayout.LayoutParams(-1, dp(38)));
         }
 
         TextView toggle = text(copy.get(uiLocale, emailRegister ? "auth.register.hasAccount" : "auth.login.noAccount"), 14, Color.WHITE, true);
@@ -373,12 +452,18 @@ public final class NativeEntryView extends FrameLayout {
             listener.onAuthModeChanged(emailRegister);
             showAuth();
         });
-        root.addView(toggle, new LinearLayout.LayoutParams(-1, dp(52)));
+        form.addView(toggle, new LinearLayout.LayoutParams(-1, dp(52)));
+    }
 
-        TextView back = text(copy.get(uiLocale, "common.back"), 14, Color.LTGRAY, true);
-        back.setGravity(Gravity.CENTER);
-        back.setOnClickListener(view -> listener.onBackRequested());
-        root.addView(back, new LinearLayout.LayoutParams(-1, dp(42)));
+    private EditText labeledField(LinearLayout parent, String label, int inputType) {
+        TextView labelView = text(label, 14, Color.WHITE, true);
+        labelView.setGravity(Gravity.START | Gravity.BOTTOM);
+        LinearLayout.LayoutParams labelParams = new LinearLayout.LayoutParams(-1, dp(24));
+        labelParams.topMargin = dp(8);
+        parent.addView(labelView, labelParams);
+        EditText input = field("", inputType);
+        parent.addView(input, new LinearLayout.LayoutParams(-1, dp(43)));
+        return input;
     }
 
     public void showAuthError(String message) {
@@ -434,8 +519,8 @@ public final class NativeEntryView extends FrameLayout {
         } else {
             for (CardSummary card : cards) addLandingCard(cardRow, card);
         }
-        cardScroll.addView(cardRow, new ScrollView.LayoutParams(-2, dp(150)));
-        root.addView(cardScroll, new LinearLayout.LayoutParams(-1, dp(160)));
+        cardScroll.addView(cardRow, new ScrollView.LayoutParams(-2, dp(198)));
+        root.addView(cardScroll, new LinearLayout.LayoutParams(-1, dp(204)));
 
         TextView start = action(copy.get(uiLocale, "home.mobile.startLearning"), Color.WHITE, GREEN, Color.TRANSPARENT, 52);
         start.setOnClickListener(view -> listener.onNativeIntent("openLearn", null));
@@ -457,15 +542,24 @@ public final class NativeEntryView extends FrameLayout {
     private void addLanguageChoices(LinearLayout panel) {
         GridLayout grid = new GridLayout(getContext());
         grid.setColumnCount(2);
-        String[] codes = {"en", "tr", "de", "fr", "es", "it", "pt", "ru", "nl", "pl", "ar", "ja", "ko", "zh-CN"};
+        String[] codes = onboardingStep == 0 ? nativeLanguageOrder() : learningLanguageOrder();
         for (String code : codes) {
+            if (onboardingStep == 1 && code.equals(selectedNativeLanguage)) continue;
             boolean nativeStep = onboardingStep == 0;
             boolean selected = (nativeStep ? selectedNativeLanguage : selectedLearningLanguage).equals(code);
             LinearLayout item = vertical(0, 0, Gravity.CENTER_HORIZONTAL);
             item.setPadding(dp(4), dp(3), dp(4), dp(3));
-            item.setBackground(round(selected ? Color.argb(38, 255, 255, 255) : Color.TRANSPARENT, 12));
+            item.setBackgroundColor(Color.TRANSPARENT);
+            FrameLayout flagStage = new FrameLayout(getContext());
+            if (selected) {
+                ImageView outline = image(flagResource(code), ImageView.ScaleType.CENTER_INSIDE);
+                outline.setColorFilter(new android.graphics.PorterDuffColorFilter(Color.WHITE, android.graphics.PorterDuff.Mode.SRC_IN));
+                FrameLayout.LayoutParams outlineParams = new FrameLayout.LayoutParams(dp(84), dp(84), Gravity.CENTER);
+                flagStage.addView(outline, outlineParams);
+            }
             ImageView flag = image(flagResource(code), ImageView.ScaleType.CENTER_INSIDE);
-            item.addView(flag, new LinearLayout.LayoutParams(dp(72), dp(72)));
+            flagStage.addView(flag, new FrameLayout.LayoutParams(dp(72), dp(72), Gravity.CENTER));
+            item.addView(flagStage, new LinearLayout.LayoutParams(dp(84), dp(84)));
             TextView label = text(languageName(code), selected ? 15 : 14, Color.WHITE, selected);
             label.setGravity(Gravity.CENTER);
             item.addView(label, new LinearLayout.LayoutParams(-1, dp(24)));
@@ -486,42 +580,94 @@ public final class NativeEntryView extends FrameLayout {
         ScrollView scroll = new ScrollView(getContext());
         scroll.setFillViewport(false);
         scroll.addView(grid, new ScrollView.LayoutParams(-1, -2));
-        panel.addView(scroll, new LinearLayout.LayoutParams(-1, dp(410)));
+        panel.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));
     }
 
     private void addProfileChoices(LinearLayout panel) {
         GridLayout grid = new GridLayout(getContext());
         grid.setColumnCount(3);
+        String[] names = {
+                "cat", "dog", "rabbit", "bear", "panda", "lion", "elephant", "penguin", "koala",
+                "monkey", "giraffe", "zebra", "cow", "pig", "frog", "chick", "sheep", "raccoon", "hippopotamus"
+        };
         for (int index = 0; index < 19; index++) {
             final int pictureIndex = index;
+            FrameLayout avatarStage = new FrameLayout(getContext());
             ImageView avatar = image(profileResource(index), ImageView.ScaleType.CENTER_CROP);
-            avatar.setBackground(round(index == selectedProfilePicture ? Color.WHITE : Color.TRANSPARENT, 42));
+            avatar.setBackground(round(Color.WHITE, 42));
             avatar.setPadding(dp(3), dp(3), dp(3), dp(3));
+            avatarStage.addView(avatar, new FrameLayout.LayoutParams(-1, -1));
+            if (index == selectedProfilePicture) {
+                TextView check = text("✓", 22, Color.WHITE, true);
+                check.setGravity(Gravity.CENTER);
+                check.setBackground(round(Color.argb(90, 0, 0, 0), 42));
+                avatarStage.addView(check, new FrameLayout.LayoutParams(-1, -1));
+            }
             avatar.setOnClickListener(view -> {
+                selectedProfilePicture = pictureIndex;
+                showOnboarding();
+            });
+            avatarStage.setOnClickListener(view -> {
                 selectedProfilePicture = pictureIndex;
                 showOnboarding();
             });
             GridLayout.LayoutParams params = new GridLayout.LayoutParams();
             params.width = dp(78);
-            params.height = dp(78);
+            params.height = dp(104);
             params.setMargins(dp(5), dp(5), dp(5), dp(5));
-            grid.addView(avatar, params);
+            LinearLayout item = vertical(0, 0, Gravity.CENTER_HORIZONTAL);
+            item.addView(avatarStage, new LinearLayout.LayoutParams(dp(78), dp(78)));
+            TextView name = text(copy.get(uiLocale, "profilePicture.name." + names[index]), 12,
+                    Color.WHITE, index == selectedProfilePicture);
+            name.setGravity(Gravity.CENTER);
+            name.setSingleLine(true);
+            item.addView(name, new LinearLayout.LayoutParams(-1, dp(22)));
+            grid.addView(item, params);
         }
         ScrollView scroll = new ScrollView(getContext());
         scroll.addView(grid, new ScrollView.LayoutParams(-1, -2));
-        panel.addView(scroll, new LinearLayout.LayoutParams(-1, dp(410)));
+        panel.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));
     }
 
-    private void addIntroCard(FrameLayout stage, String term, String translation, String tier, int color, float rotation) {
-        IntroCardView card = new IntroCardView(getContext(), introTerm(tier), introTranslation(tier), tier, color);
-        card.setRotation(rotation);
+    private void renderIntroCards() {
+        if (introCardStage == null) return;
+        introCardStage.removeAllViews();
+        for (int index = 0; index < introTierOrder.length; index++) {
+            String tier = introTierOrder[index];
+            boolean focused = index == introFocusIndex;
+            int sideIndex = index < introFocusIndex ? index : index - 1;
+            addIntroCard(introCardStage, tier, focused, sideIndex);
+        }
+    }
+
+    private void addIntroCard(FrameLayout stage, String tier, boolean focused, int sideIndex) {
+        int color = "A2".equals(tier) ? CARD_A2 : "B1".equals(tier) ? CARD_B1 : CARD_A1;
+        IntroCardView card = new IntroCardView(
+                getContext(),
+                introTerm(tier),
+                introTranslation(tier),
+                introPronunciation(tier),
+                introExample(tier),
+                tier,
+                color
+        );
+        card.setRotation(focused ? 0f : sideIndex == 0 ? -9f : 9f);
         FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(dp(160), dp(228), Gravity.CENTER);
-        int offset = "A1".equals(tier) ? -55 : "B1".equals(tier) ? 55 : 0;
+        int offset = focused ? 0 : sideIndex == 0 ? -55 : 55;
         params.leftMargin = dp(offset);
-        params.topMargin = dp("A2".equals(tier) ? -7 : 17);
-        card.setScaleX("A2".equals(tier) ? 1.04f : 0.76f);
-        card.setScaleY("A2".equals(tier) ? 1.04f : 0.76f);
-        card.setZ("A2".equals(tier) ? 3 : "B1".equals(tier) ? 2 : 1);
+        params.topMargin = dp(focused ? -20 : 4);
+        card.setScaleX(focused ? 1.04f : 0.82f);
+        card.setScaleY(focused ? 1.04f : 0.82f);
+        card.setZ(focused ? 3 : sideIndex == 1 ? 2 : 1);
+        card.setOnClickListener(view -> {
+            for (int index = 0; index < introTierOrder.length; index++) {
+                if (introTierOrder[index].equals(tier)) {
+                    introFocusIndex = index;
+                    renderIntroCards();
+                    break;
+                }
+            }
+        });
         stage.addView(card, params);
     }
 
@@ -550,10 +696,52 @@ public final class NativeEntryView extends FrameLayout {
         return "";
     }
 
+    private String introPronunciation(String tier) {
+        if (tier != null) {
+            if ("en".equalsIgnoreCase(uiLocale)) {
+                if ("A1".equals(tier)) return "ev";
+                if ("A2".equals(tier)) return "se\u00e7-mek";
+                return "ba-\u015far-mak";
+            }
+            if ("A1".equals(tier)) return "house";
+            if ("A2".equals(tier)) return "choose";
+            return "achieve";
+        }
+        if ("en".equalsIgnoreCase(uiLocale)) {
+            if ("A1".equals(tier)) return "ev";
+            if ("A2".equals(tier)) return "seç-mek";
+            return "ba-şar-mak";
+        }
+        if ("A1".equals(tier)) return "house";
+        if ("A2".equals(tier)) return "choose";
+        return "achieve";
+    }
+
+    private String introExample(String tier) {
+        if (tier != null) {
+            if ("en".equalsIgnoreCase(uiLocale)) {
+                if ("A1".equals(tier)) return "Bu ev, park\u0131n hemen yan\u0131nda.";
+                if ("A2".equals(tier)) return "\u0130stedi\u011fin kitab\u0131 se\u00e7ebilirsin.";
+                return "Uzun s\u00fcre \u00e7al\u0131\u015ft\u0131 ve sonunda ba\u015fard\u0131.";
+            }
+            if ("A1".equals(tier)) return "Their house is near the park.";
+            if ("A2".equals(tier)) return "You can choose any seat.";
+            return "She worked hard to achieve her goals.";
+        }
+        if ("en".equalsIgnoreCase(uiLocale)) {
+            if ("A1".equals(tier)) return "Bu ev, parkın hemen yanında.";
+            if ("A2".equals(tier)) return "İstediğin kitabı seçebilirsin.";
+            return "Uzun süre çalıştı ve sonunda başardı.";
+        }
+        if ("A1".equals(tier)) return "Their house is near the park.";
+        if ("A2".equals(tier)) return "You can choose any seat.";
+        return "She worked hard to achieve her goals.";
+    }
+
     private void addLandingCard(LinearLayout row, CardSummary card) {
         int color = tierColor(card.tier);
-        IntroCardView view = new IntroCardView(getContext(), card.term, card.translation, card.tier, color);
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(128), dp(134));
+        IntroCardView view = new IntroCardView(getContext(), card.term, card.translation, "", "", card.tier, color);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(128), dp(182));
         params.setMargins(dp(4), 0, dp(4), 0);
         view.setContentDescription(card.term);
         view.setOnClickListener(clicked -> {
@@ -579,7 +767,32 @@ public final class NativeEntryView extends FrameLayout {
         row.addView(action, params);
     }
 
+    private String[] nativeLanguageOrder() {
+        String[] base = {"en", "de", "fr", "es", "it", "pt", "nl", "pl", "tr", "ru", "ar", "ja", "ko", "zh-CN"};
+        ArrayList<String> ordered = new ArrayList<>();
+        ordered.add(selectedNativeLanguage);
+        for (String code : base) if (!code.equals(selectedNativeLanguage)) ordered.add(code);
+        int turkishIndex = ordered.indexOf("tr");
+        if (turkishIndex >= 0) {
+            ordered.remove(turkishIndex);
+            int insertAt = Math.min(2, ordered.size());
+            ordered.add(insertAt, "tr");
+        }
+        return ordered.toArray(new String[0]);
+    }
+
+    private String[] learningLanguageOrder() {
+        String[] prioritized = {"en", "ru", "es", "zh-CN", "ko", "ja", "ar"};
+        String[] base = {"en", "de", "fr", "es", "it", "pt", "nl", "pl", "tr", "ru", "ar", "ja", "ko", "zh-CN"};
+        ArrayList<String> ordered = new ArrayList<>();
+        for (String code : prioritized) if (!code.equals(selectedNativeLanguage)) ordered.add(code);
+        for (String code : base) if (!code.equals(selectedNativeLanguage) && !ordered.contains(code)) ordered.add(code);
+        return ordered.toArray(new String[0]);
+    }
+
     private void clearSurface(int color) {
+        removeCallbacks(introRotationRunnable);
+        introCardStage = null;
         removeAllViews();
         setBackgroundColor(color);
     }
@@ -594,6 +807,30 @@ public final class NativeEntryView extends FrameLayout {
         return view;
     }
 
+    private FrameLayout depthButton(TextView front, int depthColor) {
+        FrameLayout wrapper = new FrameLayout(getContext());
+        wrapper.setClipChildren(false);
+        View depth = new View(getContext());
+        depth.setBackground(round(depthColor, 14));
+        FrameLayout.LayoutParams depthParams = new FrameLayout.LayoutParams(-1, dp(56));
+        depthParams.topMargin = dp(6);
+        wrapper.addView(depth, depthParams);
+        wrapper.addView(front, new FrameLayout.LayoutParams(-1, dp(56)));
+        return wrapper;
+    }
+
+    private int buttonWidth() {
+        return Math.round(getResources().getDisplayMetrics().widthPixels * 0.82f);
+    }
+
+    private int darken(int color) {
+        return Color.rgb(
+                Math.max(0, Math.round(Color.red(color) * 0.72f)),
+                Math.max(0, Math.round(Color.green(color) * 0.72f)),
+                Math.max(0, Math.round(Color.blue(color) * 0.72f))
+        );
+    }
+
     private EditText field(String hint, int inputType) {
         EditText field = new EditText(getContext());
         field.setHint(hint);
@@ -603,7 +840,7 @@ public final class NativeEntryView extends FrameLayout {
         field.setSingleLine(true);
         field.setInputType(inputType);
         field.setPadding(dp(14), 0, dp(14), 0);
-        field.setBackground(round(Color.rgb(31, 31, 34), 10, Color.rgb(80, 80, 85)));
+        field.setBackground(round(Color.rgb(111, 52, 20), 8, Color.TRANSPARENT));
         return field;
     }
 
@@ -730,7 +967,7 @@ public final class NativeEntryView extends FrameLayout {
     }
 
     private String defaultLearningLanguage(String nativeLanguage) {
-        return "en".equals(nativeLanguage) ? "tr" : "en";
+        return "en".equals(nativeLanguage) ? "es" : "en";
     }
 
     private boolean canUseSuperWater(String locale) {
@@ -758,98 +995,304 @@ public final class NativeEntryView extends FrameLayout {
         return Math.round(value * getResources().getDisplayMetrics().density);
     }
 
-    private static final class IntroCardView extends View {
+    private final class BlinkingEyesView extends FrameLayout {
+        private final ImageView openEyes;
+        private final ImageView closedEyes;
+        private final Runnable blinkRunnable = new Runnable() {
+            @Override
+            public void run() {
+                openEyes.setVisibility(INVISIBLE);
+                closedEyes.setVisibility(VISIBLE);
+                postDelayed(() -> {
+                    closedEyes.setVisibility(INVISIBLE);
+                    openEyes.setVisibility(VISIBLE);
+                    postDelayed(this, 2_800L);
+                }, 140L);
+            }
+        };
+
+        private BlinkingEyesView(Context context) {
+            super(context);
+            setClipChildren(false);
+            openEyes = image(R.drawable.native_intro_eyes, ImageView.ScaleType.CENTER_INSIDE);
+            closedEyes = image(R.drawable.native_intro_eyes_closed, ImageView.ScaleType.CENTER_INSIDE);
+            closedEyes.setVisibility(INVISIBLE);
+            addView(openEyes, new FrameLayout.LayoutParams(-1, -1));
+            addView(closedEyes, new FrameLayout.LayoutParams(-1, -1));
+            postDelayed(blinkRunnable, 2_800L);
+        }
+
+        @Override
+        protected void onDetachedFromWindow() {
+            removeCallbacks(blinkRunnable);
+            super.onDetachedFromWindow();
+        }
+    }
+
+    private final class IntroCardView extends View {
+        private static final String CARD_SHELL = "M55 4C28 4 8 23 8 52v466c0 27 18 43 45 43h294c27 0 45-16 45-43V52c0-29-20-48-47-48H55Z";
+        private static final String CARD_INSET = "M56 11C32 11 15 28 15 53v464c0 22 15 36 39 36h292c24 0 39-14 39-36V53c0-25-17-42-41-42H56Z";
+        private static final String CARD_PAPER = "M39 55c43-12 82-6 125-5 58 2 112-10 162-5 18 2 31 6 39 12l-1 405c0 17-12 25-29 25-45 11-91 20-136 20-56 0-101-10-147-22-16-4-24-12-24-28V75c0-9 3-16 11-20Z";
+        private static final String FOX_OUTLINE = "M10 22 13 5l18 12a24 24 0 0 1 14 0L63 5l3 17c1 14-7 26-20 31-5 2-11 2-16 0C17 48 9 36 10 22Z";
+        private static final String FOX_FACE = "M27 34h.1M49 34h.1M35 40q3 3 6 0";
+
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
+        private final TextPaint textPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
         private final RectF rect = new RectF();
         private final String term;
         private final String translation;
+        private final String pronunciation;
+        private final String example;
         private final String tier;
         private final int tierColor;
+        private final Path shellPath;
+        private final Path insetPath;
+        private final Path paperPath;
+        private final Path foxPath;
+        private final Path foxFacePath;
 
-        private IntroCardView(Context context, String term, String translation, String tier, int tierColor) {
+        private IntroCardView(Context context, String term, String translation, String pronunciation,
+                              String example, String tier, int tierColor) {
             super(context);
-            this.term = term;
-            this.translation = translation;
+            this.term = term == null ? "" : term;
+            this.translation = translation == null ? "" : translation;
+            this.pronunciation = pronunciation == null ? "" : pronunciation;
+            this.example = example == null ? "" : example;
             this.tier = tier;
             this.tierColor = tierColor;
+            this.shellPath = PathParser.createPathFromPathData(CARD_SHELL);
+            this.insetPath = PathParser.createPathFromPathData(CARD_INSET);
+            this.paperPath = PathParser.createPathFromPathData(CARD_PAPER);
+            this.foxPath = PathParser.createPathFromPathData(FOX_OUTLINE);
+            this.foxFacePath = PathParser.createPathFromPathData(FOX_FACE);
             setLayerType(View.LAYER_TYPE_SOFTWARE, null);
         }
 
         @Override
         protected void onDraw(Canvas canvas) {
             super.onDraw(canvas);
-            float width = getWidth();
-            float height = getHeight();
-            float radius = dp(18);
+            if (getWidth() <= 0 || getHeight() <= 0) return;
+            canvas.save();
+            canvas.scale(getWidth() / 400f, getHeight() / 570f);
 
             paint.setStyle(Paint.Style.FILL);
-            paint.setShadowLayer(dp(5), 0, dp(3), Color.argb(50, 0, 0, 0));
-            paint.setShader(new LinearGradient(0, 0, width, height,
-                    mix(tierColor, Color.WHITE, 0.24f), mix(tierColor, Color.WHITE, 0.04f), Shader.TileMode.CLAMP));
-            rect.set(0, 0, width, height);
-            canvas.drawRoundRect(rect, radius, radius, paint);
+            paint.setShader(new LinearGradient(0, 0, 400, 570,
+                    paletteShellPrimary(), paletteShellHighlight(), Shader.TileMode.CLAMP));
+            paint.setShadowLayer(5, 0, 5, Color.argb(70, 133, 76, 24));
+            canvas.drawPath(shellPath, paint);
             paint.clearShadowLayer();
 
-            float inset = dp(8);
-            paint.setShader(new LinearGradient(0, inset, width, height,
-                    mix(tierColor, Color.WHITE, 0.1f), mix(tierColor, Color.BLACK, 0.16f), Shader.TileMode.CLAMP));
-            rect.set(inset, inset, width - inset, height - inset);
-            canvas.drawRoundRect(rect, dp(13), dp(13), paint);
-
-            paint.setShader(new LinearGradient(0, height * 0.42f, 0, height * 0.9f,
-                    Color.rgb(255, 249, 233), Color.rgb(255, 238, 211), Shader.TileMode.CLAMP));
-            rect.set(inset + dp(8), height * 0.39f, width - inset - dp(8), height * 0.88f);
-            canvas.drawRoundRect(rect, dp(8), dp(8), paint);
-
-            paint.setShader(null);
-            paint.setColor(Color.argb(115, 255, 255, 255));
-            canvas.drawRoundRect(new RectF(inset + dp(11), height * 0.15f, width - inset - dp(11), height * 0.18f), dp(3), dp(3), paint);
-
-            Path fox = new Path();
-            fox.moveTo(width * 0.38f, height * 0.27f);
-            fox.lineTo(width * 0.43f, height * 0.18f);
-            fox.lineTo(width * 0.5f, height * 0.24f);
-            fox.lineTo(width * 0.57f, height * 0.18f);
-            fox.lineTo(width * 0.62f, height * 0.27f);
-            fox.lineTo(width * 0.59f, height * 0.32f);
-            fox.lineTo(width * 0.5f, height * 0.35f);
-            fox.lineTo(width * 0.41f, height * 0.32f);
-            fox.close();
+            paint.setShader(new LinearGradient(0, 0, 400, 570,
+                    paletteInsetPrimary(), paletteInsetMiddle(), Shader.TileMode.CLAMP));
+            canvas.drawPath(insetPath, paint);
             paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(dp(2));
-            paint.setStrokeCap(Paint.Cap.ROUND);
-            paint.setColor(Color.rgb(255, 249, 233));
-            canvas.drawPath(fox, paint);
+            paint.setStrokeWidth(3);
+            paint.setColor(paletteShellEnd());
+            paint.setAlpha(220);
+            canvas.drawPath(shellPath, paint);
+            paint.setStrokeWidth(4);
+            paint.setColor(Color.WHITE);
+            paint.setAlpha(230);
+            canvas.drawPath(insetPath, paint);
+            paint.setStyle(Paint.Style.FILL);
+            paint.setAlpha(255);
+
+            paint.setShader(new LinearGradient(0, 0, 340, 520,
+                    Color.rgb(255, 249, 233), Color.rgb(255, 240, 211), Shader.TileMode.CLAMP));
+            canvas.drawPath(paperPath, paint);
+            paint.setShader(null);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(3);
+            paint.setColor(Color.rgb(255, 253, 242));
+            canvas.drawLine(39, 55, 364, 57, paint);
+            paint.setStrokeWidth(3);
+            canvas.drawLine(43, 67, 41, 455, paint);
+            canvas.drawLine(357, 67, 359, 455, paint);
+            paint.setStrokeWidth(2);
+            canvas.drawArc(new RectF(43, 487, 357, 520), 0, 180, false, paint);
             paint.setStyle(Paint.Style.FILL);
 
-            drawCentered(canvas, term, height * 0.52f, dp(18), Color.rgb(49, 55, 60), true);
-            if (!translation.isEmpty()) drawCentered(canvas, translation, height * 0.59f, dp(12), Color.rgb(91, 98, 103), false);
-
-            paint.setColor(Color.argb(225, 255, 248, 226));
-            rect.set(width * 0.28f, height * 0.77f, width * 0.72f, height * 0.88f);
-            canvas.drawRoundRect(rect, dp(14), dp(14), paint);
-            drawCentered(canvas, tier, height * 0.835f, dp(12), Color.rgb(52, 65, 75), true);
+            drawTierBadge(canvas);
+            drawCenteredText(canvas, term, 165, 60, Color.rgb(16, 45, 73), true);
+            if (!translation.isEmpty()) drawCenteredText(canvas, translation, 220, 36, Color.rgb(23, 54, 83), false);
+            drawPronunciation(canvas);
+            paint.setColor(Color.rgb(182, 169, 132));
+            canvas.drawRect(64, 340, 336, 341.5f, paint);
+            drawExample(canvas);
+            drawFox(canvas);
+            canvas.restore();
         }
 
-        private void drawCentered(Canvas canvas, String value, float baseline, float size, int color, boolean bold) {
+        private void drawTierBadge(Canvas canvas) {
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(paletteBadge());
+            paint.setShadowLayer(5, 0, 2, Color.argb(90, 16, 89, 104));
+            canvas.drawCircle(66, 66, 42.5f, paint);
+            paint.clearShadowLayer();
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(3.75f);
+            paint.setColor(Color.rgb(231, 255, 255));
+            canvas.drawCircle(66, 66, 42.5f, paint);
+            paint.setStyle(Paint.Style.FILL);
+            drawTierText(canvas, tier, 66, 72, 35);
+        }
+
+        private void drawTierText(Canvas canvas, String value, float x, float baseline, float size) {
+            paint.setShader(null);
+            paint.setColor(Color.WHITE);
+            paint.setTextSize(size);
+            paint.setTypeface(superWaterTypeface == null ? Typeface.create("sans", Typeface.BOLD) : superWaterTypeface);
+            paint.setTextAlign(Paint.Align.CENTER);
+            canvas.drawText(value, x, baseline, paint);
+        }
+
+        private void drawPronunciation(Canvas canvas) {
+            if (pronunciation.isEmpty()) return;
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(paletteLabel());
+            paint.setShadowLayer(2, 0, 1, Color.argb(45, 0, 0, 0));
+            float textWidth = measureText(pronunciation, 27, true);
+            float width = Math.min(288, textWidth + 72);
+            rect.set(200 - width / 2, 275, 200 + width / 2, 329);
+            canvas.drawRoundRect(rect, 27, 27, paint);
+            paint.clearShadowLayer();
+            drawSpeaker(canvas, rect.left + 27, 302);
+            paint.setColor(Color.WHITE);
+            paint.setTextSize(27);
+            paint.setTypeface(Typeface.create("sans", Typeface.BOLD));
+            paint.setTextAlign(Paint.Align.LEFT);
+            canvas.drawText(pronunciation, rect.left + 48, 311, paint);
+        }
+
+        private void drawSpeaker(Canvas canvas, float x, float y) {
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(Color.WHITE);
+            Path speaker = new Path();
+            speaker.moveTo(x - 10, y - 4);
+            speaker.lineTo(x - 4, y - 4);
+            speaker.lineTo(x + 3, y - 11);
+            speaker.lineTo(x + 3, y + 11);
+            speaker.lineTo(x - 4, y + 4);
+            speaker.lineTo(x - 10, y + 4);
+            speaker.close();
+            canvas.drawPath(speaker, paint);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(2);
+            canvas.drawArc(new RectF(x - 4, y - 8, x + 13, y + 8), -55, 110, false, paint);
+            paint.setStyle(Paint.Style.FILL);
+        }
+
+        private void drawExample(Canvas canvas) {
+            if (example.isEmpty()) return;
+            textPaint.setColor(Color.rgb(23, 54, 83));
+            textPaint.setTextSize(27.2f);
+            textPaint.setTypeface(Typeface.create("sans", Typeface.BOLD));
+            StaticLayout layout = new StaticLayout(
+                    example,
+                    textPaint,
+                    272,
+                    Layout.Alignment.ALIGN_CENTER,
+                    1.35f,
+                    0,
+                    false
+            );
+            canvas.save();
+            canvas.translate(64, 367);
+            layout.draw(canvas);
+            canvas.restore();
+        }
+
+        private void drawFox(Canvas canvas) {
+            canvas.save();
+            canvas.translate(162, 452);
+            canvas.scale(80f / 76f, 62f / 58f);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeCap(Paint.Cap.ROUND);
+            paint.setStrokeJoin(Paint.Join.ROUND);
+            paint.setStrokeWidth(4);
+            paint.setColor(Color.rgb(178, 154, 112));
+            canvas.drawPath(foxPath, paint);
+            paint.setStrokeWidth(2.4f);
+            paint.setColor(Color.rgb(255, 247, 228));
+            canvas.drawPath(foxPath, paint);
+            paint.setStrokeWidth(2.7f);
+            paint.setColor(Color.rgb(168, 143, 101));
+            canvas.drawPath(foxFacePath, paint);
+            paint.setStrokeWidth(1.3f);
+            paint.setColor(Color.rgb(255, 248, 233));
+            canvas.drawPath(foxFacePath, paint);
+            canvas.restore();
+        }
+
+        private void drawCenteredText(Canvas canvas, String value, float baseline, float size, int color, boolean bold) {
             paint.setShader(null);
             paint.setColor(color);
             paint.setTextSize(size);
             paint.setTypeface(Typeface.create("sans", bold ? Typeface.BOLD : Typeface.NORMAL));
             paint.setTextAlign(Paint.Align.CENTER);
-            canvas.drawText(value, getWidth() / 2f, baseline, paint);
+            canvas.drawText(value, 200, baseline, paint);
         }
 
-        private int dp(float value) {
-            return Math.round(value * getResources().getDisplayMetrics().density);
+        private float measureText(String value, float size, boolean bold) {
+            paint.setTextSize(size);
+            paint.setTypeface(Typeface.create("sans", bold ? Typeface.BOLD : Typeface.NORMAL));
+            return paint.measureText(value);
         }
 
-        private static int mix(int from, int to, float amount) {
-            float clamped = Math.max(0f, Math.min(1f, amount));
-            int r = Math.round(Color.red(from) + (Color.red(to) - Color.red(from)) * clamped);
-            int g = Math.round(Color.green(from) + (Color.green(to) - Color.green(from)) * clamped);
-            int b = Math.round(Color.blue(from) + (Color.blue(to) - Color.blue(from)) * clamped);
-            return Color.rgb(r, g, b);
+        private int paletteShellPrimary() {
+            if ("A2".equals(tier)) return Color.rgb(114, 220, 229);
+            if ("B1".equals(tier)) return Color.rgb(185, 99, 255);
+            if ("B2".equals(tier)) return Color.rgb(255, 174, 39);
+            if ("C1".equals(tier)) return Color.rgb(250, 82, 82);
+            return Color.rgb(107, 211, 138);
+        }
+
+        private int paletteShellHighlight() {
+            if ("A2".equals(tier)) return Color.rgb(185, 245, 238);
+            if ("B1".equals(tier)) return Color.rgb(208, 153, 255);
+            if ("B2".equals(tier)) return Color.rgb(255, 205, 105);
+            if ("C1".equals(tier)) return Color.rgb(255, 158, 158);
+            return Color.rgb(169, 230, 167);
+        }
+
+        private int paletteShellEnd() {
+            if ("A2".equals(tier)) return Color.rgb(85, 201, 213);
+            if ("B1".equals(tier)) return Color.rgb(177, 99, 255);
+            if ("B2".equals(tier)) return Color.rgb(245, 157, 10);
+            if ("C1".equals(tier)) return Color.rgb(250, 82, 82);
+            return Color.rgb(85, 200, 117);
+        }
+
+        private int paletteInsetPrimary() {
+            if ("A2".equals(tier)) return Color.rgb(117, 226, 231);
+            if ("B1".equals(tier)) return Color.rgb(187, 110, 255);
+            if ("B2".equals(tier)) return Color.rgb(255, 173, 28);
+            if ("C1".equals(tier)) return Color.rgb(251, 95, 95);
+            return Color.rgb(120, 215, 141);
+        }
+
+        private int paletteInsetMiddle() {
+            if ("A2".equals(tier)) return Color.rgb(83, 197, 210);
+            if ("B1".equals(tier)) return Color.rgb(155, 72, 231);
+            if ("B2".equals(tier)) return Color.rgb(211, 123, 5);
+            if ("C1".equals(tier)) return Color.rgb(213, 52, 52);
+            return Color.rgb(73, 189, 107);
+        }
+
+        private int paletteBadge() {
+            if ("A2".equals(tier)) return Color.rgb(54, 185, 202);
+            if ("B1".equals(tier)) return Color.rgb(177, 99, 255);
+            if ("B2".equals(tier)) return Color.rgb(245, 158, 11);
+            if ("C1".equals(tier)) return Color.rgb(250, 82, 82);
+            return Color.rgb(82, 191, 112);
+        }
+
+        private int paletteLabel() {
+            if ("A2".equals(tier)) return Color.rgb(67, 185, 202);
+            if ("B1".equals(tier)) return Color.rgb(156, 71, 226);
+            if ("B2".equals(tier)) return Color.rgb(216, 137, 9);
+            if ("C1".equals(tier)) return Color.rgb(219, 72, 72);
+            return Color.rgb(97, 201, 123);
         }
     }
 

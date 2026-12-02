@@ -7520,13 +7520,35 @@ function QuizFeedbackStatusIcon({ isCorrect }: { isCorrect: boolean }) {
 
 const LEARNED_CARD_ROTATION_DURATION_MS = 1000;
 const LEARNED_CARD_ROTATION_FAST_FORWARD_RATE = 2;
+const LEARNED_CARD_ROTATION_FALLBACK_MS = LEARNED_CARD_ROTATION_DURATION_MS + 250;
+const LEARNED_CARD_FAST_FORWARD_SCATTER_FALLBACK_MS = 1800;
 
 function accelerateLearnedCardRotation(card: HTMLElement | null, onComplete: () => void) {
   const flipElement = card?.querySelector<HTMLElement>(".animate-quiz-card-continuous-two-turn");
   if (!flipElement) {
     onComplete();
-    return;
+    return () => {};
   }
+
+  let completed = false;
+  let fallbackTimer: number | null = null;
+  let handleAnimationEnd: ((event: AnimationEvent) => void) | null = null;
+  const cleanup = () => {
+    if (fallbackTimer !== null) {
+      window.clearTimeout(fallbackTimer);
+      fallbackTimer = null;
+    }
+    if (handleAnimationEnd) {
+      flipElement.removeEventListener("animationend", handleAnimationEnd);
+      handleAnimationEnd = null;
+    }
+  };
+  const finish = () => {
+    if (completed) return;
+    completed = true;
+    cleanup();
+    onComplete();
+  };
 
   let rotationAnimation: Animation | undefined;
   let cardMotionAnimation: Animation | undefined;
@@ -7542,12 +7564,16 @@ function accelerateLearnedCardRotation(card: HTMLElement | null, onComplete: () 
   }
 
   if (rotationAnimation?.playState === "finished") {
-    onComplete();
-    return;
+    finish();
+    return cleanup;
   }
 
+  // Some embedded browsers never settle Animation.finished or omit animationend.
+  // Keep the card flow recoverable while preferring the real completion signal.
+  fallbackTimer = window.setTimeout(finish, LEARNED_CARD_ROTATION_FALLBACK_MS);
+
   if (rotationAnimation) {
-    void rotationAnimation.finished.then(onComplete, () => undefined);
+    void rotationAnimation.finished.then(finish, () => undefined);
     for (const animation of new Set([rotationAnimation, cardMotionAnimation])) {
       if (!animation || animation.playState !== "running") continue;
       try {
@@ -7560,18 +7586,18 @@ function accelerateLearnedCardRotation(card: HTMLElement | null, onComplete: () 
         // The animation's completion signal still advances the quiz flow.
       }
     }
-    return;
+    return cleanup;
   }
 
-  const handleAnimationEnd = (event: AnimationEvent) => {
+  handleAnimationEnd = (event: AnimationEvent) => {
     if (
       event.target !== flipElement ||
       event.animationName !== "quiz-card-continuous-two-turn"
     ) return;
-    flipElement.removeEventListener("animationend", handleAnimationEnd);
-    onComplete();
+    finish();
   };
   flipElement.addEventListener("animationend", handleAnimationEnd);
+  return cleanup;
 }
 
 export function CelebrationView({
@@ -7596,6 +7622,11 @@ export function CelebrationView({
   const rewardStartedRef = useRef(false);
   const scatterFastForwardedRef = useRef(false);
   const continuationStartedRef = useRef(false);
+  const fastForwardRotationCompleteRef = useRef(false);
+  const fastForwardRewardCompleteRef = useRef(false);
+  const fastForwardSafetyTimerRef = useRef<number | null>(null);
+  const rotationCleanupRef = useRef<(() => void) | null>(null);
+  const latestAwardedTotalRef = useRef(0);
   const lastFastForwardTapAtRef = useRef(0);
   const scoreRef = useRef<HTMLSpanElement | null>(null);
   const cardRef = useRef<HTMLDivElement | null>(null);
@@ -7603,18 +7634,62 @@ export function CelebrationView({
   const continueOnce = useCallback(() => {
     if (continuationStartedRef.current) return;
     continuationStartedRef.current = true;
+    if (fastForwardSafetyTimerRef.current !== null) {
+      window.clearTimeout(fastForwardSafetyTimerRef.current);
+      fastForwardSafetyTimerRef.current = null;
+    }
+    rotationCleanupRef.current?.();
+    rotationCleanupRef.current = null;
     void refreshStats();
     onContinueRef.current();
   }, [refreshStats]);
+  const tryCompleteFastForward = useCallback(() => {
+    if (
+      scatterFastForwardedRef.current &&
+      fastForwardRotationCompleteRef.current &&
+      fastForwardRewardCompleteRef.current
+    ) {
+      continueOnce();
+    }
+  }, [continueOnce]);
   const rewardAnimationGate = useRewardAnimationGate({
     onPointsComplete: () => {
-      if (!scatterFastForwardedRef.current) continueOnce();
+      if (!scatterFastForwardedRef.current) {
+        continueOnce();
+        return;
+      }
+
+      fastForwardRewardCompleteRef.current = true;
+      tryCompleteFastForward();
     },
   });
+  const ensureFastForwardScoreVisible = useCallback(() => {
+    if (
+      !scatterFastForwardedRef.current ||
+      continuationStartedRef.current ||
+      latestAwardedTotalRef.current >= gainedPoints
+    ) {
+      return;
+    }
+
+    latestAwardedTotalRef.current = gainedPoints;
+    rewardAnimationGate.notePointsArrival();
+    setDisplayPoints(basePoints + gainedPoints);
+    setScorePulse((current) => current + 1);
+  }, [basePoints, gainedPoints, rewardAnimationGate]);
 
   useEffect(() => {
     onContinueRef.current = onContinue;
   }, [onContinue]);
+
+  useEffect(() => () => {
+    if (fastForwardSafetyTimerRef.current !== null) {
+      window.clearTimeout(fastForwardSafetyTimerRef.current);
+      fastForwardSafetyTimerRef.current = null;
+    }
+    rotationCleanupRef.current?.();
+    rotationCleanupRef.current = null;
+  }, []);
 
   useEffect(() => {
     const idleVibrationTimer = window.setTimeout(() => vibrate("tap"), 720);
@@ -7626,6 +7701,7 @@ export function CelebrationView({
 
     rewardStartedRef.current = true;
     rewardAnimationGate.reset(false);
+    latestAwardedTotalRef.current = 0;
     setRewardStarted(true);
     vibrate("firm-tap");
     playSoundEffect("confetti");
@@ -7641,8 +7717,25 @@ export function CelebrationView({
 
     if (!scatterFastForwardedRef.current) {
       scatterFastForwardedRef.current = true;
+      fastForwardRotationCompleteRef.current = false;
+      fastForwardRewardCompleteRef.current = false;
       setScatterFastForwardSignal((current) => current + 1);
-      accelerateLearnedCardRotation(cardRef.current, continueOnce);
+      fastForwardSafetyTimerRef.current = window.setTimeout(() => {
+        fastForwardSafetyTimerRef.current = null;
+        if (continuationStartedRef.current) return;
+
+        // If an embedded WebView drops a scatter callback, still award the full
+        // points and let the HUD finish its pulse before the quiz can advance.
+        fastForwardRotationCompleteRef.current = true;
+        ensureFastForwardScoreVisible();
+        rewardAnimationGate.markPointsScatterComplete();
+        tryCompleteFastForward();
+      }, LEARNED_CARD_FAST_FORWARD_SCATTER_FALLBACK_MS);
+      rotationCleanupRef.current = accelerateLearnedCardRotation(cardRef.current, () => {
+        rotationCleanupRef.current = null;
+        fastForwardRotationCompleteRef.current = true;
+        tryCompleteFastForward();
+      });
       vibrate("quiz-animation-fast-forward");
     }
   }
@@ -7725,11 +7818,19 @@ export function CelebrationView({
           fastForwardSignal={scatterFastForwardSignal}
           points={{ amount: gainedPoints, source: cardRef, target: scoreRef, zIndex: 50 }}
           onPointsArrive={(awardedTotal) => {
+            if (continuationStartedRef.current) return;
+            const nextAwardedTotal = Math.max(latestAwardedTotalRef.current, awardedTotal);
+            if (nextAwardedTotal <= latestAwardedTotalRef.current) return;
+            latestAwardedTotalRef.current = nextAwardedTotal;
             rewardAnimationGate.notePointsArrival();
-            setDisplayPoints(basePoints + awardedTotal);
+            setDisplayPoints(basePoints + nextAwardedTotal);
             setScorePulse((current) => current + 1);
           }}
-          onPointsComplete={rewardAnimationGate.markPointsScatterComplete}
+          onPointsComplete={() => {
+            if (continuationStartedRef.current) return;
+            ensureFastForwardScoreVisible();
+            rewardAnimationGate.markPointsScatterComplete();
+          }}
         />
       ) : null}
     </div>

@@ -131,6 +131,7 @@ public class LauncherActivity extends Activity {
     private static final String NATIVE_ENTRY_PREFERENCES = "native_entry_preferences";
     private static final String NATIVE_ENTRY_STATE = "entry_state";
     private static final String NATIVE_ENTRY_CONTEXT = "entry_context";
+    private static final String NATIVE_ENTRY_REGISTER_FLOW = "register_flow";
     private static final AppUpdateOptions IMMEDIATE_UPDATE_OPTIONS =
             AppUpdateOptions.newBuilder(AppUpdateType.IMMEDIATE).build();
 
@@ -282,6 +283,8 @@ public class LauncherActivity extends Activity {
 
             nativeEntryState = getSharedPreferences(NATIVE_ENTRY_PREFERENCES, MODE_PRIVATE)
                     .getString(NATIVE_ENTRY_STATE, "intro");
+            setNativeEntryRegistrationFlow(getSharedPreferences(NATIVE_ENTRY_PREFERENCES, MODE_PRIVATE)
+                    .getBoolean(NATIVE_ENTRY_REGISTER_FLOW, false));
             nativeEntryVisible = true;
             nativeEntryView.showInitialScreen(resolveNativeEntryInitialState());
             nativeEntryView.setAlpha(1f);
@@ -334,7 +337,7 @@ public class LauncherActivity extends Activity {
             public void onIntroStart() {
                 setNativeEntryState("onboarding");
                 if (nativeEntryView != null) {
-                    nativeEntryView.setRegistrationFlow(true);
+                    setNativeEntryRegistrationFlow(true);
                     nativeEntryView.showOnboarding();
                 }
             }
@@ -343,7 +346,7 @@ public class LauncherActivity extends Activity {
             public void onIntroLogin() {
                 setNativeEntryState("auth");
                 if (nativeEntryView != null) {
-                    nativeEntryView.setRegistrationFlow(false);
+                    setNativeEntryRegistrationFlow(false);
                     nativeEntryView.showAuth();
                 }
             }
@@ -353,7 +356,7 @@ public class LauncherActivity extends Activity {
                 setNativeEntryState("auth");
                 if (nativeEntryView != null) {
                     nativeEntryView.setOnboardingPreferences(uiLocale, learningLanguage, profilePictureIndex);
-                    nativeEntryView.setRegistrationFlow(true);
+                    setNativeEntryRegistrationFlow(true);
                     nativeEntryView.showAuth();
                 }
             }
@@ -361,6 +364,7 @@ public class LauncherActivity extends Activity {
             @Override
             public void onAuthModeChanged(boolean register) {
                 setNativeEntryState("auth");
+                setNativeEntryRegistrationFlow(register);
             }
 
             @Override
@@ -431,7 +435,7 @@ public class LauncherActivity extends Activity {
                 if (nativeEntryView != null && nativeEntryView.isRegistrationFlow()
                         && "auth".equals(nativeEntryState)) {
                     setNativeEntryState("onboarding");
-                    nativeEntryView.setRegistrationFlow(true);
+                    setNativeEntryRegistrationFlow(true);
                     nativeEntryView.showOnboarding();
                     return;
                 }
@@ -475,6 +479,14 @@ public class LauncherActivity extends Activity {
                 .edit()
                 .putString(NATIVE_ENTRY_STATE, state)
                 .apply();
+    }
+
+    private void setNativeEntryRegistrationFlow(boolean register) {
+        getSharedPreferences(NATIVE_ENTRY_PREFERENCES, MODE_PRIVATE)
+                .edit()
+                .putBoolean(NATIVE_ENTRY_REGISTER_FLOW, register)
+                .apply();
+        if (nativeEntryView != null) nativeEntryView.setRegistrationMode(register);
     }
 
     private void advanceNativeLoadingTest() {
@@ -1202,7 +1214,7 @@ public class LauncherActivity extends Activity {
                     nativeEntryView.showLanding();
                 } else if ("landing".equals(nativeEntryState)) {
                     setNativeEntryState("intro");
-                    nativeEntryView.setRegistrationFlow(false);
+                    setNativeEntryRegistrationFlow(false);
                     nativeEntryView.showIntro();
                 }
             });

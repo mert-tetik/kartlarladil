@@ -57,6 +57,7 @@ export const ANDROID_JAVA_TEMPLATE_FILES = [
 const OFFLINE_SHELL_SOURCE = path.join(ROOT, "public", "offline-shell");
 const NATIVE_ENTRY_ASSET_SOURCES = [
   [path.join(ROOT, "public", "intro-eyes.png"), "native_intro_eyes.png"],
+  [path.join(ROOT, "public", "intro-eyes_closed.png"), "native_intro_eyes_closed.png"],
   [path.join(ROOT, "public", "onboarding-bg.jpg"), "native_onboarding_bg.jpg"],
   [path.join(ROOT, "public", "splash.png"), "native_splash.png"],
   ...["ar", "de", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "ru", "tr"]

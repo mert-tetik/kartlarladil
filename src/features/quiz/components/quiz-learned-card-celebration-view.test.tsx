@@ -121,7 +121,7 @@ describe("learned-card celebration fast-forward", () => {
     vi.useRealTimers();
   });
 
-  it("one double tap speeds up the scatter and rotation, then transitions as soon as rotation ends", async () => {
+  it("waits for the accelerated scatter, final score pulse, and card rotation before transitioning", async () => {
     const { onContinue } = renderCelebration();
     const surface = document.querySelector<HTMLElement>("[data-quiz-celebration]")!;
 
@@ -140,6 +140,44 @@ describe("learned-card celebration fast-forward", () => {
       animations.rotation.finish();
       await animations.rotation.animation.finished;
     });
+    expect(onContinue).not.toHaveBeenCalled();
+
+    act(() => {
+      scatterState.onPointsArrive?.(50);
+    });
+    const score = document.querySelector("[data-quiz-celebration-score]");
+    expect(score?.textContent).toContain("150");
+    expect(score?.querySelector("[data-score-pulse-group]")).toHaveClass("animate-score-bobble");
+    expect(onContinue).not.toHaveBeenCalled();
+
+    act(() => {
+      scatterState.onPointsComplete?.();
+    });
+    expect(onContinue).not.toHaveBeenCalled();
+
+    act(() => vi.advanceTimersByTime(499));
+    expect(onContinue).not.toHaveBeenCalled();
+    act(() => vi.advanceTimersByTime(1));
+    expect(onContinue).toHaveBeenCalledTimes(1);
+  });
+
+  it("recovers when both animation callbacks are missing and still waits for the final score pulse", () => {
+    const { onContinue } = renderCelebration();
+    const surface = document.querySelector<HTMLElement>("[data-quiz-celebration]")!;
+
+    tap(surface);
+    installRunningRotationAnimations();
+    doubleTap(surface);
+
+    act(() => vi.advanceTimersByTime(1800));
+    const score = document.querySelector("[data-quiz-celebration-score]");
+    expect(score?.textContent).toContain("150");
+    expect(score?.querySelector("[data-score-pulse-group]")).toHaveClass("animate-score-bobble");
+    expect(onContinue).not.toHaveBeenCalled();
+
+    act(() => vi.advanceTimersByTime(499));
+    expect(onContinue).not.toHaveBeenCalled();
+    act(() => vi.advanceTimersByTime(1));
     expect(onContinue).toHaveBeenCalledTimes(1);
   });
 
