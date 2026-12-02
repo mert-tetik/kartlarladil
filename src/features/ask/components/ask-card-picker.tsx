@@ -1,14 +1,12 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ChevronRight, HelpCircle, Loader2, Search, X } from "lucide-react";
-import { LANGUAGE_BY_CODE } from "@/data/languages";
-import { getCardTranslation, getSearchableCardText } from "@/features/cards/card-localization";
+import { HelpCircle, Loader2, Search, X } from "lucide-react";
+import { getSearchableCardText } from "@/features/cards/card-localization";
+import { VocabularyCardView } from "@/features/cards/components/vocabulary-card-view";
 import { joinInventoryCards } from "@/features/inventory/inventory-selectors";
 import { useInventoryStore } from "@/features/inventory/inventory-store";
-import { getLanguageDisplayName, getTierLabel } from "@/i18n/labels";
 import { useLocale, useT } from "@/i18n/locale-provider";
-import { cn } from "@/lib/utils";
 import type { VocabularyCard } from "@/types/domain";
 
 export function AskCardQuestionButton({
@@ -126,29 +124,28 @@ export function AskCardPicker({
             <span>{t("common.loading")}</span>
           </div>
         ) : filteredCards.length > 0 ? (
-          <div className="grid gap-2 sm:grid-cols-2">
-            {filteredCards.map(({ card }) => (
-              <button
-                key={card.sourceKey}
-                type="button"
-                onClick={() => onSelectCard(card)}
-                className="flex min-h-[5.25rem] min-w-0 items-center gap-3 rounded-xl border border-white/10 border-s-4 bg-neutral-900/90 px-3 py-2.5 text-start transition-colors hover:bg-neutral-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
-                style={{ borderInlineStartColor: `var(--tier-${card.tier.toLowerCase()})` }}
-                data-ask-card-option={card.sourceKey}
-              >
-                <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                  <span className="truncate text-base font-semibold" dir={LANGUAGE_BY_CODE[card.language].dir}>
-                    {card.term}
-                  </span>
-                  <span className="truncate text-sm text-neutral-300" dir={locale === "ar" ? "rtl" : "ltr"}>
-                    {getCardTranslation(card, locale)}
-                  </span>
-                  <span className="truncate text-xs text-neutral-400">
-                    {getLanguageDisplayName(card.language, locale)} · {getTierLabel(card.tier, locale)}
-                  </span>
-                </span>
-                <ChevronRight className={cn("size-4 shrink-0 text-neutral-400", locale === "ar" && "rotate-180")} aria-hidden="true" />
-              </button>
+          <div className="grid grid-cols-2 gap-x-3 gap-y-4 sm:gap-x-4" data-ask-card-grid>
+            {filteredCards.map(({ card, inventory }) => (
+              <div key={card.sourceKey} className="relative aspect-[3/4] min-w-0">
+                <div aria-hidden="true" className="pointer-events-none h-full w-full">
+                  <VocabularyCardView
+                    card={card}
+                    inventory={inventory}
+                    face="front"
+                    flippable={false}
+                    showActions={false}
+                    compact
+                    className="h-full min-h-0 w-full"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onSelectCard(card)}
+                  aria-label={`${card.term}: ${t("ask.cardQuestion")}`}
+                  className="absolute inset-0 z-10 h-full w-full touch-manipulation rounded-[12%/8.5%] bg-transparent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+                  data-ask-card-option={card.sourceKey}
+                />
+              </div>
             ))}
           </div>
         ) : (

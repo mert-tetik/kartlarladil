@@ -7,6 +7,7 @@ import { getTierLabel } from "@/i18n/labels";
 import { useLocale, useT } from "@/i18n/locale-provider";
 import { canUseSuperWater, formatSuperWaterText } from "@/lib/super-water";
 import { cn } from "@/lib/utils";
+import { vibrate } from "@/lib/vibration";
 import type { LanguageCode, Tier } from "@/types/domain";
 
 const TIER_ICONS: Record<Tier, typeof Sprout> = {
@@ -51,6 +52,7 @@ export function AiPracticeTierSelection({
               <Link
                 key={tier}
                 href={practicePath(tier)}
+                onClick={() => vibrate("firm-tap")}
                 className={`group flex min-h-28 w-full items-center gap-3 rounded-lg px-5 py-4 text-white shadow-sm transition-transform hover:scale-[1.02] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground ${tierAccent}`}
               >
                 <Icon className="size-14 shrink-0 text-white" aria-hidden="true" />

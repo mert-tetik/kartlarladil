@@ -4397,7 +4397,11 @@ export function QuizStation({
   if (phase === "easy-learning-quiz" && easyLearningQuestion && selectedLanguage) {
     return (
       <>
-        <div className="flex min-h-full w-full flex-1 items-center justify-center overflow-y-auto py-3" data-easy-learning-quiz-stage>
+        <div
+          className="flex min-h-full w-full flex-1 items-center justify-center overflow-y-auto py-3"
+          data-easy-learning-quiz-stage
+          data-learn-quiz-page="easy-learning"
+        >
           <EasyLearningMatchingView
             question={easyLearningQuestion}
             language={selectedLanguage}

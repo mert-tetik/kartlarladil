@@ -228,6 +228,7 @@ function CharacterPracticeCard({
   return (
     <Link
       href={href}
+      onClick={() => vibrate("firm-tap")}
       className="group overflow-hidden rounded-lg border border-border bg-background-card transition-all duration-200 hover:-translate-y-0.5 hover:border-border hover:bg-background focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground"
     >
       <div

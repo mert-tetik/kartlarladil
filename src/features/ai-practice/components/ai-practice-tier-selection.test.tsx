@@ -1,7 +1,10 @@
-import { render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { fireEvent, render, screen } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
 import { AiPracticeTierSelection } from "@/features/ai-practice/components/ai-practice-tier-selection";
 import { LocaleProvider } from "@/i18n/locale-provider";
+import { vibrate } from "@/lib/vibration";
+
+vi.mock("@/lib/vibration", () => ({ vibrate: vi.fn() }));
 
 describe("AiPracticeTierSelection", () => {
   it("shows only A1, B1, and C1 as full-width single-column choices", () => {
@@ -43,5 +46,17 @@ describe("AiPracticeTierSelection", () => {
     );
     expect(firstTierLink).toHaveClass("items-center", "gap-3", "min-h-28");
     expect(firstTierLink.querySelector("svg")).toHaveClass("size-14", "shrink-0");
+  });
+
+  it("plays a firm phone vibration when a practice level is selected", () => {
+    render(
+      <LocaleProvider initialLocale="tr">
+        <AiPracticeTierSelection language="en" characterId="clara" />
+      </LocaleProvider>,
+    );
+
+    fireEvent.click(screen.getAllByRole("link")[0]);
+
+    expect(vibrate).toHaveBeenCalledWith("firm-tap");
   });
 });

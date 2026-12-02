@@ -2870,6 +2870,8 @@ describe("QuizStation practice presentation", () => {
       expect(document.querySelector("[data-easy-learning-matching-screen]")).toBeInTheDocument();
       expect(document.querySelectorAll("[data-bonus-term]")).toHaveLength(5);
     }, { timeout: 5_000 });
+    expect(document.querySelector("[data-easy-learning-quiz-stage]"))
+      .toHaveAttribute("data-learn-quiz-page", "easy-learning");
     expect(document.querySelector("[data-easy-learning-matching-screen]"))
       .toHaveClass("quiz-flow-enter-right");
     expect(useInventoryStore.getState().cards.every((card) => card.correctCount === 1)).toBe(true);

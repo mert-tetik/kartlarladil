@@ -38,6 +38,10 @@ vi.mock("@/features/subscriptions/components/upgrade-dialog", () => ({
   UpgradeDialog: () => null,
 }));
 
+vi.mock("@/features/auth/auth-client", () => ({
+  useRequireAuthAction: () => (action: () => void) => action(),
+}));
+
 afterEach(() => {
   sendTwaAnalyticsEventMock.mockReset();
   vi.restoreAllMocks();
@@ -115,7 +119,14 @@ describe("AskChatPanel", () => {
 
     await user.click(screen.getByRole("button", { name: "Kart sor" }));
     const picker = await screen.findByRole("dialog", { name: "Sorulacak kartı seç" });
-    await user.click(within(picker).getByRole("button", { name: new RegExp(card.term) }));
+    const grid = picker.querySelector("[data-ask-card-grid]");
+    const cardOption = within(picker).getByRole("button", { name: new RegExp(card.term) });
+
+    expect(grid).toHaveClass("grid-cols-2");
+    expect(cardOption.parentElement?.querySelector("[data-card-face]")).toHaveAttribute("data-card-face", "front");
+    expect(cardOption.parentElement?.querySelector('[data-testid="card-term"]')).toHaveTextContent(card.term);
+
+    await user.click(cardOption);
 
     await waitFor(() => {
       expect(fetchMock).toHaveBeenCalledWith(

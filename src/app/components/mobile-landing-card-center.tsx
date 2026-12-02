@@ -200,6 +200,8 @@ export function MobileLandingCardCenter({
   onOpenImageTranslate,
   onOpenCreate,
   onOpenGroups,
+  initialCardId,
+  onInitialCardOpened,
   showEmptyDeckPointer,
 }: {
   activeCards: InventoryCardView[];
@@ -214,6 +216,8 @@ export function MobileLandingCardCenter({
   onOpenImageTranslate: () => void;
   onOpenCreate: () => void;
   onOpenGroups: () => void;
+  initialCardId?: string | null;
+  onInitialCardOpened?: () => void;
   showEmptyDeckPointer: boolean;
 }) {
   const { locale } = useLocale();
@@ -232,6 +236,20 @@ export function MobileLandingCardCenter({
     },
     [activeCards, learnedCards, status],
   );
+
+  useEffect(() => {
+    if (!isOpen || !initialCardId) return;
+    const initialCard = cards.find(({ card }) => card.id === initialCardId || card.sourceKey === initialCardId);
+    if (!initialCard) return;
+
+    const frame = window.requestAnimationFrame(() => {
+      setPodiumMode("collection");
+      setSelectedCardId(initialCard.card.id);
+      setPodiumOpen(true);
+      onInitialCardOpened?.();
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [cards, initialCardId, isOpen, onInitialCardOpened]);
 
   function handleToggle() {
     onOpenChange(!isOpen);
@@ -252,7 +270,7 @@ export function MobileLandingCardCenter({
     setPodiumMode("collection");
     setSelectedCardId(cardId);
     setPodiumOpen(true);
-  }, []);
+  }, [setPodiumMode, setSelectedCardId, setPodiumOpen]);
 
   return (
     <section

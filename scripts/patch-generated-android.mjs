@@ -18,6 +18,7 @@ import {
   getMetaAndroidConfig,
   META_ANDROID_SDK_VERSION,
 } from "./meta-android-config.mjs";
+import { generateNativeEntryCopy } from "./generate-native-entry-copy.mjs";
 
 export { validateGoogleServicesConfig } from "./google-services-config.mjs";
 
@@ -34,6 +35,7 @@ export const ASSET_DELIVERY_VERSION = "2.3.0";
 export const PLAY_REVIEW_VERSION = "2.0.2";
 export const ANDROIDX_WEBKIT_VERSION = "1.17.1";
 export const GOOGLE_SERVICES_PLUGIN_VERSION = "4.4.2";
+export const NATIVE_ENTRY_ENABLED = process.env.FOXIESDECK_NATIVE_ENTRY_ENABLED !== "0";
 export const ANDROID_JAVA_TEMPLATE_FILES = [
   "Application.java",
   "LauncherActivity.java",
@@ -45,12 +47,23 @@ export const ANDROID_JAVA_TEMPLATE_FILES = [
   "NativeVibrationBridge.java",
   "NativeLoadingIndicatorView.java",
   "NativeLoadingCatalog.java",
+  "NativeEntryCopy.java",
+  "NativeEntryView.java",
   "NativeAnalyticsReceiver.java",
   "NativeMetaAnalytics.java",
   "EventReceiverActivity.java",
 ];
 
 const OFFLINE_SHELL_SOURCE = path.join(ROOT, "public", "offline-shell");
+const NATIVE_ENTRY_ASSET_SOURCES = [
+  [path.join(ROOT, "public", "intro-eyes.png"), "native_intro_eyes.png"],
+  [path.join(ROOT, "public", "onboarding-bg.jpg"), "native_onboarding_bg.jpg"],
+  [path.join(ROOT, "public", "splash.png"), "native_splash.png"],
+  ...Array.from({ length: 19 }, (_, index) => [
+    path.join(ROOT, "public", "profile-pictures", `pp_${index + 1}.webp`),
+    `native_profile_${index + 1}.webp`,
+  ]),
+];
 
 const FILE_PROVIDER_PATHS = `<?xml version="1.0" encoding="utf-8"?>
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
@@ -152,6 +165,7 @@ android {
         resValue "string", "launcherName", "FoxiesDeck"
         resValue "string", "launchUrl", "https://${quoteGroovy(host)}/native-launch"
         resValue "string", "hostName", "${quoteGroovy(host)}"
+        resValue "bool", "native_entry_enabled", "${NATIVE_ENTRY_ENABLED}"
 ${metaResValues}
     }
 
@@ -510,6 +524,26 @@ async function copyNativeSplashAsset(projectDir) {
   await fs.copyFile(NATIVE_SPLASH_SOURCE, targetPath);
 }
 
+async function copyNativeEntryAssets(projectDir) {
+  const drawableDirectory = path.join(
+    projectDir,
+    "app",
+    "src",
+    "main",
+    "res",
+    "drawable-nodpi",
+  );
+  await fs.mkdir(drawableDirectory, { recursive: true });
+
+  for (const [source, fileName] of NATIVE_ENTRY_ASSET_SOURCES) {
+    await fs.copyFile(source, path.join(drawableDirectory, fileName));
+  }
+
+  await generateNativeEntryCopy(
+    path.join(projectDir, "app", "src", "main", "assets", "native-entry-copy.json"),
+  );
+}
+
 function loadVocabularyCardsForNativeFallback() {
   const bundle = buildSync({
     absWorkingDir: ROOT,
@@ -522,18 +556,18 @@ function loadVocabularyCardsForNativeFallback() {
     tsconfig: path.join(ROOT, "tsconfig.json"),
     write: false,
   });
-  const module = { exports: {} };
+  const cjsModule = { exports: {} };
   runInNewContext(bundle.outputFiles[0].text, {
     Buffer,
     clearTimeout,
     console,
-    exports: module.exports,
-    module,
+    exports: cjsModule.exports,
+    module: cjsModule,
     process,
     require,
     setTimeout,
   });
-  return module.exports.VOCABULARY_CARDS;
+  return cjsModule.exports.VOCABULARY_CARDS;
 }
 
 function javaString(value) {
@@ -756,6 +790,7 @@ export async function patchGeneratedAndroidProject(
     FILE_PROVIDER_PATHS,
   );
   await patchJavaTemplates(projectDir, packageName);
+  await copyNativeEntryAssets(projectDir);
   await writeText(
     path.join(
       projectDir,

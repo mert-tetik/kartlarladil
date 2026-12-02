@@ -32,6 +32,7 @@ import { OfflineRouteOverlay } from "@/app/offline/offline-route-overlay";
 import { SlowConnectionMonitor } from "@/components/slow-connection-monitor";
 import { MobileBackNavigation } from "@/components/mobile-back-navigation";
 import { NativeLoadingCardsBridge } from "@/components/native-loading-cards-bridge";
+import { NativeEntryBridge } from "@/components/native-entry-bridge";
 import { AnalyticsSessionTracker } from "@/components/analytics-session-tracker";
 import { PerformanceDiagnosticsProvider } from "@/components/performance-diagnostics-provider";
 
@@ -66,6 +67,7 @@ export function NativeAppShell({
         <AuthSessionProvider user={user}>
           <AnalyticsSessionTracker />
           <NativeLoadingCardsBridge />
+          <NativeEntryBridge />
           <PerformanceDiagnosticsProvider />
           <QuizPoolAuthBoundary />
           <OfflineInventorySync />

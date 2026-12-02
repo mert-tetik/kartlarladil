@@ -35,6 +35,8 @@ declare global {
       setProfileDataReady?: () => void;
       setPerformanceDiagnosticsContext?: (enabled: boolean, ownerHash: string) => void;
       setWebNavigationTiming?: (payload: string) => void;
+      setEntryContext?: (payload: string) => void;
+      setEntryReady?: () => void;
       getPerformanceDeviceInfo?: () => string;
       getPendingPerformanceSnapshots?: () => string;
       acknowledgePerformanceSnapshot?: (eventId: string) => void;

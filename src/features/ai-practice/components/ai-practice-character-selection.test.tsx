@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LANDING_CARD_LANGUAGE_KEY } from "@/app/components/landing-card-language";
@@ -6,6 +6,7 @@ import { AiPracticeCharacterSelection } from "@/features/ai-practice/components/
 import { getAiPracticeCharacters } from "@/features/ai-practice/ai-practice-data";
 import { getAiPracticeScenarios } from "@/features/ai-practice/ai-practice-scenarios";
 import { LocaleProvider } from "@/i18n/locale-provider";
+import { vibrate } from "@/lib/vibration";
 
 const subscriptionState = vi.hoisted(() => ({
   effectivePlan: null as "free" | "basic" | "pro" | null,
@@ -25,11 +26,14 @@ vi.mock("@/features/subscriptions/components/upgrade-dialog", () => ({
   ),
 }));
 
+vi.mock("@/lib/vibration", () => ({ vibrate: vi.fn() }));
+
 const defaultMatchMedia = window.matchMedia;
 
 describe("AiPracticeCharacterSelection", () => {
   beforeEach(() => {
     subscriptionState.effectivePlan = null;
+    vi.clearAllMocks();
   });
 
   afterEach(() => {
@@ -50,6 +54,18 @@ describe("AiPracticeCharacterSelection", () => {
     expect(container).toHaveClass("max-lg:flex-1", "max-lg:h-full");
     expect(list).toBeInTheDocument();
     expect(screen.getAllByRole("link")).toHaveLength(getAiPracticeCharacters().length);
+  });
+
+  it("plays a firm phone vibration when a character is selected", () => {
+    render(
+      <LocaleProvider initialLocale="en">
+        <AiPracticeCharacterSelection language="en" locale="en" tier="A1" />
+      </LocaleProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("link", { name: /clara/i }));
+
+    expect(vibrate).toHaveBeenCalledWith("firm-tap");
   });
 
   it("gives the language and practice-mode controls matching taller touch targets", () => {

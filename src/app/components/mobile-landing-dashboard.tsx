@@ -72,6 +72,10 @@ import {
 } from "@/features/missions/mission-navigation";
 import { useLeaderboardData } from "@/features/leaderboard/use-leaderboard";
 import { useLeaderboardOverlay } from "@/features/leaderboard/components/leaderboard-overlay-provider";
+import {
+  NATIVE_ENTRY_INTENT_EVENT,
+  type NativeEntryIntent,
+} from "@/components/native-entry-bridge";
 
 import { vibrate } from "@/lib/vibration";
 import { beginNavigationIntent, isActiveNavigationIntent } from "@/lib/navigation-intent";
@@ -235,6 +239,7 @@ export function MobileLandingDashboard() {
   const [selectedMedalSourceRect, setSelectedMedalSourceRect] = useState<DOMRect | null>(null);
   const [cardCenterStatus, setCardCenterStatus] = useState<"all" | "active" | "learned">("all");
   const [cardCenterOpen, setCardCenterOpen] = useState(false);
+  const [pendingCardPodiumId, setPendingCardPodiumId] = useState<string | null>(null);
   const [rankLayoutHeight, setRankLayoutHeight] = useState<number | null>(null);
   const rankRegionRef = useRef<HTMLDivElement>(null);
   const allowRequestedLanguageRef = useRef(parseLandingLanguage(searchParams.get("language")) !== null);
@@ -352,6 +357,66 @@ export function MobileLandingDashboard() {
       window.removeEventListener(TUTORIAL_CARD_LAYER_CLOSED_EVENT, handleLayerClosed);
     };
   }, [addCards]);
+
+  const handleNativeEntryIntent = useEffectEvent((detail: NativeEntryIntent) => {
+    const language = getValidLanguageOverride(detail.payload?.language);
+
+    switch (detail.intent) {
+      case "openLeaderboard":
+        requireAuthAction(() => openLeaderboard(), { nextPath: "/leaderboard" });
+        break;
+      case "openLearn":
+        handleStartLearning(language ?? undefined);
+        break;
+      case "openLearnedReview":
+        handleRepeatLearned();
+        break;
+      case "openRandomCards":
+        handleDrawCards(language ?? undefined);
+        break;
+      case "openCustomCards":
+        handleCreateCard(language ?? undefined);
+        break;
+      case "openCardGroups":
+        handleOpenCardGroups(language ?? undefined);
+        break;
+      case "openCardCenter":
+        openCardCenter(detail.payload?.status === "learned" ? "learned" : "active");
+        break;
+      case "openCardPodium":
+        setPendingCardPodiumId(typeof detail.payload?.cardId === "string" ? detail.payload.cardId : null);
+        openCardCenter(detail.payload?.status === "learned" ? "learned" : "active");
+        break;
+      case "openPricing":
+        navigateWithRouteTransition(() => router.push("/pricing"));
+        break;
+      case "openSubscriptionDetails":
+        navigateWithRouteTransition(() => router.push("/account/subscription"));
+        break;
+      case "openResetPassword":
+        navigateWithRouteTransition(() => router.push("/reset-password"));
+        break;
+      case "openTerms":
+        navigateWithRouteTransition(() => router.push("/terms"));
+        break;
+      case "openPrivacy":
+        navigateWithRouteTransition(() => router.push("/privacy"));
+        break;
+      default:
+        break;
+    }
+  });
+
+  useEffect(() => {
+    function handleNativeIntent(event: Event) {
+      const detail = (event as CustomEvent<NativeEntryIntent>).detail;
+      if (!detail?.intent) return;
+      handleNativeEntryIntent(detail);
+    }
+
+    window.addEventListener(NATIVE_ENTRY_INTENT_EVENT, handleNativeIntent);
+    return () => window.removeEventListener(NATIVE_ENTRY_INTENT_EVENT, handleNativeIntent);
+  }, []);
 
   useEffect(() => {
     router.prefetch("/create-card");
@@ -1204,6 +1269,8 @@ export function MobileLandingDashboard() {
         onOpenImageTranslate={() => handleOpenImageTranslate()}
         onOpenCreate={() => handleCreateCard()}
         onOpenGroups={() => handleOpenCardGroups()}
+        initialCardId={pendingCardPodiumId}
+        onInitialCardOpened={() => setPendingCardPodiumId(null)}
         showEmptyDeckPointer={activeCount === 0 && !hasLandingLayerOpen}
       />
 

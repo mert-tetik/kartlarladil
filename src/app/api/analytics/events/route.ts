@@ -86,6 +86,13 @@ const analyticsPropertiesSchema = z.record(
 
 const analyticsEventSchema = z.object({
   event_name: z.enum([
+    "native_intro_viewed",
+    "native_tutorial_started",
+    "native_onboarding_viewed",
+    "native_landing_viewed",
+    "native_login_viewed",
+    "native_register_viewed",
+    "native_onboarding_completed",
     "tutorial_completed",
     "tutorial_skipped",
     "tutorial_card_add_method_selected",
