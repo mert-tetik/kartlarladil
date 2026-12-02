@@ -59,6 +59,12 @@ const NATIVE_ENTRY_ASSET_SOURCES = [
   [path.join(ROOT, "public", "intro-eyes.png"), "native_intro_eyes.png"],
   [path.join(ROOT, "public", "onboarding-bg.jpg"), "native_onboarding_bg.jpg"],
   [path.join(ROOT, "public", "splash.png"), "native_splash.png"],
+  ...["ar", "de", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "ru", "tr"]
+    .map((code) => [
+      path.join(ROOT, "public", "flags", "language", `${code}.webp`),
+      `native_flag_${code}.webp`,
+    ]),
+  [path.join(ROOT, "public", "flags", "language", "zh-CN.webp"), "native_flag_zh_cn.webp"],
   ...Array.from({ length: 19 }, (_, index) => [
     path.join(ROOT, "public", "profile-pictures", `pp_${index + 1}.webp`),
     `native_profile_${index + 1}.webp`,
@@ -373,6 +379,7 @@ const APP_ICON = `<?xml version="1.0" encoding="utf-8"?>
 
 const LAUNCHER_COLOR = "#FE6507";
 const NATIVE_SPLASH_SOURCE = path.join(ROOT, "public", "splash.png");
+const NATIVE_SUPER_WATER_SOURCE = path.join(ROOT, "public", "fonts", "super-water.ttf");
 
 const APP_THEME = `<?xml version="1.0" encoding="utf-8"?>
 <resources>
@@ -538,6 +545,10 @@ async function copyNativeEntryAssets(projectDir) {
   for (const [source, fileName] of NATIVE_ENTRY_ASSET_SOURCES) {
     await fs.copyFile(source, path.join(drawableDirectory, fileName));
   }
+
+  const assetsDirectory = path.join(projectDir, "app", "src", "main", "assets");
+  await fs.mkdir(assetsDirectory, { recursive: true });
+  await fs.copyFile(NATIVE_SUPER_WATER_SOURCE, path.join(assetsDirectory, "native_super_water.ttf"));
 
   await generateNativeEntryCopy(
     path.join(projectDir, "app", "src", "main", "assets", "native-entry-copy.json"),
