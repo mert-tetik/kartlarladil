@@ -69,7 +69,7 @@ function completePointScatter() {
   act(() => vi.advanceTimersByTime(500));
 }
 
-function installRunningRotationAnimation() {
+function createRunningAnimation() {
   let resolveFinished!: (animation: Animation) => void;
   const finished = new Promise<Animation>((resolve) => {
     resolveFinished = resolve;
@@ -82,15 +82,29 @@ function installRunningRotationAnimation() {
       animation.playbackRate = rate;
     }),
   } as unknown as Animation;
-  const flipElement = document.querySelector<HTMLElement>(".animate-quiz-card-continuous-two-turn")!;
-  Object.defineProperty(flipElement, "getAnimations", {
-    configurable: true,
-    value: () => [animation],
-  });
-
   return {
     animation,
     finish: () => resolveFinished(animation),
+  };
+}
+
+function installRunningRotationAnimations() {
+  const rotation = createRunningAnimation();
+  const cardMotion = createRunningAnimation();
+  const flipElement = document.querySelector<HTMLElement>(".animate-quiz-card-continuous-two-turn")!;
+  const cardElement = document.querySelector<HTMLElement>("[data-quiz-celebration-card]")!;
+  Object.defineProperty(flipElement, "getAnimations", {
+    configurable: true,
+    value: () => [rotation.animation],
+  });
+  Object.defineProperty(cardElement, "getAnimations", {
+    configurable: true,
+    value: () => [cardMotion.animation],
+  });
+
+  return {
+    rotation,
+    cardMotion,
   };
 }
 
@@ -112,23 +126,19 @@ describe("learned-card celebration fast-forward", () => {
     const surface = document.querySelector<HTMLElement>("[data-quiz-celebration]")!;
 
     tap(surface);
-    const rotation = installRunningRotationAnimation();
+    expect(scatterState.fastForwardSignal).toBe(0);
+    const animations = installRunningRotationAnimations();
     doubleTap(surface);
 
     expect(scatterState.fastForwardSignal).toBe(1);
     expect(surface).toHaveAttribute("data-quiz-celebration-fast-forwarded", "true");
-    expect(rotation.animation.updatePlaybackRate).toHaveBeenCalledWith(2);
-    expect(onContinue).not.toHaveBeenCalled();
-
-    act(() => {
-      scatterState.onPointsArrive?.(50);
-      scatterState.onPointsComplete?.();
-    });
+    expect(animations.rotation.animation.updatePlaybackRate).toHaveBeenCalledWith(2);
+    expect(animations.cardMotion.animation.updatePlaybackRate).toHaveBeenCalledWith(2);
     expect(onContinue).not.toHaveBeenCalled();
 
     await act(async () => {
-      rotation.finish();
-      await rotation.animation.finished;
+      animations.rotation.finish();
+      await animations.rotation.animation.finished;
     });
     expect(onContinue).toHaveBeenCalledTimes(1);
   });

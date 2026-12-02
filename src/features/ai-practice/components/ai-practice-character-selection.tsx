@@ -108,7 +108,7 @@ export function AiPracticeCharacterSelection({
             vibrate("tap");
             setLanguageSheetOpen(true);
           }}
-          className="flex w-full shrink-0 items-center justify-between rounded-xl border border-black/10 bg-white px-4 py-1.5 text-left text-slate-950 transition-colors hover:bg-slate-100"
+          className="flex h-14 w-full shrink-0 items-center justify-between rounded-xl border border-black/10 bg-white px-4 text-left text-slate-950 transition-colors hover:bg-slate-100"
         >
           <span className="flex items-center gap-3">
             <LanguageFlag code={selectedLanguage} className="h-6 w-9" />
@@ -119,9 +119,9 @@ export function AiPracticeCharacterSelection({
         </button>
       </div>
 
-      <div className="mb-4 rounded-xl bg-background-muted p-1" data-ai-practice-mode-switch data-route-transition-surface>
+      <div className="mb-4 h-14 rounded-xl bg-background-muted p-1" data-ai-practice-mode-switch data-route-transition-surface>
         <p className="sr-only">{t("page.aiPractice.modeLabel")}</p>
-        <div className="grid grid-cols-2 gap-1">
+        <div className="grid h-full grid-cols-2 gap-1">
           <button
             type="button"
             onClick={() => {
@@ -129,7 +129,7 @@ export function AiPracticeCharacterSelection({
               setMode("character");
             }}
             aria-pressed={mode === "character"}
-            className={`flex items-center justify-center gap-2 rounded-lg px-3 py-2.5 text-sm font-semibold transition-colors ${mode === "character" ? "bg-background-card text-foreground shadow-sm" : "text-foreground-secondary hover:text-foreground"}`}
+            className={`flex h-full items-center justify-center gap-2 rounded-lg px-3 text-sm font-semibold transition-colors ${mode === "character" ? "bg-background-card text-foreground shadow-sm" : "text-foreground-secondary hover:text-foreground"}`}
           >
             <UsersRound className="size-4" aria-hidden="true" />
             {t("page.aiPractice.characterMode")}
@@ -141,7 +141,7 @@ export function AiPracticeCharacterSelection({
               setMode("scenario");
             }}
             aria-pressed={mode === "scenario"}
-            className={`flex items-center justify-center gap-2 rounded-lg px-3 py-2.5 text-sm font-semibold transition-colors ${mode === "scenario" ? "bg-background-card text-foreground shadow-sm" : "text-foreground-secondary hover:text-foreground"}`}
+            className={`flex h-full items-center justify-center gap-2 rounded-lg px-3 text-sm font-semibold transition-colors ${mode === "scenario" ? "bg-background-card text-foreground shadow-sm" : "text-foreground-secondary hover:text-foreground"}`}
           >
             <MessageCircle className="size-4" aria-hidden="true" />
             {t("page.aiPractice.scenarioMode")}

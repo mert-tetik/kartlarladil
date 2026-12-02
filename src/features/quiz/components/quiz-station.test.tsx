@@ -635,6 +635,42 @@ describe("ResultView star rating", () => {
 });
 
 describe("ResultView medal stages", () => {
+  it("keeps the existing achievement message visible while result synchronization is pending", () => {
+    vi.useFakeTimers();
+    const learnedCard = VOCABULARY_CARDS.find((card) => card.language === "en" && card.tier === "A1")!;
+
+    render(
+      <LocaleProvider initialLocale="en">
+        <AuthSessionProvider user={null}>
+          <ResultFlowView
+            mode="active"
+            selectedLanguage="en"
+            results={{ correct: [learnedCard], incorrect: [], learned: [learnedCard] }}
+            selectedCount={1}
+            chestOpened={false}
+            locked
+            showResultMessage
+            learnedCards={[learnedCard]}
+            onRestart={vi.fn()}
+            onExit={vi.fn()}
+          />
+        </AuthSessionProvider>
+      </LocaleProvider>,
+    );
+
+    expect(document.querySelector("[data-quiz-result-flow]")).toBeInTheDocument();
+    expect(document.querySelector("[data-quiz-result-message-view]")).toBeVisible();
+    act(() => vi.advanceTimersByTime(16));
+
+    const continueButton = document.querySelector<HTMLButtonElement>("[data-quiz-result-message-continue]");
+    expect(continueButton).toBeEnabled();
+    fireEvent.click(continueButton!);
+    act(() => vi.advanceTimersByTime(360));
+
+    expect(document.querySelector("[data-quiz-result-main-layer]")).toBeInTheDocument();
+    expect(document.querySelector("[data-quiz-result-view]")).toBeInTheDocument();
+  });
+
   it("completes the sequential medal reveal after all medals settle", () => {
     vi.useFakeTimers();
     const onRevealComplete = vi.fn();

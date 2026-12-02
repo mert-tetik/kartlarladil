@@ -37,6 +37,7 @@ import { useLocale, useT } from "@/i18n/locale-provider";
 import { APP_NAME } from "@/lib/constants";
 import { cn } from "@/lib/utils";
 import { vibrate } from "@/lib/vibration";
+import { isAiPracticeChatPath, isMessagingChatPath } from "@/lib/chat-routes";
 import { canUseSuperWater, formatSuperWaterText } from "@/lib/super-water";
 import type { TranslationKey } from "@/i18n/dictionaries";
 
@@ -125,11 +126,8 @@ export function AppNavigation({ user }: { user: AuthShellUser | null }) {
   const paidPlan = entitlements?.effectivePlan === "basic" || entitlements?.effectivePlan === "pro"
     ? entitlements.effectivePlan
     : null;
-  const pathnameSegments = pathname.split("/").filter(Boolean);
-  const isAiPracticeChatRoute =
-    pathnameSegments[0] === "ai-practice" &&
-    pathnameSegments.length === 3 &&
-    pathnameSegments[2] !== "character";
+  const isAiPracticeChatRoute = isAiPracticeChatPath(pathname);
+  const isMessagingChatRoute = isMessagingChatPath(pathname);
   const isGamePlayRoute = pathname.startsWith("/games/");
   const isGamesRoute = pathname === "/games" || isGamePlayRoute;
 
@@ -180,7 +178,7 @@ export function AppNavigation({ user }: { user: AuthShellUser | null }) {
 
   return (
     <>
-      {!isGamesRoute ? (
+      {!isGamesRoute && !isMessagingChatRoute ? (
         <>
           <a
             href="#main-content"

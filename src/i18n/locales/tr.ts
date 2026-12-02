@@ -1,4 +1,3 @@
-﻿
 const dictionary = {
   "quiz.continuation.header.leaderboard": "Leaderboard'da yüksel",
   "quiz.continuation.header.medals": "Daha fazla madalyon topla",
@@ -145,6 +144,10 @@ const dictionary = {
   "ask.emptyResponse": "Cevap boş geldi. Yeni bir mesaj deneyebilirsin.",
   "ask.error": "Şu an cevap alınamadı. Biraz sonra tekrar dene.",
   "ask.initialPrompt": "{term} kelimesini bana anlat ve örnekler ver.",
+  "ask.cardQuestion": "Kart sor",
+  "ask.cardPickerTitle": "Sorulacak kartı seç",
+  "ask.cardPickerEmpty": "Koleksiyonunda henüz kart yok.",
+  "ask.cardPickerNoResults": "Aramana uygun kart bulunamadı.",
   "ask.invalidRequest": "İstek geçersiz. Sayfayı yenileyip tekrar dene.",
   "ask.limitReached": "AI mesaj limitine ulaştın. Planını yükselterek daha fazla mesaj gönderebilirsin.",
   "ask.loginRequired": "Sor sormak için giriş yapmalısın.",
@@ -466,6 +469,7 @@ const dictionary = {
   "page.accountSubscription.description": "Aktif aboneliğini ve son webhook olaylarını görüntüle.",
   "page.accountSubscription.title": "Abonelik detayları",
   "page.aiPractice.charactersDescription": "{language} pratiği için konuşma stilini seç.",
+  "page.aiPractice.conversationPointsPrompt": "Konuştukça puan kazan!",
   "page.aiPractice.charactersTitle": "Kimle konuşmak istersin?",
   "page.aiPractice.chooseLanguagePrompt": "Pratik yapmak istediğin dili seç",
   "page.aiPractice.description": "Pratik yapmak istediğin dili ve seviyeyi seç, bir karakter belirle ve hedef dilde kaydedilmeyen canlı bir sohbet başlat.",

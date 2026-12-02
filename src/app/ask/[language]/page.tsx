@@ -50,7 +50,6 @@ export default async function AskPage({ params, searchParams }: AskPageProps) {
       <AskChatPanel
         contextLanguage={initialTerm ? rawLanguage : undefined}
         initialTerm={initialTerm}
-        nativeLocale={user.profile.preferredUiLocale ?? locale}
         fallbackLearningLanguage={user.profile.preferredLanguageCode ?? locale}
       />
     </section>

@@ -1,5 +1,5 @@
 {
-  "version": "1b8d87e00f35e7878c59b4a3b3eb63ae0b4214098ef7e1e1d054769b93678e94",
+  "version": "ffbe807b91d5dc50d5460ee98fff4bcfd7480abac2b4e866d1cb532edf0e86d5",
   "assets": [
     {
       "url": "/AppLogdfo.png",
@@ -88,6 +88,14 @@
     {
       "url": "/ai-characters/wise-elder.webp",
       "revision": "2041ca995b50d60d353e7260ff0791ee6521e8e39d6cce2e72fabe3cccf0636c"
+    },
+    {
+      "url": "/ai-chat-backgrounds/ask-orange-3d-checker-background.webp",
+      "revision": "f2d26774d525610d89d14dfbe8ce70eae36accacab78db52c6dd5c5e7a5beda9"
+    },
+    {
+      "url": "/ai-chat-backgrounds/ask-orange-background.webp",
+      "revision": "28086609cdda38621c66ce6b47c1c5ee10d7053fc168fb89136fc980c6c6891d"
     },
     {
       "url": "/ai-chat-backgrounds/campus-friend.webp",

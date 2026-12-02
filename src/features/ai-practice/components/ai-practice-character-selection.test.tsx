@@ -52,6 +52,23 @@ describe("AiPracticeCharacterSelection", () => {
     expect(screen.getAllByRole("link")).toHaveLength(getAiPracticeCharacters().length);
   });
 
+  it("gives the language and practice-mode controls matching taller touch targets", () => {
+    render(
+      <LocaleProvider initialLocale="en">
+        <AiPracticeCharacterSelection language="en" locale="en" tier="A1" />
+      </LocaleProvider>,
+    );
+
+    const languageButton = document.querySelector("[data-ai-practice-language-button]");
+    const modeSwitch = document.querySelector("[data-ai-practice-mode-switch]");
+    const modeButtons = modeSwitch?.querySelectorAll("button");
+
+    expect(languageButton).toHaveClass("h-14");
+    expect(modeSwitch).toHaveClass("h-14");
+    expect(modeButtons).toHaveLength(2);
+    modeButtons?.forEach((button) => expect(button).toHaveClass("h-full"));
+  });
+
   it("uses each character's darkened chat background behind the selection portrait", () => {
     render(
       <LocaleProvider initialLocale="en">

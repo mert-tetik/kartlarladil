@@ -156,6 +156,8 @@
   --theme-dark-indicator: #090909;
   --app-header-height: 4rem;
   --mobile-nav-bar-height: 3.5rem;
+  /* Shared inset keeps fixed chat composers above the floating tab bar. */
+  --mobile-nav-bottom-offset: 14px;
   --mobile-keyboard-offset: 0px;
   --pricing-mobile-surface: #36363b;
   --pricing-mobile-button-surface: #242428;
@@ -898,7 +900,7 @@ button:disabled,
 
 .mobile-main-nav-frame {
   background: var(--background-card);
-  bottom: 14px;
+  bottom: var(--mobile-nav-bottom-offset);
   contain: layout style;
   height: var(--mobile-nav-bar-height);
   left: 0;
@@ -3876,7 +3878,7 @@ body:has([data-ask-chat-page]) .page-transition-shell {
   padding-bottom: 0;
   position: fixed;
   right: 0;
-  top: var(--app-header-height);
+  top: 0;
   transform: none;
   will-change: auto;
 }
@@ -3969,7 +3971,8 @@ body:has([data-ask-chat-page]) [data-ask-chat-page] > section {
 
   body:has([data-ai-practice-chat-page]) .page-transition-shell,
   body:has([data-ask-chat-page]) .page-transition-shell {
-    bottom: var(--mobile-nav-bar-height);
+    bottom: calc(var(--mobile-nav-bar-height) + var(--mobile-nav-bottom-offset));
+    top: 0;
   }
 
   html[data-mobile-keyboard-open="true"] body:has([data-ai-practice-chat-page]) .page-transition-shell,

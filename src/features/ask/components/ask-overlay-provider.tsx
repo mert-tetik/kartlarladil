@@ -10,7 +10,7 @@ import {
 import { useT } from "@/i18n/locale-provider";
 import { useAuthSession } from "@/features/auth/auth-client";
 import { cn } from "@/lib/utils";
-import type { LanguageCode, LocaleCode } from "@/types/domain";
+import type { LanguageCode } from "@/types/domain";
 import { AskChatPanel } from "@/features/ask/components/ask-chat-panel";
 
 const ASK_OVERLAY_ANIMATION_MS = 320;
@@ -113,7 +113,6 @@ export function AskOverlayProvider({ children }: { children: ReactNode }) {
             <AskOverlay
               phase={phase}
               request={request}
-              nativeLocale={user?.profile.preferredUiLocale ?? undefined}
               fallbackLearningLanguage={user?.profile.preferredLanguageCode ?? undefined}
               onClose={closeAsk}
             />,
@@ -135,13 +134,11 @@ export function useAskOverlay() {
 function AskOverlay({
   phase,
   request,
-  nativeLocale,
   fallbackLearningLanguage,
   onClose,
 }: {
   phase: Exclude<AskOverlayPhase, "closed">;
   request: AskOverlayRequest;
-  nativeLocale?: LocaleCode;
   fallbackLearningLanguage?: LanguageCode;
   onClose: () => void;
 }) {
@@ -171,7 +168,6 @@ function AskOverlay({
           key={`${request.contextLanguage ?? "auto"}:${request.initialTerm ?? ""}`}
           contextLanguage={request.contextLanguage}
           initialTerm={request.initialTerm ?? ""}
-          nativeLocale={nativeLocale}
           fallbackLearningLanguage={fallbackLearningLanguage}
           className="max-w-none rounded-none border-x-0"
         />

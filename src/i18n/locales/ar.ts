@@ -454,6 +454,7 @@ const dictionary = {
   "page.accountSubscription.description": "عرض اشتراكك النشط وأحداث الويب الأخيرة.",
   "page.accountSubscription.title": "تفاصيل الاشتراك",
   "page.aiPractice.charactersDescription": "اختر أسلوب المحادثة لتدريب {language}.",
+  "page.aiPractice.conversationPointsPrompt": "اكسب نقاطًا كلما تحدثت!",
   "page.aiPractice.charactersTitle": "مع من تود التحدث؟",
   "page.aiPractice.chooseLanguagePrompt": "اختر اللغة التي تريد ممارستها",
   "page.aiPractice.description": "اختر لغة التدريب وشخصية، ثم ابدأ محادثة غير محفوظة باللغة الهدف.",

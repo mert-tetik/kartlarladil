@@ -11,7 +11,9 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import Image from "next/image";
+import Link from "next/link";
 import {
+  ChevronLeft,
   HelpCircle,
   Languages,
   Loader2,
@@ -871,6 +873,7 @@ export function AiPracticeChatPanel({
         characterName={conversationPartnerName}
         scenarioTitle={scenarioTitle}
         tier={tier}
+        language={language}
       />
       <MessageList
         refObject={listRef}
@@ -891,7 +894,7 @@ export function AiPracticeChatPanel({
           setExpandedEvaluationMessageId((current) => (current === messageId ? null : messageId));
         }}
       />
-      <div className="relative z-10 shrink-0 bg-background-card/85 backdrop-blur-sm">
+      <div className="relative z-10 shrink-0 bg-black">
         <ChatHelpMenu
           latestUserMessage={getLatestUserMessage(messages)}
           open={helpOpen}
@@ -988,14 +991,28 @@ function ChatHeader({
   characterName,
   scenarioTitle,
   tier,
+  language,
 }: {
   characterImageSrc: string;
   characterName: string;
   scenarioTitle: string | null;
   tier: Tier;
+  language: LanguageCode;
 }) {
+  const t = useT();
+
   return (
-    <header className="relative z-10 flex shrink-0 items-center gap-2 border-b border-white/15 bg-background-card/85 px-3 py-2 backdrop-blur-sm sm:px-4">
+    <header className="relative z-10 flex shrink-0 items-center gap-2 border-b border-white/15 bg-black px-3 py-2 sm:px-4">
+      <Link
+        href={`/ai-practice/${language}`}
+        prefetch
+        onClick={() => vibrate("tap")}
+        aria-label={t("common.back")}
+        className="-ml-1 inline-flex size-10 shrink-0 items-center justify-center rounded-md text-white transition-colors hover:bg-white/10"
+      >
+        <ChevronLeft className="size-6" aria-hidden="true" />
+        <span className="sr-only">{t("common.back")}</span>
+      </Link>
       <div className="relative size-9 shrink-0 overflow-hidden rounded-full bg-background-muted">
         <Image
           src={characterImageSrc}
@@ -1007,8 +1024,8 @@ function ChatHeader({
         />
       </div>
       <div className="min-w-0 flex-1">
-        <h1 className="truncate text-base font-semibold text-foreground">{scenarioTitle ?? characterName}</h1>
-        {scenarioTitle ? <p className="truncate text-[11px] text-foreground-muted">{characterName}</p> : null}
+        <h1 className="truncate text-base font-semibold text-white">{scenarioTitle ?? characterName}</h1>
+        {scenarioTitle ? <p className="truncate text-[11px] text-white/65">{characterName}</p> : null}
       </div>
       <span className={cn("shrink-0 text-xs font-bold", CHAT_TIER_TEXT_CLASSES[tier])}>
         {tier}
@@ -1436,15 +1453,16 @@ function ChatComposer({
   return (
     <form
       onSubmit={onSubmit}
-      className="-translate-y-[14px] border-t border-border bg-background-card p-2 sm:p-3"
+      className="-translate-y-[14px] border-t border-white/10 bg-black p-2 sm:p-3"
       data-chat-composer="bottom"
     >
       <div className="mx-auto w-full">
         <div
           className={cn(
-            "flex gap-1.5 rounded-[25px] border border-border bg-background p-1.5 focus-within:border-foreground",
+            "flex gap-1.5 rounded-[25px] border border-neutral-700 bg-neutral-900 p-1.5 focus-within:border-neutral-500",
             isRecording ? "items-center" : "items-end",
           )}
+          data-chat-composer-input="true"
         >
           {isRecording ? (
             <div className="flex min-h-9 flex-1 items-center px-2">
@@ -1460,7 +1478,7 @@ function ChatComposer({
               rows={1}
               maxLength={900}
               placeholder={t("aiPractice.chat.placeholder")}
-              className="max-h-[7.5rem] min-h-9 flex-1 resize-none overflow-hidden bg-transparent px-3 py-2 text-sm leading-5 text-foreground outline-none placeholder:text-foreground-muted"
+              className="max-h-[7.5rem] min-h-9 flex-1 resize-none overflow-hidden bg-transparent px-3 py-2 text-sm leading-5 text-neutral-100 outline-none placeholder:text-neutral-400"
               disabled={pending}
             />
           )}
@@ -1471,8 +1489,8 @@ function ChatComposer({
             aria-label={micLabel}
             title={micLabel}
             className={cn(
-              "inline-flex size-9 shrink-0 items-center justify-center rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground",
-              isRecording ? "text-rose-600 animate-pulse" : "text-foreground-muted hover:bg-background-muted hover:text-foreground",
+              "inline-flex size-9 shrink-0 items-center justify-center rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white",
+              isRecording ? "text-rose-400 animate-pulse" : "text-neutral-400 hover:bg-white/10 hover:text-white",
             )}
           >
             {isRecording ? <Pause className="size-5" aria-hidden="true" /> : <Mic className="size-5" aria-hidden="true" />}

@@ -32,8 +32,14 @@ vi.mock("next/image", () => ({
 }));
 
 vi.mock("next/link", () => ({
-  default: ({ href, children, className }: { href: string; children: React.ReactNode; className?: string }) => (
-    <a href={href} className={className}>
+  default: ({ href, children, className, onClick, "aria-label": ariaLabel }: {
+    href: string;
+    children: React.ReactNode;
+    className?: string;
+    onClick?: React.MouseEventHandler<HTMLAnchorElement>;
+    "aria-label"?: string;
+  }) => (
+    <a href={href} className={className} onClick={onClick} aria-label={ariaLabel}>
       {children}
     </a>
   ),
@@ -114,6 +120,11 @@ describe("AiPracticeChatPanel", () => {
 
     const { container } = renderPanel();
 
+    expect(container.querySelector("header")).toHaveClass("bg-black");
+    expect(container.querySelector('[data-chat-composer="bottom"]')).toHaveClass("bg-black");
+    expect(container.querySelector("[data-chat-composer-input='true']")).toHaveClass("bg-neutral-900", "border-neutral-700");
+    expect(screen.getByPlaceholderText("Write your message...")).toHaveClass("text-neutral-100", "placeholder:text-neutral-400");
+
     expect(container.querySelector('[data-ai-chat-scroll="true"]')).toHaveClass("overflow-y-auto");
 
     await sendMessage(user, "hello");
@@ -122,6 +133,16 @@ describe("AiPracticeChatPanel", () => {
     expect(screen.getAllByAltText("Clara")).toHaveLength(1);
     expect(screen.getAllByRole("button", { name: "Translate" }).length).toBeGreaterThanOrEqual(2);
     expect(screen.getAllByRole("button", { name: "Speak message" }).length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("puts the navbar-style back link at the start of the character header", () => {
+    const { container } = renderPanel();
+    const header = container.querySelector("header");
+    const backLink = screen.getByRole("link", { name: "Back" });
+
+    expect(backLink).toHaveAttribute("href", "/ai-practice/en");
+    expect(backLink).toHaveClass("size-10");
+    expect(header?.firstElementChild).toBe(backLink);
   });
 
   it("tracks a completed AI practice exchange without sending message text", async () => {

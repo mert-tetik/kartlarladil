@@ -4156,12 +4156,21 @@ export function QuizStation({
       return;
     }
 
-    const frameId = window.requestAnimationFrame(() => {
+    let completed = false;
+    let frameId: number | null = null;
+    let fallbackTimerId: number | null = null;
+    const resolvePendingResult = () => {
+      if (completed) return;
+      completed = true;
+      if (fallbackTimerId !== null) {
+        window.clearTimeout(fallbackTimerId);
+        fallbackTimerId = null;
+      }
+
       if (pendingRankUp) {
         if (!quizFlowTest) {
           announceQuizRankUp(pendingRankUp);
         }
-        setResultMessageOnResult(true);
         setRankUpReturn("result");
         setPhase("rank-up");
         return;
@@ -4177,15 +4186,24 @@ export function QuizStation({
         setPendingRankUpFromRank(startRank);
         setPendingRankUp(stats.rank);
         setRankUpReturn("result");
-        setResultMessageOnResult(true);
         setPhase("rank-up");
         return;
       }
 
       setPhase("result");
-    });
+    };
 
-    return () => window.cancelAnimationFrame(frameId);
+    // A few embedded browsers can suppress animation-frame callbacks during
+    // visibility changes. Keep result reconciliation moving even if that
+    // happens; the visible pending result screen is already mounted meanwhile.
+    fallbackTimerId = window.setTimeout(resolvePendingResult, 120);
+    frameId = window.requestAnimationFrame(resolvePendingResult);
+
+    return () => {
+      completed = true;
+      if (frameId !== null) window.cancelAnimationFrame(frameId);
+      if (fallbackTimerId !== null) window.clearTimeout(fallbackTimerId);
+    };
   }, [
     pendingAnswerWrites,
     pendingChestAward,
@@ -4404,7 +4422,8 @@ export function QuizStation({
     );
   }
 
-  if (phase === "result") {
+  if (phase === "result" || phase === "result-pending") {
+    const resultIsPending = phase === "result-pending";
     const achievementCards = getQuizAchievementCards(results);
     const earnedPoints = getQuizSessionEarnedPoints({
       currentTotalPoints: stats.totalPoints,
@@ -4498,7 +4517,7 @@ export function QuizStation({
             onContinue={handleResultChestFlowComplete}
             streakRewardStreak={getRewardableQuizStreak(maxStreak)}
             streakRewardPoints={getQuizStreakRewardPoints(maxStreak)}
-            locked={false}
+            locked={resultIsPending}
             showResultMessage={resultMessageOnResult}
             learnedCards={resultAchievementCards.learnedCards}
             advancedCards={resultAchievementCards.advancedCards}
@@ -7506,10 +7525,16 @@ function accelerateLearnedCardRotation(card: HTMLElement | null, onComplete: () 
   }
 
   let rotationAnimation: Animation | undefined;
+  let cardMotionAnimation: Animation | undefined;
   try {
     rotationAnimation = flipElement.getAnimations().find((animation) => animation.playState !== "idle");
   } catch {
     // Older embedded browsers can still signal the CSS animation end event.
+  }
+  try {
+    cardMotionAnimation = card?.getAnimations().find((animation) => animation.playState === "running");
+  } catch {
+    // The flip's animation event below remains the completion fallback.
   }
 
   if (rotationAnimation?.playState === "finished") {
@@ -7519,14 +7544,17 @@ function accelerateLearnedCardRotation(card: HTMLElement | null, onComplete: () 
 
   if (rotationAnimation) {
     void rotationAnimation.finished.then(onComplete, () => undefined);
-    try {
-      if (typeof rotationAnimation.updatePlaybackRate === "function") {
-        rotationAnimation.updatePlaybackRate(LEARNED_CARD_ROTATION_FAST_FORWARD_RATE);
-      } else {
-        rotationAnimation.playbackRate = LEARNED_CARD_ROTATION_FAST_FORWARD_RATE;
+    for (const animation of new Set([rotationAnimation, cardMotionAnimation])) {
+      if (!animation || animation.playState !== "running") continue;
+      try {
+        if (typeof animation.updatePlaybackRate === "function") {
+          animation.updatePlaybackRate(LEARNED_CARD_ROTATION_FAST_FORWARD_RATE);
+        } else {
+          animation.playbackRate = LEARNED_CARD_ROTATION_FAST_FORWARD_RATE;
+        }
+      } catch {
+        // The animation's completion signal still advances the quiz flow.
       }
-    } catch {
-      // The completion promise still advances as soon as the natural rotation ends.
     }
     return;
   }
@@ -8242,6 +8270,7 @@ export function ResultFlowView({
     return (
       <div
         className="relative h-full w-full overflow-hidden"
+        inert={resultProps.locked}
         data-quiz-result-flow
         data-quiz-review-result-only
       >

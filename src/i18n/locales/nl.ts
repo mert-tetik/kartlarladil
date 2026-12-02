@@ -454,6 +454,7 @@ const dictionary = {
   "page.accountSubscription.description": "Bekijk je actieve abonnement en recente webhook-gebeurtenissen.",
   "page.accountSubscription.title": "Abonnementsdetails",
   "page.aiPractice.charactersDescription": "Kies een gesprekstijl voor {language}.",
+  "page.aiPractice.conversationPointsPrompt": "Verdien punten terwijl je praat!",
   "page.aiPractice.charactersTitle": "Met wie wil je praten?",
   "page.aiPractice.chooseLanguagePrompt": "Kies de taal die je wilt oefenen",
   "page.aiPractice.description": "Kies een oefentaal, selecteer een personage en start een niet-opgeslagen chat in de doeltaal.",

@@ -32,8 +32,20 @@ describe("RouteAwareShell", () => {
     expect(document.getElementById("main-content")).not.toHaveAttribute("data-mobile-hide-bottom-nav");
   });
 
-  it("keeps the bottom nav visible on ai-practice subroutes", () => {
+  it("keeps the bottom nav on AI Practice chat", () => {
     renderWithPath("/ai-practice/en/barista");
+
+    expect(document.getElementById("main-content")).not.toHaveAttribute("data-mobile-hide-bottom-nav");
+  });
+
+  it("keeps the bottom nav on Ask chat", () => {
+    renderWithPath("/ask/en");
+
+    expect(document.getElementById("main-content")).not.toHaveAttribute("data-mobile-hide-bottom-nav");
+  });
+
+  it("keeps the bottom nav on AI Practice selection screens", () => {
+    renderWithPath("/ai-practice/en/character");
 
     expect(document.getElementById("main-content")).not.toHaveAttribute("data-mobile-hide-bottom-nav");
   });

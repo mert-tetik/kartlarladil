@@ -25,12 +25,11 @@ import { useAutoResizeTextarea } from "@/components/use-auto-resize-textarea";
 import { readLandingCardLanguage, subscribeLandingCardLanguage } from "@/app/components/landing-card-language";
 import { isLanguageCode } from "@/data/languages";
 import { AudioVisualizer } from "@/features/ai-practice/components/audio-visualizer";
+import { AskCardPicker, AskCardQuestionButton } from "@/features/ask/components/ask-card-picker";
 import { UpgradeDialog } from "@/features/subscriptions/components/upgrade-dialog";
 import { getSpeechLanguage, speakText } from "@/features/cards/card-speech";
 
-import { translate } from "@/i18n/dictionaries";
 import { useLocale, useT } from "@/i18n/locale-provider";
-import { getLanguageDisplayName } from "@/i18n/labels";
 import { canUseSuperWater, formatSuperWaterText } from "@/lib/super-water";
 import { cn, createId } from "@/lib/utils";
 import { sendTwaAnalyticsEvent } from "@/lib/twa-analytics";
@@ -87,13 +86,11 @@ export function AskChatPanel({
   contextLanguage,
   initialTerm,
   className,
-  nativeLocale,
   fallbackLearningLanguage,
 }: {
   contextLanguage?: LanguageCode;
   initialTerm: string;
   className?: string;
-  nativeLocale?: LocaleCode;
   fallbackLearningLanguage?: LanguageCode;
 }) {
   const t = useT();
@@ -107,6 +104,7 @@ export function AskChatPanel({
   const [interimTranscript, setInterimTranscript] = useState("");
   const [microphoneSupported, setMicrophoneSupported] = useState(false);
   const [limitError, setLimitError] = useState<LimitErrorCode | null>(null);
+  const [cardPickerOpen, setCardPickerOpen] = useState(false);
   const [languageState, setLanguageState] = useState<ClientLanguageState>({
     nativeLanguageCode: null,
     learningLanguageCode: null,
@@ -192,7 +190,7 @@ export function AskChatPanel({
     await submitContent(draft);
   }
 
-  async function submitContent(rawContent: string) {
+  async function submitContent(rawContent: string, preferredContextLanguage?: LanguageCode) {
     const content = rawContent.trim();
 
     if (!content || pending) {
@@ -215,6 +213,11 @@ export function AskChatPanel({
         role: message.role,
         content: message.content,
       }));
+    const requestContextLanguage = preferredContextLanguage ?? (
+      messages.length === 0
+        ? contextLanguage ?? landingCardLanguage ?? fallbackLearningLanguage ?? currentLocale
+        : undefined
+    );
 
     setMessages((current) => [...current, userMessage, assistantMessage]);
     setDraft("");
@@ -229,10 +232,7 @@ export function AskChatPanel({
         },
         body: JSON.stringify({
           locale: currentLocale,
-          contextLanguage:
-            messages.length === 0
-              ? contextLanguage ?? landingCardLanguage ?? fallbackLearningLanguage ?? currentLocale
-              : undefined,
+          contextLanguage: requestContextLanguage,
           languageState: {
             nativeLanguageCode: languageState.nativeLanguageCode ?? "unknown",
             learningLanguageCode: languageState.learningLanguageCode ?? "unknown",
@@ -276,7 +276,8 @@ export function AskChatPanel({
           });
           sendTwaAnalyticsEvent("fd_ask_completed", {
             params: {
-              context_language: contextLanguage ?? landingCardLanguage ?? fallbackLearningLanguage ?? currentLocale,
+              context_language:
+                preferredContextLanguage ?? contextLanguage ?? landingCardLanguage ?? fallbackLearningLanguage ?? currentLocale,
               initial_term: messages.length === 0,
             },
           });
@@ -524,21 +525,32 @@ export function AskChatPanel({
 
   return (
     <section className={cn(
-      "relative mx-auto flex h-full max-h-full min-h-0 w-full max-w-5xl flex-col rounded-lg border border-border bg-background-card max-lg:max-w-full max-lg:rounded-none max-lg:border-x-0",
+      "relative mx-auto flex h-full max-h-full min-h-0 w-full max-w-5xl flex-col overflow-hidden rounded-lg border border-border bg-background-card max-lg:max-w-full max-lg:rounded-none max-lg:border-x-0",
       className,
     )}>
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 z-0 bg-cover bg-center"
+        data-ask-chat-background
+        style={{
+          backgroundImage:
+            "linear-gradient(145deg, rgba(28, 12, 4, 0.62), rgba(38, 15, 5, 0.55)), url('/ai-chat-backgrounds/ask-orange-3d-checker-background.webp')",
+        }}
+      />
       <ChatHeader />
       <MessageList
         refObject={listRef}
         messages={messages}
         pending={pending}
-        learningLanguage={contextLanguage ?? landingCardLanguage ?? fallbackLearningLanguage ?? currentLocale}
-        nativeLocale={nativeLocale ?? currentLocale}
-        onSuggestion={submitContent}
         onTranslate={translateMessage}
         onSpeak={handleSpeakMessage}
       />
-      <div className="shrink-0 bg-background-card">
+      <div className="relative z-10 shrink-0 bg-black" data-ask-composer-backdrop>
+        <AskCardQuestionButton
+          open={cardPickerOpen}
+          disabled={pending}
+          onClick={() => setCardPickerOpen(true)}
+        />
         <ChatComposer
           draft={isRecording && interimTranscript ? interimTranscript : draft}
           pending={pending}
@@ -555,6 +567,15 @@ export function AskChatPanel({
           }}
         />
       </div>
+      {cardPickerOpen ? (
+        <AskCardPicker
+          onClose={() => setCardPickerOpen(false)}
+          onSelectCard={(card) => {
+            setCardPickerOpen(false);
+            void submitContent(t("ask.initialPrompt", { term: card.term }), card.language);
+          }}
+        />
+      ) : null}
 
       <UpgradeDialog
         open={limitError !== null}
@@ -574,14 +595,16 @@ function ChatHeader() {
   const { locale } = useLocale();
 
   return (
-    <header className="flex shrink-0 items-center gap-3 border-b border-border p-3 sm:p-4" data-route-transition-surface>
-      <div className="relative size-12 shrink-0">
-        <Image src="/mascots/mascot14.webp" alt="FoxiesDeck" fill sizes="48px" className="object-contain" priority />
-      </div>
-      <div className="min-w-0 flex-1">
-        <h1 className={cn("truncate text-base font-semibold text-foreground sm:text-lg", canUseSuperWater(locale) && "font-super-water")}>
-          {formatSuperWaterText(locale, t("page.ask.title"))}
-        </h1>
+    <header className="relative z-10 flex shrink-0 items-center gap-3 border-b border-white/15 bg-black p-3 sm:p-4" data-route-transition-surface>
+      <div className="flex w-full translate-x-2 items-center gap-3" data-ask-chat-header-content>
+        <div className="relative size-12 shrink-0">
+          <Image src="/mascots/mascot14.webp" alt="FoxiesDeck" fill sizes="48px" className="object-contain" priority />
+        </div>
+        <div className="min-w-0 flex-1">
+          <h1 className={cn("truncate text-base font-semibold text-white sm:text-lg", canUseSuperWater(locale) && "font-super-water")}>
+            {formatSuperWaterText(locale, t("page.ask.title"))}
+          </h1>
+        </div>
       </div>
     </header>
   );
@@ -591,61 +614,31 @@ function MessageList({
   refObject,
   messages,
   pending,
-  learningLanguage,
-  nativeLocale,
-  onSuggestion,
   onTranslate,
   onSpeak,
 }: {
   refObject: RefObject<HTMLDivElement | null>;
   messages: ClientMessage[];
   pending: boolean;
-  learningLanguage: LanguageCode;
-  nativeLocale: LocaleCode;
-  onSuggestion: (message: string) => void;
   onTranslate: (message: ClientMessage) => void;
   onSpeak: (message: ClientMessage) => void;
 }) {
   const t = useT();
   const { locale } = useLocale();
-  const learningLanguageName = getLanguageDisplayName(learningLanguage, nativeLocale);
-  const suggestionKeys = [
-    "ask.suggestion.examples",
-    "ask.suggestion.conversation",
-    "ask.suggestion.commonExpressions",
-    "ask.suggestion.commonMistakes",
-    "ask.suggestion.quiz",
-  ] as const;
 
   return (
     <div
       ref={refObject}
-      className="min-h-0 flex-1 touch-pan-y overscroll-contain overflow-y-auto p-3 sm:p-5"
+      className="relative z-10 min-h-0 flex-1 touch-pan-y overscroll-contain overflow-y-auto p-3 sm:p-5"
       data-ask-chat-scroll="true"
       data-route-transition-surface
     >
       {messages.length === 0 ? (
-        <div className="mx-auto flex min-h-full max-w-lg flex-col items-center justify-center text-center">
+        <div className="mx-auto flex min-h-full max-w-lg flex-col items-center justify-center text-center" data-ask-chat-empty-state>
           <h2 className={cn("text-xl font-semibold text-foreground", canUseSuperWater(locale) && "font-super-water")}>
             {formatSuperWaterText(locale, t("page.ask.emptyTitle"))}
           </h2>
           <p className="mt-2 text-sm leading-6 text-foreground-secondary">{t("page.ask.description")}</p>
-          <div className="mt-5 grid w-full gap-2 text-left">
-            {suggestionKeys.map((key) => {
-              const suggestion = translate(nativeLocale, key, { language: learningLanguageName });
-
-              return (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => onSuggestion(suggestion)}
-                  className="w-full rounded-xl border border-border bg-background-card px-4 py-3 text-sm leading-5 text-foreground transition-colors hover:border-brand hover:bg-background-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand"
-                >
-                  {suggestion}
-                </button>
-              );
-            })}
-          </div>
         </div>
       ) : (
         <div className="space-y-5 pb-2">
@@ -722,14 +715,14 @@ function MessageActions({
   const isTranslating = message.translation?.status === "loading";
 
   return (
-    <div className="mt-1.5 flex items-center gap-1.5 text-foreground-muted">
+    <div className="mt-1.5 flex items-center gap-1.5 text-white" data-ask-message-actions>
       <button
         type="button"
         onClick={onTranslate}
         disabled={isTranslating}
         aria-label={t("ask.translate")}
         title={t("ask.translate")}
-        className="inline-flex size-8 items-center justify-center rounded-md transition-colors hover:bg-background-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground"
+        className="inline-flex size-8 items-center justify-center rounded-md text-white transition-colors hover:bg-black/15 hover:text-white disabled:pointer-events-none disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
       >
         {isTranslating ? <Loader2 className="size-4 animate-spin" aria-hidden="true" /> : <Languages className="size-4" aria-hidden="true" />}
       </button>
@@ -738,7 +731,7 @@ function MessageActions({
         onClick={onSpeak}
         aria-label={t("ask.speakMessage")}
         title={t("ask.speakMessage")}
-        className="inline-flex size-8 items-center justify-center rounded-md transition-colors hover:bg-background-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground"
+        className="inline-flex size-8 items-center justify-center rounded-md text-white transition-colors hover:bg-black/15 hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
       >
         <Volume2 className="size-4" aria-hidden="true" />
       </button>
@@ -803,16 +796,17 @@ function ChatComposer({
   return (
     <form
       onSubmit={onSubmit}
-      className="-translate-y-[14px] border-t border-border bg-background-card p-2 sm:p-3"
+      className="-translate-y-[14px] border-t border-white/10 bg-black p-2 sm:p-3"
       data-chat-composer="bottom"
       data-route-transition-surface
     >
       <div className="mx-auto w-full max-w-5xl max-lg:max-w-full">
         <div
           className={cn(
-            "flex gap-1.5 rounded-[25px] border border-border bg-background p-1.5 focus-within:border-foreground",
+            "flex gap-1.5 rounded-[25px] border border-neutral-700 bg-neutral-900 p-1.5 focus-within:border-neutral-500",
             isRecording ? "items-center" : "items-end",
           )}
+          data-chat-composer-input="true"
         >
           {isRecording ? (
             <div className="flex min-h-9 flex-1 items-center px-2">
@@ -828,7 +822,7 @@ function ChatComposer({
               rows={1}
               maxLength={900}
               placeholder={t("ask.placeholder")}
-              className="max-h-[7.5rem] min-h-9 flex-1 resize-none overflow-hidden bg-transparent px-3 py-2 text-sm leading-5 text-foreground outline-none placeholder:text-foreground-muted"
+              className="max-h-[7.5rem] min-h-9 flex-1 resize-none overflow-hidden bg-transparent px-3 py-2 text-sm leading-5 text-neutral-100 outline-none placeholder:text-neutral-400"
               disabled={pending}
             />
           )}
@@ -839,8 +833,8 @@ function ChatComposer({
             aria-label={micLabel}
             title={micLabel}
             className={cn(
-              "inline-flex size-9 shrink-0 items-center justify-center rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground",
-              isRecording ? "text-rose-600 animate-pulse" : "text-foreground-muted hover:bg-background-muted hover:text-foreground",
+              "inline-flex size-9 shrink-0 items-center justify-center rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white",
+              isRecording ? "text-rose-400 animate-pulse" : "text-neutral-400 hover:bg-white/10 hover:text-white",
             )}
           >
             {isRecording ? <Pause className="size-5" aria-hidden="true" /> : <Mic className="size-5" aria-hidden="true" />}

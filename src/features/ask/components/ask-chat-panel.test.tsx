@@ -1,10 +1,12 @@
 /* eslint-disable @next/next/no-img-element */
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { vi } from "vitest";
+import { VOCABULARY_CARDS } from "@/data/cards";
 import { AskChatPanel } from "@/features/ask/components/ask-chat-panel";
+import { useInventoryStore } from "@/features/inventory/inventory-store";
 import { LocaleProvider } from "@/i18n/locale-provider";
-import type { LanguageCode, LocaleCode } from "@/types/domain";
+import type { LanguageCode } from "@/types/domain";
 
 const { sendTwaAnalyticsEventMock } = vi.hoisted(() => ({
   sendTwaAnalyticsEventMock: vi.fn(),
@@ -47,6 +49,17 @@ afterEach(() => {
 });
 
 describe("AskChatPanel", () => {
+  it("uses a black header and a brighter dark composer surface", () => {
+    const { container } = renderPanel({ initialTerm: "" });
+
+    expect(container.querySelector("header")).toHaveClass("bg-black");
+    expect(container.querySelector("[data-ask-chat-header-content]")).toHaveClass("translate-x-2");
+    expect(container.querySelector('[data-chat-composer="bottom"]')).toHaveClass("bg-black");
+    expect(container.querySelector("[data-ask-composer-backdrop]")).toHaveClass("relative", "z-10", "bg-black");
+    expect(container.querySelector("[data-chat-composer-input='true']")).toHaveClass("bg-neutral-900", "border-neutral-700");
+    expect(screen.getByPlaceholderText("Bir şey sor...")).toHaveClass("text-neutral-100", "placeholder:text-neutral-400");
+  });
+
   it("sends the initial term prompt automatically", async () => {
     const fetchMock = vi.fn((input: RequestInfo | URL) => {
       const url = String(input);
@@ -83,6 +96,44 @@ describe("AskChatPanel", () => {
     expect(askCalls).toHaveLength(1);
   });
 
+  it("sends the selected owned card through the normal Ask prompt flow", async () => {
+    const user = userEvent.setup();
+    const card = VOCABULARY_CARDS.find((item) => item.language === "en")!;
+    const fetchMock = vi.fn((_input: RequestInfo | URL, _init?: RequestInit) =>
+      Promise.resolve(new Response("card answer")),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    useInventoryStore.setState({
+      cards: [{ cardId: card.id, status: "active", correctCount: 0, addedAt: "2026-06-13T00:00:00.000Z" }],
+      hydrated: true,
+      cloudEnabled: false,
+      cloudLoading: false,
+      cloudLoadComplete: true,
+    });
+
+    renderPanel({ initialTerm: "" });
+
+    await user.click(screen.getByRole("button", { name: "Kart sor" }));
+    const picker = await screen.findByRole("dialog", { name: "Sorulacak kartı seç" });
+    await user.click(within(picker).getByRole("button", { name: new RegExp(card.term) }));
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/ask/chat",
+        expect.objectContaining({
+          method: "POST",
+          body: expect.stringContaining(card.term),
+        }),
+      );
+    });
+
+    const request = fetchMock.mock.calls[0]?.[1] as RequestInit;
+    const payload = JSON.parse(String(request.body));
+    expect(payload.messages[0].content).toBe(`${card.term} kelimesini bana anlat ve örnekler ver.`);
+    expect(payload.contextLanguage).toBe(card.language);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
   it("allows the user to send a follow-up question", async () => {
     const user = userEvent.setup();
     let callCount = 0;
@@ -92,38 +143,28 @@ describe("AskChatPanel", () => {
       return Promise.resolve(new Response(`answer ${callCount}`));
     });
 
-    renderPanel({ initialTerm: "" });
+    const { container } = renderPanel({ initialTerm: "" });
 
     const input = screen.getByPlaceholderText(/Bir/);
     await user.type(input, "give me a synonym");
     await user.click(screen.getByRole("button", { name: "Gönder" }));
 
     expect(await screen.findByText("answer 1")).toBeVisible();
+    const messageActions = container.querySelector("[data-ask-message-actions]");
+    expect(messageActions).toHaveClass("text-white");
+    expect(Array.from(messageActions?.querySelectorAll("button") ?? []).every((button) => button.classList.contains("text-white"))).toBe(true);
   });
 
-  it("shows native-language suggestions for the selected landing card language", async () => {
-    const user = userEvent.setup();
-    const fetchMock = vi.fn((_input: RequestInfo | URL, _init?: RequestInit) => Promise.resolve(new Response("suggestion answer")));
-    window.localStorage.setItem("foxiesdeck:landing-card-language", "de");
-    vi.stubGlobal("fetch", fetchMock);
+  it("shows the empty-state copy without suggestions over the generated orange background", () => {
+    const { container } = renderPanel({ initialTerm: "" });
+    const emptyState = container.querySelector("[data-ask-chat-empty-state]");
+    const background = container.querySelector("[data-ask-chat-background]");
 
-    renderPanel({ initialTerm: "", contextLanguage: undefined, nativeLocale: "tr" });
-
-    expect(screen.getByText("Foxy'e istedigin soruyu sor!")).toBeVisible();
-    expect(document.querySelector('img[src="/mascots/mascot16.webp"]')).not.toBeInTheDocument();
-
-    const suggestion = await screen.findByRole("button", {
-      name: "Almanca dilinde 5 ileri seviye cümle örneği ver.",
+    expect(emptyState).toBeInTheDocument();
+    expect(emptyState?.querySelector("button")).toBeNull();
+    expect(background).toHaveStyle({
+      backgroundImage: expect.stringContaining("/ai-chat-backgrounds/ask-orange-3d-checker-background.webp"),
     });
-
-    await user.click(suggestion);
-
-    const request = fetchMock.mock.calls.find(([input]) => String(input).includes("/api/ask/chat"));
-    const requestInit = request?.[1] as RequestInit | undefined;
-    const requestBody = JSON.parse(String(requestInit?.body));
-
-    expect(requestBody.messages[0].content).toBe("Almanca dilinde 5 ileri seviye cümle örneği ver.");
-    expect(requestBody.contextLanguage).toBe("de");
   });
 
   it("sends an interim microphone transcript when recording stops", async () => {
@@ -169,15 +210,13 @@ describe("AskChatPanel", () => {
 function renderPanel({
   initialTerm,
   contextLanguage,
-  nativeLocale,
 }: {
   initialTerm: string;
   contextLanguage?: LanguageCode;
-  nativeLocale?: LocaleCode;
 }) {
   return render(
     <LocaleProvider initialLocale="tr">
-      <AskChatPanel contextLanguage={contextLanguage} initialTerm={initialTerm} nativeLocale={nativeLocale} />
+      <AskChatPanel contextLanguage={contextLanguage} initialTerm={initialTerm} />
     </LocaleProvider>,
   );
 }
