@@ -14,6 +14,7 @@ import { createTranslator } from "@/i18n/dictionaries";
 import { getServerLocale } from "@/i18n/server";
 import { getSupabaseBrowserConfig, hasSupabaseBrowserConfig } from "@/lib/supabase/config";
 import { SUPABASE_COOKIE_OPTIONS } from "@/lib/supabase/cookie-options";
+import { isLanguageCode, isLocaleCode } from "@/data/languages";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -25,6 +26,9 @@ const nativeAuthRequestSchema = z.object({
   displayName: z.string().max(80).optional().default(""),
   consent: z.string().optional().default(""),
   next: z.string().max(2_000).optional(),
+  onboardingUi: z.string().max(16).optional(),
+  learningLanguage: z.string().max(16).optional(),
+  profilePictureIndex: z.number().int().min(0).max(18).optional(),
 }).strict();
 
 function responseJson(body: Record<string, unknown>, status = 200) {
@@ -67,6 +71,13 @@ export async function POST(request: NextRequest) {
   }
 
   const nextPath = getSafeNextPath(input.data.next, DEFAULT_AUTH_REDIRECT);
+  const nativeOnboarding = input.data.onboardingUi && input.data.learningLanguage && input.data.profilePictureIndex !== undefined
+    ? isLocaleCode(input.data.onboardingUi) &&
+      isLanguageCode(input.data.learningLanguage)
+    : false;
+  if (input.data.mode === "register" && (input.data.onboardingUi || input.data.learningLanguage || input.data.profilePictureIndex !== undefined) && !nativeOnboarding) {
+    return responseError(t("auth.validation.checkFields"), 400);
+  }
   const parsed = input.data.mode === "register"
     ? registerSchema.safeParse({
       email: input.data.email,
@@ -161,10 +172,25 @@ export async function POST(request: NextRequest) {
       }),
     ]);
 
+    if (nativeOnboarding) {
+      const { error: onboardingError } = await supabase.from("user_profiles").update({
+        preferred_ui_locale: input.data.onboardingUi,
+        preferred_language_code: input.data.learningLanguage,
+        profile_picture_index: input.data.profilePictureIndex,
+        onboarding_completed: true,
+        updated_at: new Date().toISOString(),
+      }).eq("user_id", data.user.id);
+      if (onboardingError) return responseError(t("auth.message.onboardingSaveFailed"), 500);
+    }
+
     // Keep the original mobile tutorial handoff intact. The native shell will
     // reveal this route once its WebView session reports the new account.
     const response = responseJson({
-      nextPath: getMobileTutorialPreferences(nextPath) ? nextPath : "/register/preferences?next=" + encodeURIComponent(nextPath),
+      nextPath: nativeOnboarding
+        ? "/native-launch"
+        : getMobileTutorialPreferences(nextPath)
+          ? nextPath
+          : "/register/preferences?next=" + encodeURIComponent(nextPath),
     });
     cookiesToSetOnResponse.forEach(({ name, value, options }) => {
       response.cookies.set(name, value, options);
