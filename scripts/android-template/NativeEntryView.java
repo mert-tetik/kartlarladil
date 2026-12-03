@@ -31,6 +31,10 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.webkit.JavascriptInterface;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
 
 import androidx.core.graphics.PathParser;
 
@@ -53,6 +57,7 @@ public final class NativeEntryView extends FrameLayout {
         void onIntroLogin();
         void onOnboardingComplete(String uiLocale, String learningLanguage, int profilePictureIndex);
         void onAuthModeChanged(boolean register);
+        void onRegistrationRequested();
         void onGoogleAuth(boolean register, String nextPath);
         void onEmailAuth(boolean register, String displayName, String email, String password, String nextPath, boolean consentAccepted);
         void onNativeIntent(String intent, JSONObject payload);
@@ -76,6 +81,9 @@ public final class NativeEntryView extends FrameLayout {
 
     private final NativeEntryCopy copy;
     private final Listener listener;
+    private final WebView htmlSurface;
+    private boolean htmlSurfaceReady;
+    private String pendingHtmlState = "intro";
     private final ArrayList<CardSummary> cards = new ArrayList<>();
     private Typeface superWaterTypeface;
     private String uiLocale = "en";
@@ -83,6 +91,20 @@ public final class NativeEntryView extends FrameLayout {
     private String displayName = "";
     private String userId = null;
     private int points;
+    private int activeCount;
+    private int workedCount;
+    private int learnedCount;
+    private int blueGems;
+    private int greenGems;
+    private int purpleGems;
+    private int medals;
+    private int currentStreak;
+    private int waitingMissionCount;
+    private int leaderboardPosition;
+    private int streakPosition;
+    private boolean leaderboardLoading;
+    private String rankIcon = "trophy";
+    private String rankLabel = "baslangic";
     private boolean authenticated;
     private boolean mobileTutorial;
     private boolean registerFlow;
@@ -92,6 +114,9 @@ public final class NativeEntryView extends FrameLayout {
     private int selectedProfilePicture;
     private boolean emailRegister;
     private boolean emailMode;
+    private String transitionMode = "gateway";
+    private String transitionDirection = "forward";
+    private boolean hasOnboardingPreferences;
     private final String[] introTierOrder = {"A1", "A2", "B1"};
     private int introFocusIndex = 1;
     private FrameLayout introCardStage;
@@ -106,9 +131,15 @@ public final class NativeEntryView extends FrameLayout {
     };
 
     public NativeEntryView(Context context, NativeEntryCopy copy, Listener listener) {
+        this(context, copy, listener, null);
+    }
+
+    public NativeEntryView(Context context, NativeEntryCopy copy, Listener listener, WebView sharedWebView) {
         super(context);
         this.copy = copy;
         this.listener = listener;
+        htmlSurface = sharedWebView == null ? new WebView(context) : sharedWebView;
+        configureHtmlSurface(sharedWebView != null);
         try {
             superWaterTypeface = Typeface.createFromAsset(getContext().getAssets(), "native_super_water.ttf");
         } catch (RuntimeException ignored) {
@@ -117,6 +148,223 @@ public final class NativeEntryView extends FrameLayout {
         setClickable(true);
         setFocusable(true);
         setClipChildren(false);
+    }
+
+    private void configureHtmlSurface(boolean sharedWebView) {
+        WebSettings settings = htmlSurface.getSettings();
+        settings.setJavaScriptEnabled(true);
+        settings.setDomStorageEnabled(true);
+        settings.setAllowFileAccess(true);
+        settings.setAllowContentAccess(false);
+        settings.setBuiltInZoomControls(false);
+        settings.setDisplayZoomControls(false);
+        settings.setSupportZoom(false);
+        settings.setLoadWithOverviewMode(false);
+        settings.setUseWideViewPort(false);
+        settings.setTextZoom(100);
+        settings.setDefaultFontSize(16);
+        settings.setMediaPlaybackRequiresUserGesture(true);
+        htmlSurface.setBackgroundColor(Color.TRANSPARENT);
+        htmlSurface.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        htmlSurface.setVerticalScrollBarEnabled(false);
+        htmlSurface.setHorizontalScrollBarEnabled(false);
+        htmlSurface.setWebViewClient(new WebViewClient() {
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                htmlSurfaceReady = true;
+                renderHtmlState();
+            }
+        });
+        htmlSurface.addJavascriptInterface(new NativeEntryHtmlBridge(), "FoxiesDeckNative");
+        htmlSurface.loadUrl("file:///android_asset/native-entry.html");
+    }
+
+    private boolean useHtmlSurface() {
+        return true;
+    }
+
+    private void renderHtmlState() {
+        if (!htmlSurfaceReady) return;
+        String script = "window.__FoxiesDeckNativeEntryView&&window.__FoxiesDeckNativeEntryView.render("
+                + JSONObject.quote(pendingHtmlState) + ","
+                + htmlContextJson().toString() + ");";
+        htmlSurface.post(() -> htmlSurface.evaluateJavascript(script, null));
+    }
+
+    private JSONObject htmlContextJson() {
+        JSONObject context = new JSONObject();
+        try {
+            context.put("uiLocale", uiLocale);
+            context.put("learningLanguage", learningLanguage);
+            context.put("displayName", displayName);
+            context.put("points", points);
+            context.put("activeCount", activeCount);
+            context.put("workedCount", workedCount);
+            context.put("learnedCount", learnedCount);
+            context.put("blueGems", blueGems);
+            context.put("greenGems", greenGems);
+            context.put("purpleGems", purpleGems);
+            context.put("medals", medals);
+            context.put("currentStreak", currentStreak);
+            context.put("waitingMissionCount", waitingMissionCount);
+            context.put("leaderboardPosition", leaderboardPosition > 0 ? leaderboardPosition : JSONObject.NULL);
+            context.put("streakPosition", streakPosition > 0 ? streakPosition : JSONObject.NULL);
+            context.put("leaderboardLoading", leaderboardLoading);
+            context.put("rankIcon", rankIcon);
+            context.put("rankLabel", rankLabel);
+            context.put("authenticated", authenticated);
+            context.put("registerFlow", registerFlow);
+            context.put("emailMode", emailMode);
+            context.put("transitionMode", transitionMode);
+            context.put("transitionDirection", transitionDirection);
+            context.put("onboardingStep", onboardingStep);
+            context.put("selectedNativeLanguage", selectedNativeLanguage);
+            context.put("selectedLearningLanguage", selectedLearningLanguage);
+            context.put("selectedProfilePicture", selectedProfilePicture);
+            context.put("hasOnboardingPreferences", hasOnboardingPreferences);
+            context.put("introFocus", introFocusIndex);
+            context.put("usesSuperWater", canUseSuperWater(uiLocale));
+            context.put("defaultLearningLanguage", defaultLearningLanguage(selectedNativeLanguage));
+
+            JSONObject labels = new JSONObject();
+            labels.put("introTitle", copy.get(uiLocale, "auth.intro.title"));
+            labels.put("introStart", copy.get(uiLocale, "auth.intro.start"));
+            labels.put("onboardingNativeTitle", copy.get(uiLocale, "auth.onboarding.nativeLanguageTitle"));
+            labels.put("onboardingLearningTitle", copy.get(uiLocale, "auth.onboarding.learningLanguageTitle"));
+            labels.put("profileTitle", copy.get(uiLocale, "profilePicture.title"));
+            labels.put("onboardingSelect", copy.get(uiLocale, "auth.onboarding.selectLanguage"));
+            labels.put("onboardingContinue", copy.get(uiLocale, "auth.onboarding.continue"));
+            labels.put("authWelcome", copy.format(uiLocale, "auth.mobile.welcomeDescription", "language", languageName(learningLanguage)));
+            labels.put("googleSignIn", copy.get(uiLocale, "auth.google.signIn"));
+            labels.put("googleSignUp", copy.get(uiLocale, "auth.google.signUp"));
+            labels.put("useEmail", copy.get(uiLocale, "auth.mobile.useEmailInstead"));
+            labels.put("consent", copy.get(uiLocale, "auth.google.consentPrefix")
+                    + copy.get(uiLocale, "auth.google.consentTerms")
+                    + copy.get(uiLocale, "auth.google.consentAnd")
+                    + copy.get(uiLocale, "auth.google.consentPrivacy")
+                    + copy.get(uiLocale, "auth.google.consentSuffix"));
+            labels.put("consentPrefix", copy.get(uiLocale, "auth.google.consentPrefix"));
+            labels.put("consentTerms", copy.get(uiLocale, "auth.google.consentTerms"));
+            labels.put("consentAnd", copy.get(uiLocale, "auth.google.consentAnd"));
+            labels.put("consentPrivacy", copy.get(uiLocale, "auth.google.consentPrivacy"));
+            labels.put("consentSuffix", copy.get(uiLocale, "auth.google.consentSuffix"));
+            labels.put("registerConsentPrefix", copy.get(uiLocale, "register.consentPrefix"));
+            labels.put("registerConsentTerms", copy.get(uiLocale, "register.consentTerms"));
+            labels.put("registerConsentAnd", copy.get(uiLocale, "register.consentAnd"));
+            labels.put("registerConsentPrivacy", copy.get(uiLocale, "register.consentPrivacy"));
+            labels.put("registerConsentSuffix", copy.get(uiLocale, "register.consentSuffix"));
+            labels.put("registerTitle", copy.get(uiLocale, "auth.register.title"));
+            labels.put("loginTitle", copy.get(uiLocale, "auth.login.title"));
+            labels.put("displayName", copy.get(uiLocale, "common.displayName"));
+            labels.put("email", copy.get(uiLocale, "common.email"));
+            labels.put("password", copy.get(uiLocale, "common.password"));
+            labels.put("passwordShow", copy.get(uiLocale, "auth.password.show"));
+            labels.put("passwordHide", copy.get(uiLocale, "auth.password.hide"));
+            labels.put("forgotPassword", copy.get(uiLocale, "auth.login.forgotPassword"));
+            labels.put("hasAccount", copy.get(uiLocale, "auth.register.hasAccount"));
+            labels.put("noAccount", copy.get(uiLocale, "auth.login.noAccount"));
+            labels.put("leaderboard", copy.get(uiLocale, "leaderboard.open"));
+            labels.put("rank", copy.get(uiLocale, "home.mobile.rankLabel"));
+            labels.put("myCards", copy.get(uiLocale, "home.mobile.myCards"));
+            labels.put("noCards", copy.get(uiLocale, "home.mobile.noActiveCardsTitle"));
+            labels.put("startLearning", copy.get(uiLocale, "home.mobile.startLearning"));
+            labels.put("review", copy.get(uiLocale, "home.mobile.repeatLearned"));
+            labels.put("addCard", copy.get(uiLocale, "home.mobile.addCard"));
+            labels.put("drawCards", copy.get(uiLocale, "home.mobile.drawCards"));
+            labels.put("customCard", copy.get(uiLocale, "cards.createCustom"));
+            labels.put("groups", copy.get(uiLocale, "quiz.deckAdd.title"));
+            labels.put("active", copy.get(uiLocale, "cards.active"));
+            labels.put("missions", copy.get(uiLocale, "home.mobile.missions"));
+            labels.put("dayStreak", copy.get(uiLocale, "dayStreak.title"));
+            labels.put("medals", copy.get(uiLocale, "medals.name"));
+            labels.put("leaderboardStreaks", copy.get(uiLocale, "leaderboard.streaks"));
+            labels.put("activeCards", copy.get(uiLocale, "home.mobile.activeCards"));
+            labels.put("workedCards", copy.get(uiLocale, "home.mobile.workedCards"));
+            labels.put("learnedCards", copy.get(uiLocale, "home.mobile.learnedCards"));
+            labels.put("points", copy.get(uiLocale, "home.mobile.pointsLabel"));
+            labels.put("cardLanguage", copy.get(uiLocale, "home.mobile.cardLanguage"));
+            labels.put("noCards", copy.get(uiLocale, "home.mobile.noActiveCardsTitle"));
+            labels.put("leaderboardBadge", copy.get(uiLocale, "home.mobile.leaderboardBadge"));
+            labels.put("rankBaslangic", copy.get(uiLocale, "rank.baslangic"));
+            labels.put("rankKartCiragi", copy.get(uiLocale, "rank.kart-ciragi"));
+            labels.put("rankKelimeToplayici", copy.get(uiLocale, "rank.kelime-toplayici"));
+            labels.put("rankDilYolcusu", copy.get(uiLocale, "rank.dil-yolcusu"));
+            labels.put("rankAkiciOgrenci", copy.get(uiLocale, "rank.akici-ogrenci"));
+            labels.put("rankKelimeUstasi", copy.get(uiLocale, "rank.kelime-ustasi"));
+            labels.put("rankCokDilli", copy.get(uiLocale, "rank.cok-dilli"));
+            labels.put("rankSeckinKoleksiyoncu", copy.get(uiLocale, "rank.seckin-koleksiyoncu"));
+            labels.put("rankDilBilgesi", copy.get(uiLocale, "rank.dil-bilgesi"));
+            labels.put("rankEfsane", copy.get(uiLocale, "rank.efsane"));
+            context.put("labels", labels);
+
+            JSONObject languageNames = new JSONObject();
+            String[] languageCodes = {"tr", "en", "de", "ru", "fr", "es", "it", "pt", "nl", "pl", "ar", "ja", "ko", "zh-CN"};
+            for (String code : languageCodes) languageNames.put(code, languageName(code));
+            context.put("languageNames", languageNames);
+
+            JSONObject languageNamesByLocale = new JSONObject();
+            JSONObject onboardingLabelsByLocale = new JSONObject();
+            JSONObject profileNamesByLocale = new JSONObject();
+            String[] supportedLocales = {"tr", "en", "de", "ru", "fr", "es", "it", "pt", "nl", "pl", "ar", "ja", "ko", "zh-CN"};
+            String[] onboardingLabelKeys = {
+                    "auth.intro.title",
+                    "auth.intro.start",
+                    "auth.onboarding.nativeLanguageTitle",
+                    "auth.onboarding.learningLanguageTitle",
+                    "profilePicture.title",
+                    "auth.onboarding.selectLanguage",
+                    "auth.onboarding.continue"
+            };
+            String[] onboardingLabelNames = {
+                    "introTitle",
+                    "introStart",
+                    "onboardingNativeTitle",
+                    "onboardingLearningTitle",
+                    "profileTitle",
+                    "onboardingSelect",
+                    "onboardingContinue"
+            };
+            String[] profileKeys = {"cat", "dog", "rabbit", "bear", "panda", "lion", "elephant", "penguin", "koala", "monkey", "giraffe", "zebra", "cow", "pig", "frog", "chick", "sheep", "raccoon", "hippopotamus"};
+            for (String locale : supportedLocales) {
+                JSONObject localizedNames = new JSONObject();
+                for (String code : languageCodes) localizedNames.put(code, copy.get(locale, "language." + code));
+                languageNamesByLocale.put(locale, localizedNames);
+
+                JSONObject localizedOnboarding = new JSONObject();
+                for (int index = 0; index < onboardingLabelKeys.length; index++) {
+                    localizedOnboarding.put(onboardingLabelNames[index], copy.get(locale, onboardingLabelKeys[index]));
+                }
+                onboardingLabelsByLocale.put(locale, localizedOnboarding);
+
+                JSONArray localizedProfiles = new JSONArray();
+                for (String key : profileKeys) localizedProfiles.put(copy.get(locale, "profilePicture.name." + key));
+                profileNamesByLocale.put(locale, localizedProfiles);
+            }
+            context.put("languageNamesByLocale", languageNamesByLocale);
+            context.put("onboardingLabelsByLocale", onboardingLabelsByLocale);
+            context.put("profileNamesByLocale", profileNamesByLocale);
+
+            JSONArray profileNames = new JSONArray();
+            for (String key : profileKeys) profileNames.put(copy.get(uiLocale, "profilePicture.name." + key));
+            context.put("profileNames", profileNames);
+            context.put("nativeLanguageOrder", new JSONArray(nativeLanguageOrder()));
+            context.put("learningLanguageOrder", new JSONArray(learningLanguageOrder()));
+
+            JSONArray cardArray = new JSONArray();
+            for (CardSummary card : cards) {
+                JSONObject serialized = new JSONObject();
+                serialized.put("id", card.id);
+                serialized.put("term", card.term);
+                serialized.put("translation", card.translation);
+                serialized.put("tier", card.tier);
+                serialized.put("status", card.status);
+                cardArray.put(serialized);
+            }
+            context.put("cards", cardArray);
+        } catch (Exception ignored) {
+            // The optional first-frame surface can fall back to its safe defaults.
+        }
+        return context;
     }
 
     public void setContextSnapshot(String serialized) {
@@ -128,12 +376,31 @@ public final class NativeEntryView extends FrameLayout {
             userId = snapshot.optString("userId", null);
             displayName = snapshot.optString("displayName", "");
             points = Math.max(0, snapshot.optInt("points", 0));
+            activeCount = Math.max(0, snapshot.optInt("activeCount", 0));
+            workedCount = Math.max(0, snapshot.optInt("workedCount", 0));
+            learnedCount = Math.max(0, snapshot.optInt("learnedCount", 0));
+            blueGems = Math.max(0, snapshot.optInt("blueGems", 0));
+            greenGems = Math.max(0, snapshot.optInt("greenGems", 0));
+            purpleGems = Math.max(0, snapshot.optInt("purpleGems", 0));
+            medals = Math.max(0, snapshot.optInt("medals", 0));
+            currentStreak = Math.max(0, snapshot.optInt("currentStreak", 0));
+            waitingMissionCount = Math.max(0, snapshot.optInt("waitingMissionCount", 0));
+            leaderboardPosition = Math.max(0, snapshot.optInt("leaderboardPosition", 0));
+            streakPosition = Math.max(0, snapshot.optInt("streakPosition", 0));
+            leaderboardLoading = snapshot.optBoolean("leaderboardLoading", false);
+            rankIcon = snapshot.optString("rankIcon", "trophy");
+            rankLabel = snapshot.optString("rankLabel", "baslangic");
+            JSONObject rank = snapshot.optJSONObject("rank");
+            if (rank != null) {
+                rankIcon = rank.optString("icon", rankIcon);
+                rankLabel = rank.optString("label", rankLabel);
+            }
             uiLocale = normalizeLocale(snapshot.optString("uiLocale", uiLocale));
             learningLanguage = normalizeLanguage(snapshot.optString("learningLanguage", learningLanguage));
             JSONArray serializedCards = snapshot.optJSONArray("cards");
             cards.clear();
             if (serializedCards != null) {
-                for (int index = 0; index < Math.min(serializedCards.length(), 18); index++) {
+                for (int index = 0; index < Math.min(serializedCards.length(), 100); index++) {
                     JSONObject card = serializedCards.optJSONObject(index);
                     if (card == null) continue;
                     cards.add(new CardSummary(
@@ -148,6 +415,7 @@ public final class NativeEntryView extends FrameLayout {
         } catch (Exception ignored) {
             // Local UI cache is optional; the WebView remains authoritative.
         }
+        renderHtmlState();
     }
 
     public boolean isAuthenticated() {
@@ -160,6 +428,14 @@ public final class NativeEntryView extends FrameLayout {
 
     public boolean isRegistrationFlow() {
         return registerFlow;
+    }
+
+    public boolean hasOnboardingPreferences() {
+        return hasOnboardingPreferences;
+    }
+
+    public void setOnboardingStep(int step) {
+        onboardingStep = Math.max(0, Math.min(2, step));
     }
 
     public void showInitialScreen(String state) {
@@ -181,14 +457,22 @@ public final class NativeEntryView extends FrameLayout {
         registerFlow = registration;
         emailRegister = registration;
         emailMode = false;
+        renderHtmlState();
     }
 
     public void setRegistrationMode(boolean registration) {
         registerFlow = registration;
         emailRegister = registration;
+        // The local HTML surface owns the immediate email-form transition.
+        // Rendering here would overwrite it with the chooser.
+    }
+
+    public void setEmailMode(boolean email) {
+        emailMode = email;
     }
 
     public void setOnboardingPreferences(String nativeLanguage, String learningLanguage, int profilePictureIndex) {
+        hasOnboardingPreferences = true;
         selectedNativeLanguage = normalizeLanguage(nativeLanguage);
         selectedLearningLanguage = normalizeLanguage(learningLanguage);
         selectedProfilePicture = Math.max(0, Math.min(18, profilePictureIndex));
@@ -196,6 +480,19 @@ public final class NativeEntryView extends FrameLayout {
     }
 
     public void showIntro() {
+        showIntro(false);
+    }
+
+    public void showIntro(boolean backward) {
+        transitionMode = "gateway";
+        transitionDirection = backward ? "backward" : "forward";
+        if (useHtmlSurface()) {
+            clearSurface(BACKGROUND);
+            pendingHtmlState = "intro";
+            listener.onNativeEvent("native_intro_viewed");
+            renderHtmlState();
+            return;
+        }
         clearSurface(BACKGROUND);
         listener.onNativeEvent("native_intro_viewed");
 
@@ -245,6 +542,23 @@ public final class NativeEntryView extends FrameLayout {
     }
 
     public void showOnboarding() {
+        showOnboarding(false, false);
+    }
+
+    public void showOnboarding(boolean useMascotTransition) {
+        showOnboarding(useMascotTransition, false);
+    }
+
+    public void showOnboarding(boolean useMascotTransition, boolean backward) {
+        transitionMode = useMascotTransition ? "mascot" : "gateway";
+        transitionDirection = backward ? "backward" : "forward";
+        if (useHtmlSurface()) {
+            clearSurface(ORANGE);
+            pendingHtmlState = "onboarding";
+            listener.onNativeEvent("native_onboarding_viewed");
+            renderHtmlState();
+            return;
+        }
         clearSurface(ORANGE);
         listener.onNativeEvent("native_onboarding_viewed");
 
@@ -268,7 +582,7 @@ public final class NativeEntryView extends FrameLayout {
         back.setContentDescription(copy.get(uiLocale, "common.back"));
         back.setOnClickListener(view -> {
             if (onboardingStep == 0) listener.onBackRequested();
-            else { onboardingStep -= 1; showOnboarding(); }
+            else { onboardingStep -= 1; showOnboarding(false, true); }
         });
         FrameLayout.LayoutParams backParams = new FrameLayout.LayoutParams(dp(52), dp(52), Gravity.TOP | Gravity.START);
         backParams.setMargins(dp(4), dp(6), 0, 0);
@@ -317,6 +631,21 @@ public final class NativeEntryView extends FrameLayout {
     }
 
     public void showAuth() {
+        showAuth(false);
+    }
+
+    public void showAuth(boolean backward) {
+        transitionMode = "gateway";
+        transitionDirection = backward ? "backward" : "forward";
+        if (useHtmlSurface()) {
+            clearSurface(ORANGE);
+            pendingHtmlState = "auth";
+            listener.onNativeEvent(emailMode
+                    ? (emailRegister ? "native_register_viewed" : "native_login_viewed")
+                    : "native_auth_viewed");
+            renderHtmlState();
+            return;
+        }
         clearSurface(ORANGE);
         listener.onNativeEvent(emailMode
                 ? (emailRegister ? "native_register_viewed" : "native_login_viewed")
@@ -468,6 +797,12 @@ public final class NativeEntryView extends FrameLayout {
 
     public void showAuthError(String message) {
         if (message == null || message.trim().isEmpty()) return;
+        if (useHtmlSurface()) {
+            if (htmlSurfaceReady) {
+                htmlSurface.evaluateJavascript("window.__FoxiesDeckNativeEntryView&&window.__FoxiesDeckNativeEntryView.error(" + JSONObject.quote(message) + ");", null);
+            }
+            return;
+        }
         TextView error = text(message, 13, Color.WHITE, true);
         error.setGravity(Gravity.CENTER);
         error.setBackground(round(Color.rgb(200, 37, 45), 10));
@@ -478,6 +813,14 @@ public final class NativeEntryView extends FrameLayout {
     }
 
     public void showLanding() {
+        transitionMode = "gateway";
+        if (useHtmlSurface()) {
+            clearSurface(Color.rgb(18, 22, 30));
+            pendingHtmlState = "landing";
+            listener.onNativeEvent("native_landing_viewed");
+            renderHtmlState();
+            return;
+        }
         clearSurface(Color.rgb(18, 22, 30));
         listener.onNativeEvent("native_landing_viewed");
 
@@ -795,6 +1138,9 @@ public final class NativeEntryView extends FrameLayout {
         introCardStage = null;
         removeAllViews();
         setBackgroundColor(color);
+        if (useHtmlSurface()) {
+            addView(htmlSurface, new FrameLayout.LayoutParams(-1, -1));
+        }
     }
 
     private TextView action(String label, int textColor, int fillColor, int strokeColor, int height) {
@@ -953,17 +1299,20 @@ public final class NativeEntryView extends FrameLayout {
     }
 
     private String buildNextPath() {
-        if (!registerFlow || selectedLearningLanguage == null || selectedNativeLanguage == null) return "/";
-        return "/?mobileTutorial=1&onboardingUi=" + android.net.Uri.encode(selectedNativeLanguage)
+        String path = "/?mobileTutorial=1";
+        if (!hasOnboardingPreferences || selectedLearningLanguage == null || selectedNativeLanguage == null) {
+            return path;
+        }
+        return path
+                + "&onboardingUi=" + android.net.Uri.encode(selectedNativeLanguage)
                 + "&onboardingLanguage=" + android.net.Uri.encode(selectedLearningLanguage)
                 + "&onboardingAvatar=" + selectedProfilePicture;
     }
 
     private String languageName(String code) {
-        String[] codes = {"tr", "en", "de", "ru", "fr", "es", "it", "pt", "nl", "pl", "ar", "ja", "ko", "zh-CN"};
-        String[] names = {"Türkçe", "English", "Deutsch", "Русский", "Français", "Español", "Italiano", "Português", "Nederlands", "Polski", "العربية", "日本語", "한국어", "简体中文"};
-        for (int index = 0; index < codes.length; index++) if (codes[index].equals(code)) return names[index];
-        return code == null ? "English" : code;
+        if (code == null || code.trim().isEmpty()) return copy.get(uiLocale, "language.en");
+        String normalized = normalizeLanguage(code);
+        return copy.get(uiLocale, "language." + normalized);
     }
 
     private String defaultLearningLanguage(String nativeLanguage) {
@@ -980,6 +1329,72 @@ public final class NativeEntryView extends FrameLayout {
                 || "pt".equalsIgnoreCase(locale)
                 || "nl".equalsIgnoreCase(locale)
                 || "pl".equalsIgnoreCase(locale);
+    }
+
+    private final class NativeEntryHtmlBridge {
+        @JavascriptInterface
+        public void onReady() {
+            post(() -> {
+                htmlSurfaceReady = true;
+                renderHtmlState();
+            });
+        }
+
+        @JavascriptInterface
+        public void onIntroStart() {
+            post(listener::onIntroStart);
+        }
+
+        @JavascriptInterface
+        public void onIntroLogin() {
+            post(listener::onIntroLogin);
+        }
+
+        @JavascriptInterface
+        public void onOnboardingComplete(String locale, String language, int profilePictureIndex) {
+            post(() -> listener.onOnboardingComplete(locale, language, profilePictureIndex));
+        }
+
+        @JavascriptInterface
+        public void onAuthModeChanged(boolean register) {
+            post(() -> listener.onAuthModeChanged(register));
+        }
+
+        @JavascriptInterface
+        public void onRegistrationRequested() {
+            post(listener::onRegistrationRequested);
+        }
+
+        @JavascriptInterface
+        public void onGoogleAuth(boolean register, String nextPath) {
+            post(() -> listener.onGoogleAuth(register, nextPath));
+        }
+
+        @JavascriptInterface
+        public void onEmailAuth(boolean register, String displayName, String email, String password, String nextPath, boolean consentAccepted) {
+            post(() -> listener.onEmailAuth(register, displayName, email, password, nextPath, consentAccepted));
+        }
+
+        @JavascriptInterface
+        public void onNativeIntent(String intent, String serializedPayload) {
+            post(() -> {
+                JSONObject payload = null;
+                if (serializedPayload != null && !serializedPayload.trim().isEmpty() && !"null".equals(serializedPayload)) {
+                    try { payload = new JSONObject(serializedPayload); } catch (Exception ignored) { }
+                }
+                listener.onNativeIntent(intent, payload);
+            });
+        }
+
+        @JavascriptInterface
+        public void onBackRequested() {
+            post(listener::onBackRequested);
+        }
+
+        @JavascriptInterface
+        public void onForgotPassword() {
+            post(listener::onForgotPassword);
+        }
     }
 
     private String normalizeLocale(String locale) {

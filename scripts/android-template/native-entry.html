@@ -1,0 +1,351 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>FoxiesDeck</title>
+    <link rel="stylesheet" href="foxiesdeck-offline/card-design.css" />
+    <style>
+      @font-face { font-family: "Super Water"; src: url("native_super_water.ttf") format("truetype"); font-display: swap; }
+      @font-face { font-family: Manrope; font-style: normal; font-weight: 200 800; src: url("native-manrope-latin.woff2") format("woff2"); font-display: swap; }
+      @font-face { font-family: Manrope; font-style: normal; font-weight: 200 800; src: url("native-manrope-latin-ext.woff2") format("woff2"); font-display: swap; }
+      @font-face { font-family: Fraunces; font-style: normal; font-weight: 500 700; src: url("native-fraunces-latin.woff2") format("woff2"); font-display: swap; }
+      @font-face { font-family: Fraunces; font-style: normal; font-weight: 500 700; src: url("native-fraunces-latin-ext.woff2") format("woff2"); font-display: swap; }
+      :root { --brand: #f76808; --action-learn: #10b981; --action-learned: #0ea5e9; --background: #090909; --foreground: #fafafa; --foreground-secondary: #a3a3a3; --font-manrope: Manrope, "Segoe UI", sans-serif; font-family: Manrope, "Segoe UI", sans-serif; }
+      * { box-sizing: border-box; }
+      html, body, #app { width: 100%; height: 100%; margin: 0; overflow: hidden; }
+      body { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+      button, input { font: inherit; }
+      button { border: 0; cursor: pointer; }
+      .screen { position: relative; width: 100%; height: 100%; overflow: hidden; }
+      @keyframes gateway-flow-item-enter { 0% { opacity: 0; transform: translate3d(0,-1.25rem,0) scale(.82); } 68% { opacity: 1; transform: translate3d(0,.2rem,0) scale(1.03); } 100% { opacity: 1; transform: translate3d(0,0,0) scale(1); } }
+      @keyframes gateway-flow-item-exit { 0% { opacity: 1; transform: translate3d(0,0,0) scale(1); } 100% { opacity: 0; transform: translate3d(0,-1.25rem,0) scale(.82); } }
+      @keyframes gateway-flow-visual-enter { from { opacity: 0; } to { opacity: 1; } }
+      @keyframes gateway-flow-visual-exit { from { opacity: 1; } to { opacity: 0; } }
+      .gateway-flow-transition { width: 100%; }
+      .gateway-flow-transition--exit { pointer-events: none; }
+      .gateway-flow-transition--enter [data-gateway-flow-item] { animation: gateway-flow-item-enter 560ms cubic-bezier(.85,0,.15,1) var(--gateway-flow-delay,0ms) both; transform-origin: center; }
+      .gateway-flow-transition--exit [data-gateway-flow-item] { pointer-events: none; animation: gateway-flow-item-exit 360ms cubic-bezier(.85,0,.15,1) var(--gateway-flow-exit-delay,0ms) both; transform-origin: center; }
+      .gateway-flow-transition--enter [data-gateway-flow-visual] { animation: gateway-flow-visual-enter 520ms cubic-bezier(.85,0,.15,1) both; }
+      .gateway-flow-transition--exit [data-gateway-flow-visual] { animation: gateway-flow-visual-exit 360ms cubic-bezier(.85,0,.15,1) both; }
+      .gateway-flow-transition--exit[data-gateway-flow-direction="backward"] [data-gateway-flow-item], .gateway-flow-transition--exit[data-gateway-flow-direction="backward"] [data-gateway-flow-screen-exit] { animation: gateway-flow-item-enter 560ms cubic-bezier(.85,0,.15,1) var(--gateway-flow-reverse-enter-delay,0ms) reverse both; }
+      .gateway-flow-transition--enter[data-gateway-flow-direction="backward"] [data-gateway-flow-item] { animation: gateway-flow-item-exit 360ms cubic-bezier(.85,0,.15,1) var(--gateway-flow-exit-delay,0ms) reverse both; }
+      .gateway-flow-transition--exit[data-gateway-flow-direction="backward"] [data-gateway-flow-visual] { animation: gateway-flow-visual-enter 520ms cubic-bezier(.85,0,.15,1) reverse both; }
+      .gateway-flow-transition--enter[data-gateway-flow-direction="backward"] [data-gateway-flow-visual] { animation: gateway-flow-visual-exit 360ms cubic-bezier(.85,0,.15,1) reverse both; }
+      [data-gateway-flow-order="0"] { --gateway-flow-delay: 0ms; --gateway-flow-exit-delay: 180ms; --gateway-flow-reverse-enter-delay: 240ms; }
+      [data-gateway-flow-order="1"] { --gateway-flow-delay: 80ms; --gateway-flow-exit-delay: 120ms; --gateway-flow-reverse-enter-delay: 160ms; }
+      [data-gateway-flow-order="2"] { --gateway-flow-delay: 160ms; --gateway-flow-exit-delay: 60ms; --gateway-flow-reverse-enter-delay: 80ms; }
+      [data-gateway-flow-order="3"] { --gateway-flow-delay: 240ms; --gateway-flow-exit-delay: 0ms; --gateway-flow-reverse-enter-delay: 0ms; }
+      .native-mascot-transition { position: fixed; z-index: 230; inset: 0; overflow: hidden; pointer-events: auto; }
+      .native-mascot-transition__fill { position: absolute; z-index: 0; inset: 0; background: #f76808; clip-path: inset(100% 0 0 0); }
+      .native-mascot-transition__circle { position: absolute; z-index: 1; top: calc(100dvh - 214px); left: 50%; width: 1200px; aspect-ratio: 1; border-radius: 50%; background: #f76808; transform: translate3d(-50%,0,0); }
+      .native-mascot-transition__eyes { position: absolute; z-index: 2; top: calc(100dvh - 214px); left: 50%; width: 312px; aspect-ratio: 667 / 416; transform: translate3d(-50%,0,0); }
+      .native-mascot-transition__eyes img { width: 100%; height: 100%; object-fit: contain; }
+      .native-mascot-transition[data-phase="covering"] .native-mascot-transition__fill { animation: native-mascot-wipe-cover 760ms cubic-bezier(.72,0,.24,1) both; }
+      .native-mascot-transition[data-phase="covering"] .native-mascot-transition__circle { animation: native-mascot-circle-cover 760ms cubic-bezier(.72,0,.24,1) both; }
+      .native-mascot-transition[data-phase="covering"] .native-mascot-transition__eyes { animation: native-mascot-eyes-cover 760ms cubic-bezier(.72,0,.24,1) both; }
+      .native-mascot-transition[data-phase="covered"] .native-mascot-transition__fill { clip-path: inset(0); }
+      .native-mascot-transition[data-phase="covered"] .native-mascot-transition__circle,
+      .native-mascot-transition[data-phase="revealing"] .native-mascot-transition__circle { transform: translate3d(-50%,calc(-100dvh - 386px),0); }
+      .native-mascot-transition[data-phase="covered"] .native-mascot-transition__eyes,
+      .native-mascot-transition[data-phase="revealing"] .native-mascot-transition__eyes { transform: translate3d(-50%,calc(-100dvh + 230px + env(safe-area-inset-top,0px)),0); }
+      .native-mascot-transition[data-phase="revealing"] { animation: native-mascot-wipe-fade 640ms linear both; }
+      .native-mascot-transition[data-phase="revealing"] .native-mascot-transition__fill { animation: native-mascot-wipe-reveal 420ms cubic-bezier(.7,0,.3,1) both; }
+      .native-mascot-transition[data-phase="revealing"] .native-mascot-transition__circle { animation: native-mascot-circle-fade 420ms ease-out both; }
+      @keyframes native-mascot-wipe-cover { from { clip-path: inset(100% 0 0 0); } to { clip-path: inset(0); } }
+      @keyframes native-mascot-circle-cover { from { transform: translate3d(-50%,0,0); } to { transform: translate3d(-50%,calc(-100dvh - 386px),0); } }
+      @keyframes native-mascot-eyes-cover { from { transform: translate3d(-50%,0,0); } to { transform: translate3d(-50%,calc(-100dvh + 230px + env(safe-area-inset-top,0px)),0); } }
+      @keyframes native-mascot-wipe-reveal { from { clip-path: inset(0); } to { clip-path: inset(0 0 calc(100% - 160px) 0); } }
+      @keyframes native-mascot-circle-fade { to { opacity: 0; } }
+      @keyframes native-mascot-wipe-fade { 0%,65% { opacity: 1; } 100% { opacity: 0; } }
+      .intro-screen { display: flex; min-height: 100dvh; flex-direction: column; overflow-x: hidden; overflow-y: auto; background: #FCF3DD; padding: max(1.25rem, env(safe-area-inset-top)) 1.5rem max(1.25rem, env(safe-area-inset-bottom)); color: #f76808; }
+      .intro-inner { position: absolute; inset-inline: 1.5rem; bottom: 0; z-index: 10; display: flex; height: max(716px, calc(100dvh - 128px)); flex-direction: column; }
+      .intro-card-stage { position: relative; display: flex; min-height: 18rem; width: 100%; max-width: 24rem; flex: 1 1 0%; margin: 0 auto; align-items: center; justify-content: center; }
+      .intro-card-stage-position { position: absolute; inset: 0; transform: translateY(calc(max(-64px, calc(358px - 50dvh)) + 15px)); }
+      .intro-card { position: absolute; top: 50%; left: 50%; width: 44%; max-width: 160px; aspect-ratio: 400 / 570; cursor: pointer; user-select: none; outline: none; transform-origin: center; transition: transform 680ms cubic-bezier(.85,0,.15,1); }
+      .intro-card .offline-card-item { display: contents; }
+      .intro-card .fd-card-design { width: 100%; height: 100%; }
+      .intro-card .fd-card-design__progress { display: none; }
+      .intro-title-section { width: 100%; max-width: 24rem; flex: 0 0 auto; margin: 0 auto 30px; padding-bottom: .5rem; text-align: center; }
+      .intro-title { width: 100%; margin: 0; padding-bottom: 0; text-align: center; transform: translateY(30px); color: rgb(0 0 0 / .7); font-size: 2.25rem; font-weight: 700; line-height: 1.05; letter-spacing: -.025em; }
+      .intro-title.super-water { font-family: "Super Water", "Segoe UI", sans-serif; font-weight: 400; }
+      .intro-action { width: 100%; padding-bottom: 0; text-align: center; }
+      .depth { position: relative; width: 92%; margin: 0 auto; border-radius: 1rem; isolation: isolate; }
+      .depth::after { position: absolute; z-index: 0; inset: 0; content: ""; border-radius: inherit; background: var(--action-color); filter: brightness(.72) saturate(1.06); transform: translateY(6px); }
+      .depth > button { position: relative; z-index: 1; width: 100%; height: 56px; border-radius: 1rem; color: #fff; background: var(--action-color); font-size: 22px; font-weight: 700; transition: transform 120ms ease; }
+      .depth > button:active { transform: scale(.98); }
+      .intro-eyes { position: relative; isolation: isolate; width: calc(100% + 3rem); height: 244px; flex: 0 0 auto; margin-inline: -1.5rem; overflow: hidden; }
+      .intro-eyes-circle { position: absolute; z-index: 0; top: 0; left: 50%; width: 1200px; aspect-ratio: 1; border-radius: 9999px; background: #f76808; transform: translate3d(-50%, 30px, 0); }
+      .eyes-frame { position: relative; z-index: 1; width: 312px; aspect-ratio: 667 / 416; margin: 0 auto; transform: translateY(30px); }
+      .eyes-frame img { display: block; width: 100%; height: 100%; object-fit: contain; transition: opacity 75ms; }
+      .eyes-frame img + img { position: absolute; inset: 0; opacity: 0; }
+      .orange-screen { position: relative; width: 100%; height: 100%; background: #f76808; color: #fff; }
+      .mascot-eyes { position: absolute; z-index: 5; top: max(16px, env(safe-area-inset-top)); left: 50%; width: 312px; aspect-ratio: 667 / 416; pointer-events: none; transform: translateX(-50%); }
+      .mascot-eyes img { display: block; width: 100%; height: 100%; object-fit: contain; }
+      .gateway-content { position: relative; z-index: 10; display: flex; width: 100%; height: 100%; align-items: center; justify-content: center; padding: max(14rem, calc(env(safe-area-inset-top) + 13rem)) 1.5rem max(1rem, env(safe-area-inset-bottom)); }
+      .flow-form { display: flex; width: 100%; max-width: 24rem; height: min(62dvh, calc(100dvh - 15rem - env(safe-area-inset-top) - env(safe-area-inset-bottom))); min-height: 0; flex-direction: column; overflow: visible; }
+      .back { position: fixed; z-index: 40; top: max(1rem, env(safe-area-inset-top)); left: 1rem; display: inline-flex; width: 44px; height: 44px; align-items: center; justify-content: center; border-radius: 999px; color: #fff; background: transparent; font-size: 42px; line-height: 1; }
+      .back-icon { width: 36px; height: 36px; }
+      .flow-heading { flex: 0 0 auto; padding: .25rem 0 1.25rem; text-align: center; color: #fff; font-family: Fraunces, Georgia, serif; font-size: 1.875rem; font-weight: 600; line-height: 1.25; }
+      .choice-scroll { min-height: 0; flex: 1 1 0%; overflow-y: auto; padding-inline: .25rem; }
+      .language-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: .5rem; row-gap: 1.25rem; padding-bottom: .75rem; }
+      .language-choice { display: flex; min-height: 7rem; flex-direction: column; align-items: center; justify-content: center; gap: .5rem; border-radius: .5rem; padding: 0 .5rem; color: #fff; background: transparent; text-align: center; transition: transform 200ms; }
+      .language-choice.selected { transform: scale(1.03); }
+      .language-flag { display: inline-flex; width: 80px; height: 80px; align-items: center; justify-content: center; }
+      .language-flag img { display: block; width: 100%; height: 100%; object-fit: contain; }
+      .language-choice span:last-child { font-size: 14px; font-weight: 600; line-height: 1.1; }
+      .language-choice.selected span:last-child { font-size: 16px; font-weight: 700; }
+      .profile-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); column-gap: .75rem; row-gap: 1rem; padding-bottom: .75rem; }
+      .profile-choice { display: flex; min-width: 0; flex-direction: column; align-items: center; gap: .5rem; border-radius: .5rem; padding: .25rem 0; color: #fff; background: transparent; text-align: center; }
+      .profile-picture { position: relative; width: 80px; height: 80px; overflow: hidden; border-radius: 999px; }
+      .profile-picture img { display: block; width: 100%; height: 100%; transform: translateY(-5%) scale(1.7); transform-origin: top; object-fit: cover; object-position: top; }
+      .profile-choice.selected .profile-picture { transform: scale(1.1); outline: 2px solid #fff; outline-offset: 2px; }
+      .profile-check { position: absolute; inset: 0; display: grid; place-items: center; color: #fff; background: rgb(0 0 0 / .3); font-size: 24px; font-weight: 700; }
+      .profile-choice span:last-child { width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 600; }
+      .profile-choice.selected span:last-child { font-size: 14px; font-weight: 700; }
+      .flow-action { position: relative; z-index: 10; flex: 0 0 auto; padding-top: 1.25rem; }
+      .action-button { width: 92%; height: 56px; margin: 0 auto; display: block; border-radius: 1rem; color: #fff; font-size: 22px; font-weight: 700; }
+      .action-button.green { background: #10b981; }
+      .action-button.blue { background: #3b82f6; }
+      .action-button.red { background: #ef4444; }
+      .auth-shell { position: relative; display: flex; width: 100%; height: 100%; align-items: center; justify-content: center; overflow: hidden; background: #f76808; color: #fff; padding: max(14rem, calc(env(safe-area-inset-top) + 13rem)) 1.5rem max(1rem, env(safe-area-inset-bottom)); }
+      .auth-mascot { position: absolute; z-index: 5; top: max(16px, env(safe-area-inset-top)); left: 50%; width: 312px; aspect-ratio: 667 / 416; pointer-events: none; transform: translateX(-50%); }
+      .auth-mascot .eyes-frame { width: 100%; height: 100%; margin: 0; transform: none; }
+      .auth-choice { display: flex; width: 100%; max-width: 24rem; max-height: 100%; flex-direction: column; align-items: center; overflow-y: auto; text-align: center; }
+      .auth-logo { width: 100%; max-width: 288px; height: 44px; overflow: hidden; }
+      .auth-logo img { display: block; width: 100%; height: auto; transform: translateY(-40%); }
+      .auth-welcome { max-width: 24rem; margin: 1.5rem 0 0; font-size: 1.5rem; font-weight: 700; line-height: 1.25; }
+      .auth-buttons { display: flex; width: 100%; max-width: 24rem; flex-direction: column; gap: .75rem; margin-top: 2.5rem; }
+      .google-button { display: flex; width: 100%; height: 56px; align-items: center; justify-content: center; gap: .5rem; transform: translateY(-10px); border-radius: .75rem; color: #202124; background: #fff; font-size: 20px; font-weight: 700; }
+      .google-icon, .mail-icon { width: 24px; height: 24px; flex: 0 0 auto; }
+      .email-depth { position: relative; width: 100%; border-radius: .75rem; isolation: isolate; }
+      .email-depth::after { position: absolute; z-index: 0; inset: 0; content: ""; border-radius: inherit; background: #10b981; filter: brightness(.72) saturate(1.06); transform: translateY(6px); }
+      .email-button { position: relative; z-index: 1; display: flex; width: 100%; height: 56px; align-items: center; justify-content: center; gap: .5rem; border-radius: .75rem; color: #fff; background: #10b981; font-size: 20px; font-weight: 700; transition: transform 120ms ease; }
+      .email-button:active { transform: scale(.98); }
+      .auth-consent { margin: .75rem 0 0; font-size: 16px; font-weight: 500; line-height: 1.625; }
+      .auth-consent a { color: inherit; text-decoration: underline; }
+      .email-shell { width: 100%; max-width: 24rem; max-height: 100%; overflow-y: auto; color: #fafafa; }
+      .email-form { position: relative; display: flex; width: 100%; flex-direction: column; }
+      .email-form h2 { margin: 0; font-family: Fraunces, Georgia, serif; font-size: 1.5rem; font-weight: 600; }
+      .email-fields { display: flex; flex-direction: column; gap: 1rem; margin-top: 1.5rem; }
+      .email-label { display: block; font-size: 14px; font-weight: 600; }
+      .email-label input { width: 100%; height: 44px; margin-top: .25rem; border: 1px solid #262626; border-radius: .375rem; padding: 0 .75rem; outline: none; color: #fafafa; background: #121212; font-size: 14px; }
+      .email-label input:focus { border-color: #525252; box-shadow: 0 0 0 2px #262626; }
+      .password-field { position: relative; }
+      .password-field input { padding-right: 2.75rem; }
+      .password-toggle { position: absolute; right: .5rem; bottom: .25rem; display: flex; width: 32px; height: 32px; align-items: center; justify-content: center; border-radius: .375rem; color: #525252; background: transparent; }
+      .password-toggle:active, .password-toggle:hover { color: #fafafa; background: #1a1a1a; }
+      .password-icon { width: 16px; height: 16px; }
+      .consent-row { display: flex; align-items: flex-start; gap: .75rem; color: #fff; font-size: 14px; line-height: 1.5; }
+      .consent-row input { margin-top: .25rem; width: 16px; height: 16px; }
+      .consent-row a { color: inherit; font-weight: 600; text-decoration: underline; }
+      .submit-button, .toggle-button { width: 100%; min-height: 56px; border-radius: .375rem; color: #fff; background: #f76808; font-size: 16px; font-weight: 700; }
+      .submit-button:disabled { border: 1px solid #262626; color: #525252; background: #1a1a1a; box-shadow: none; }
+      .submit-button:disabled .lock-icon { width: 16px; height: 16px; }
+      .toggle-button { min-height: 40px; margin-top: 1rem; background: transparent; }
+      .forgot-button { align-self: center; color: #a3a3a3; background: transparent; font-size: 14px; font-weight: 600; text-decoration: none; }
+      .forgot-button:hover { color: #fafafa; text-decoration: underline; }
+      .error { position: fixed; z-index: 100; top: calc(12px + env(safe-area-inset-top)); left: 16px; right: 16px; padding: 12px 16px; border-radius: 12px; color: #fff; background: #dc2626; font-size: 14px; font-weight: 700; text-align: center; }
+      .landing { position: relative; display: flex; width: 100%; height: 100%; min-height: 100dvh; flex-direction: column; overflow: hidden; padding: max(.25rem, env(safe-area-inset-top)) 1rem max(.25rem, env(safe-area-inset-bottom)); color: #fff; background: #090909; }
+      .landing-icon-button { position: absolute; z-index: 50; display: inline-flex; width: 2.45rem; height: 2.45rem; align-items: center; justify-content: center; color: #fff; background: transparent; transition: transform 120ms ease; }
+      .landing-icon-button:active { transform: scale(.98); }
+      .landing-icon-button img { width: 34px; height: 34px; object-fit: contain; }
+      .landing-leaderboard-button { left: .5rem; top: .5rem; }
+      .landing-leaderboard-count { position: absolute; bottom: -.75rem; left: .2rem; min-width: max-content; padding: 0 .125rem; color: #f5ac27; background: linear-gradient(to right,#fdf4a5,#f5ac27); -webkit-background-clip: text; background-clip: text; font-size: .72rem; font-weight: 600; line-height: 1; text-align: left; white-space: nowrap; transform: translateY(5px) rotate(-12deg); transform-origin: bottom left; -webkit-text-fill-color: transparent; }
+      .landing-missions-button { right: .5rem; top: .5rem; }
+      .landing-mission-badge { position: absolute; z-index: 10; left: -0.5rem; bottom: -0.25rem; display: flex; min-width: 1.25rem; height: 1.25rem; align-items: center; justify-content: center; border-radius: 999px; padding: 0 .375rem; color: #fff; background: #ef4444; font-size: .625rem; font-weight: 700; line-height: 1; box-shadow: 0 6px 16px rgb(239 68 68 / .32); animation: mission-badge-pulse 1.6s ease-in-out infinite; }
+      @keyframes mission-badge-pulse { 0%,100% { transform: scale(1); box-shadow: 0 0 0 0 rgb(239 68 68 / .5); } 50% { transform: scale(1.08); box-shadow: 0 0 0 6px rgb(239 68 68 / 0); } }
+      .landing-streak-button { right: .5rem; top: 4.25rem; }
+      .landing-series-button { right: .5rem; top: 7.7rem; }
+      .landing-series-count { position: absolute; right: 1rem; bottom: -1.25rem; min-width: max-content; color: #fde047; font-size: .68rem; font-weight: 700; line-height: 1; transform: translateX(.75rem) rotate(20deg); transform-origin: top right; }
+      .landing-streak-count { position: absolute; right: calc(100% - .5rem); bottom: -.5rem; min-width: max-content; color: #fff; font-size: .875rem; font-weight: 700; line-height: 1; }
+      .landing-gem-counters { position: absolute; z-index: 40; top: 4.75rem; left: .5rem; display: flex; flex-direction: column; align-items: center; gap: .5rem; }
+      .landing-gem-button { display: flex; height: 1.75rem; align-items: center; justify-content: center; gap: .125rem; border-radius: .375rem; padding: 0 .125rem; color: #fff; background: transparent; font-size: .875rem; font-weight: 700; line-height: 1; }
+      .landing-gem-button:active { transform: scale(.95); }
+      .landing-gem-button img { width: 28px; height: 28px; object-fit: contain; }
+      .landing-medal-icon { width: 28px; height: 28px; object-fit: contain; }
+      .landing-rank-region { position: relative; z-index: 0; display: flex; min-height: calc(clamp(1.5rem, calc(100dvh - 35rem), 20rem) + 4rem); flex: 1 1 0%; flex-direction: column; align-items: center; overflow: hidden; margin-inline: -1rem; padding: .5rem 1rem .25rem; color: #fff; }
+      .landing-rank-region::before { position: absolute; inset: 0; content: ""; pointer-events: none; background: linear-gradient(to top, #fff, rgb(255 255 255 / .5)); }
+      .landing-rank-content { position: relative; z-index: 1; display: flex; min-height: 0; width: 100%; flex: 1 1 0%; flex-direction: column; align-items: center; justify-content: center; }
+      .landing-rank-icon-button { display: inline-flex; width: clamp(1.5rem, calc(100dvh - 35rem), 20rem); height: clamp(1.5rem, calc(100dvh - 35rem), 20rem); shrink: 0; align-items: center; justify-content: center; border-radius: 999px; background: transparent; transition: transform 120ms ease; }
+      .landing-rank-icon-button:active { transform: scale(.98); }
+      .landing-rank-icon-button img { width: 100%; height: 100%; object-fit: contain; }
+      .landing-rank-name { margin: .25rem 0 0; color: #fff; font-size: 1.125rem; font-weight: 700; line-height: 1.25; text-align: center; }
+      .landing-points { display: flex; align-items: center; justify-content: center; gap: .375rem; margin-top: .125rem; color: #fff; font-size: 1.45rem; font-weight: 700; line-height: 1; }
+      .landing-points-value { position: relative; top: 5px; color: #fbbf24; }
+      .landing-points img { width: 28px; height: 28px; object-fit: contain; filter: drop-shadow(0 6px 16px rgb(0 0 0 / .22)); }
+      .landing-language { display: flex; width: 100%; height: 56px; flex-shrink: 0; align-items: center; justify-content: space-between; border: 1px solid rgb(0 0 0 / .1); border-radius: .75rem; padding: 0 1rem; color: #000; background: #fff; text-align: left; }
+      .landing-language-main { display: flex; align-items: center; gap: .75rem; font-size: 1rem; font-weight: 600; }
+      .landing-language-main img { width: 36px; height: 24px; object-fit: contain; }
+      .landing-language-hint { color: #64748b; font-size: .75rem; font-weight: 600; }
+      .landing-status-row { display: grid; width: 100%; flex-shrink: 0; grid-template-columns: repeat(3,minmax(0,1fr)); overflow: hidden; margin-top: .5rem; border: 1px solid #262626; border-radius: .5rem; }
+      .landing-status { display: flex; min-width: 0; flex-direction: column; align-items: center; justify-content: center; padding: .5rem .25rem; color: #fff; background: #10b981; text-align: center; }
+      .landing-status.worked { background: color-mix(in srgb,#10b981 72%,black); }
+      .landing-status.learned { background: #0ea5e9; }
+      .landing-status:active { transform: scale(.98); }
+      .landing-status-label { max-width: 100%; font-size: .65rem; font-weight: 600; line-height: 1.1; }
+      .landing-status-count { margin-top: .125rem; font-size: 1.5rem; font-weight: 700; line-height: 1; }
+      .landing-actions { display: flex; width: 100%; flex-shrink: 0; flex-direction: column; gap: .75rem; padding-top: .75rem; padding-bottom: .25rem; }
+      .landing-action-depth { position: relative; width: 100%; border-radius: .75rem; isolation: isolate; }
+      .landing-action-depth::after { position: absolute; z-index: 0; inset: 0; content: ""; border-radius: inherit; background: var(--landing-action); filter: brightness(.72) saturate(1.06); transform: translateY(6px); }
+      .landing-action { position: relative; z-index: 1; display: flex; width: 100%; height: 56px; align-items: center; justify-content: center; gap: .5rem; border-radius: .75rem; color: #fff; background: var(--landing-action); font-size: 1rem; font-weight: 700; transition: transform 120ms ease; }
+      .landing-action:active { transform: scale(.98); }
+      .landing-action.locked { filter: brightness(.52); }
+      .landing-action svg { width: 20px; height: 20px; }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="foxiesdeck-offline/card-renderer.js"></script>
+    <script>
+      (() => {
+        const bridge = () => window.FoxiesDeckNative || {};
+        let current = { state: "intro", context: {} };
+        const esc = (value) => String(value ?? "").replace(/[&<>\"']/g, (character) => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[character]));
+        const call = (method, ...args) => { try { if (typeof bridge()[method] === "function") bridge()[method](...args); } catch (_) {} };
+        const flag = (code) => `native_flag_${String(code).toLowerCase().replace("zh-cn", "zh_cn")}.webp`;
+        const profile = (index) => `native_profile_${Math.max(0, Math.min(18, Number(index) || 0) + 1)}.webp`;
+        const tierColor = { A1: "#52bf70", A2: "#36b9ca", B1: "#b163ff", B2: "#f59e0b", C1: "#fa5252" };
+        const names = ["cat", "dog", "rabbit", "bear", "panda", "lion", "elephant", "penguin", "koala", "monkey", "giraffe", "zebra", "cow", "pig", "frog", "chick", "sheep", "raccoon", "hippopotamus"];
+        const languageCodes = ["en", "de", "fr", "es", "it", "pt", "nl", "pl", "tr", "ru", "ar", "ja", "ko", "zh-CN"];
+        const languageName = (code, ctx) => (ctx.languageNames && ctx.languageNames[code]) || code;
+        const eyes = () => `<div class="eyes-frame"><img src="native_intro_eyes.png" alt=""><img src="native_intro_eyes_closed.png" alt=""></div>`;
+        const googleIcon = () => `<svg class="google-icon" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"/><path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/><path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"/><path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"/></svg>`;
+        const mailIcon = () => `<svg class="mail-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="20" height="16" x="2" y="4" rx="2"/><path d="m22 7-8.991 5.727a2 2 0 0 1-2.018 0L2 7"/></svg>`;
+        const backIcon = () => `<svg class="back-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>`;
+        const passwordIcon = (visible) => visible ? `<svg class="password-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m2 2 20 20"/><path d="M6.71 6.71C3.94 8.17 2 12 2 12s3.6 7 10 7a9.7 9.7 0 0 0 3.29-.57"/><path d="M10.73 5.08A9.5 9.5 0 0 1 12 5c6.4 0 10 7 10 7a18.5 18.5 0 0 1-3.16 4.19"/><path d="M14.12 14.12A3 3 0 1 1 9.88 9.88"/></svg>` : `<svg class="password-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/></svg>`;
+        const lockIcon = () => `<svg class="lock-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="11" x="3" y="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>`;
+        const vibrate = (pattern) => { try { const native = window.FoxiesDeckNativeVibration; if (native && typeof native.vibrate === "function") { native.vibrate(JSON.stringify(Array.isArray(pattern) ? pattern : [pattern])); return; } if (navigator.vibrate) navigator.vibrate(pattern); } catch (_) {} };
+        const firmTap = () => vibrate([58]);
+        const startBlinking = () => { const frame = document.querySelector(".eyes-frame"); if (!frame || frame.dataset.blinking) return; frame.dataset.blinking = "true"; const open = frame.querySelector("img"); const closed = frame.querySelector("img + img"); const blink = () => { closed.style.opacity = "1"; open.style.opacity = "0"; setTimeout(() => { closed.style.opacity = "0"; open.style.opacity = "1"; setTimeout(blink, 3200 + Math.random() * 1800); }, 130); }; setTimeout(blink, 2000); };
+        const INTRO_TIERS = ["A1", "A2", "B1"];
+        const INTRO_ENGLISH = {
+          A1: { term: "house", partOfSpeech: "noun", pronunciation: "house", example: "Their house is near the park.", translations: { tr: "ev", en: "house", de: "Haus", ru: "дом", fr: "maison", es: "casa", it: "casa", pt: "casa", nl: "huis", pl: "dom", ar: "منزل", ja: "家", ko: "집", "zh-CN": "房子" } },
+          A2: { term: "choose", partOfSpeech: "verb", pronunciation: "choose", example: "You can choose any seat.", translations: { tr: "seçmek", en: "choose", de: "wählen", ru: "выбирать", fr: "choisir", es: "elegir", it: "scegliere", pt: "escolher", nl: "kiezen", pl: "wybierać", ar: "يختار", ja: "選ぶ", ko: "고르다", "zh-CN": "选择" } },
+          B1: { term: "achieve", partOfSpeech: "verb", pronunciation: "achieve", example: "She worked hard to achieve her goals.", translations: { tr: "başarmak", en: "achieve", de: "erreichen", ru: "достигать", fr: "atteindre", es: "lograr", it: "raggiungere", pt: "alcançar", nl: "bereiken", pl: "osiągnąć", ar: "يحقق", ja: "達成する", ko: "달성하다", "zh-CN": "实现" } },
+        };
+        const INTRO_TURKISH = {
+          A1: { term: "ev", partOfSpeech: "isim", pronunciation: "ev", example: "Bu ev, parkın hemen yanında.", translations: { en: "house" } },
+          A2: { term: "seçmek", partOfSpeech: "fiil", pronunciation: "seç-mek", example: "İstediğin kitabı seçebilirsin.", translations: { en: "choose" } },
+          B1: { term: "başarmak", partOfSpeech: "fiil", pronunciation: "ba-şar-mak", example: "Uzun süre çalıştı ve sonunda başardı.", translations: { en: "achieve" } },
+        };
+        function introEntries(ctx) {
+          const native = ctx.uiLocale || "en";
+          const learning = native === "en" ? "tr" : "en";
+          const definitions = learning === "tr" ? INTRO_TURKISH : INTRO_ENGLISH;
+          return INTRO_TIERS.map((tier) => {
+            const definition = definitions[tier];
+            const translation = definition.translations[native] || definition.translations.en || definition.term;
+            const cardId = `mobile-intro-${learning}-${tier.toLowerCase()}`;
+            return { card: { id: cardId, language: learning, nativeLanguage: native, tier, term: definition.term, translation, translations: { [native]: translation }, examples: [{ sentence: definition.example }], pronunciation: definition.pronunciation, partOfSpeech: definition.partOfSpeech }, inventory: { cardId, correctCount: 0, status: "active" } };
+          });
+        }
+        function cardMarkup(entries, native, labels) { return window.FoxiesDeckOfflineCardRenderer.render(entries, native, { active: labels.active || "Progress" }).replaceAll("/card-status/", "native-entry-card-status/"); }
+        function randomBetween(min, max) { return min + Math.random() * (max - min); }
+        function shuffled(values) { const result = values.slice(); for (let index = result.length - 1; index > 0; index -= 1) { const swap = Math.floor(Math.random() * (index + 1)); [result[index], result[swap]] = [result[swap], result[index]]; } return result; }
+        function createIntroCards() { return shuffled(INTRO_TIERS).map((tier) => ({ tier, tilt: randomBetween(-13, 13), positionJitter: randomBetween(-4, 4) })); }
+        function renderIntro(ctx) {
+          const baseEntries = introEntries(ctx);
+          if (!Array.isArray(ctx.introCards) || ctx.introCards.length !== INTRO_TIERS.length) { ctx.introCards = createIntroCards(); ctx.introFocus = Math.floor(Math.random() * INTRO_TIERS.length); }
+          const entries = ctx.introCards.map((item) => baseEntries.find((entry) => entry.card.tier === item.tier)).filter(Boolean);
+          const focused = Number.isInteger(ctx.introFocus) ? ctx.introFocus : 1; const order = [0, 1, 2];
+          const rendered = document.createElement("div");
+          rendered.innerHTML = cardMarkup(entries, ctx.uiLocale || "en", ctx.labels || {});
+          const cards = entries.map((entry, index) => { const isFocused = index === focused; const sideIndex = order.filter((item) => item !== focused).indexOf(index); const introCard = ctx.introCards.find((item) => item.tier === entry.card.tier) || { tilt: 0, positionJitter: 0 }; const x = isFocused ? 0 : sideIndex === 0 ? -55 : 55; const y = isFocused ? -7 : 17 + introCard.positionJitter; const rotate = isFocused ? introCard.tilt * .3 : (sideIndex === 0 ? -1 : 1) * (8 + Math.abs(introCard.tilt) * .3); return `<div class="intro-card" data-intro-card="${index}" style="transform:translate3d(calc(-50% + ${x}%),calc(-50% + ${y}%),0) rotate(${rotate}deg) scale(${isFocused ? 1.04 : .76});z-index:${isFocused ? 3 : sideIndex + 1}">${rendered.children[index]?.outerHTML || ""}</div>`; }).join("");
+          document.documentElement.lang = ctx.uiLocale || "en";
+          document.getElementById("app").innerHTML = `<main class="intro-screen" data-gateway-flow-screen-exit><div class="intro-inner"><div class="intro-card-stage" data-gateway-flow-item data-gateway-flow-order="0"><div class="intro-card-stage-position" id="intro-cards">${cards}</div></div><section class="intro-title-section" data-gateway-flow-item data-gateway-flow-order="1"><h1 class="intro-title${ctx.usesSuperWater ? " super-water" : ""}">${esc(ctx.labels.introTitle)}</h1></section><div class="intro-action" data-gateway-flow-item data-gateway-flow-order="2"><div class="depth" style="--action-color:${tierColor[entries[focused].card.tier] || tierColor.A1}"><button id="intro-start">${esc(ctx.labels.introStart)}</button></div></div><div class="intro-eyes" data-gateway-flow-item data-gateway-flow-order="3"><div class="intro-eyes-circle"></div>${eyes()}</div></div></main>`;
+          document.querySelectorAll("[data-intro-card]").forEach((node) => node.addEventListener("click", () => { firmTap(); const next = Number(node.dataset.introCard); current.context.introFocus = next; renderIntro(current.context); }));
+          document.getElementById("intro-start").addEventListener("click", () => { firmTap(); call("onIntroStart"); });
+          startBlinking();
+          let index = focused; window.clearInterval(window.__foxiesIntroTimer); window.__foxiesIntroTimer = window.setInterval(() => { index = (index + 1) % 3; current.context.introFocus = index; renderIntro(current.context); }, 2600);
+        }
+        function applyOnboardingLocale(ctx, locale) {
+          const normalized = locale || "en";
+          ctx.uiLocale = normalized;
+          const localizedLabels = ctx.onboardingLabelsByLocale?.[normalized];
+          if (localizedLabels) Object.assign(ctx.labels, localizedLabels);
+          const localizedNames = ctx.languageNamesByLocale?.[normalized];
+          if (localizedNames) ctx.languageNames = localizedNames;
+          const localizedProfiles = ctx.profileNamesByLocale?.[normalized];
+          if (localizedProfiles) ctx.profileNames = localizedProfiles;
+          document.documentElement.lang = normalized;
+        }
+        function renderOnboarding(ctx) {
+          const step = Math.max(0, Math.min(2, Number(ctx.onboardingStep) || 0)); const nativeStep = step === 0; const codes = nativeStep ? (ctx.nativeLanguageOrder || languageCodes) : (ctx.learningLanguageOrder || languageCodes); const filtered = codes.filter((code) => !(step === 1 && code === ctx.selectedNativeLanguage));
+          let content = "";
+          if (step < 2) content = `<div class="language-grid">${filtered.map((code) => { const selected = (nativeStep ? ctx.selectedNativeLanguage : ctx.selectedLearningLanguage) === code; return `<button class="language-choice${selected ? " selected" : ""}" data-language="${esc(code)}"><span class="language-flag"><img src="${flag(code)}" alt=""></span><span>${esc(languageName(code, ctx))}</span></button>`; }).join("")}</div>`;
+          else content = `<div class="profile-grid">${Array.from({length:19}, (_, index) => { const selected = index === (Number(ctx.selectedProfilePicture) || 0); return `<button class="profile-choice${selected ? " selected" : ""}" data-profile="${index}"><span class="profile-picture"><img src="${profile(index)}" alt="">${selected ? "<span class=profile-check>✓</span>" : ""}</span><span>${esc((ctx.profileNames || [])[index] || names[index])}</span></button>`; }).join("")}</div>`;
+          const title = step === 0 ? ctx.labels.onboardingNativeTitle : step === 1 ? ctx.labels.onboardingLearningTitle : ctx.labels.profileTitle;
+          const color = step === 0 ? "green" : step === 1 ? "blue" : "red";
+          document.getElementById("app").innerHTML = `<div class="orange-screen" data-gateway-flow-screen-exit><div class="mascot-eyes" data-gateway-flow-visual>${eyes()}</div><div class="gateway-content"><form class="flow-form" id="onboarding-form"><button type="button" class="back" id="onboarding-back" aria-label="back">${backIcon()}</button><div class="flow-heading" data-gateway-flow-item data-gateway-flow-order="0">${esc(title)}</div><div class="choice-scroll" data-gateway-flow-item data-gateway-flow-order="1">${content}</div><div class="flow-action" data-gateway-flow-item data-gateway-flow-order="2"><button type="button" class="action-button ${color}" id="onboarding-next">${esc(step < 2 ? ctx.labels.onboardingSelect : ctx.labels.onboardingContinue)}</button></div></form></div></div>`;
+          document.querySelectorAll("[data-language]").forEach((button) => button.addEventListener("click", () => { firmTap(); const code = button.dataset.language; if (nativeStep) { ctx.selectedNativeLanguage = code; if (ctx.selectedLearningLanguage === code) ctx.selectedLearningLanguage = defaultLearningLanguage(code); applyOnboardingLocale(ctx, code); } else if (code !== ctx.selectedNativeLanguage) ctx.selectedLearningLanguage = code; renderOnboarding(ctx); }));
+          document.querySelectorAll("[data-profile]").forEach((button) => button.addEventListener("click", () => { firmTap(); ctx.selectedProfilePicture = Number(button.dataset.profile); renderOnboarding(ctx); }));
+          document.getElementById("onboarding-back").addEventListener("click", (event) => { event.preventDefault(); firmTap(); if (step === 0) call("onBackRequested"); else { ctx.onboardingStep = step - 1; ctx.transitionDirection = "backward"; renderWithinState("onboarding", ctx, "backward"); } });
+          document.getElementById("onboarding-next").addEventListener("click", (event) => { event.preventDefault(); firmTap(); if (step < 2) { if (step === 0) { applyOnboardingLocale(ctx, ctx.uiLocale || ctx.selectedNativeLanguage); if (ctx.selectedLearningLanguage === ctx.selectedNativeLanguage) ctx.selectedLearningLanguage = defaultLearningLanguage(ctx.uiLocale); } ctx.onboardingStep = step + 1; renderWithinState("onboarding", ctx); } else call("onOnboardingComplete", ctx.uiLocale, ctx.selectedLearningLanguage, Number(ctx.selectedProfilePicture) || 0); });
+          startBlinking();
+        }
+        function renderAuth(ctx) {
+          if (ctx.emailMode) return renderEmail(ctx);
+          const welcome = String(ctx.labels.authWelcome || "").replace("{language}", languageName(ctx.learningLanguage, ctx));
+          const consent = `${esc(ctx.labels.consentPrefix)}<a href="#terms" id="auth-terms">${esc(ctx.labels.consentTerms)}</a>${esc(ctx.labels.consentAnd)}<a href="#privacy" id="auth-privacy">${esc(ctx.labels.consentPrivacy)}</a>${esc(ctx.labels.consentSuffix)}`;
+          document.getElementById("app").innerHTML = `<div class="auth-shell" data-gateway-flow-screen-exit><div class="auth-mascot" data-gateway-flow-visual>${eyes()}</div><div class="auth-choice"><button class="back" id="auth-back" aria-label="back">${backIcon()}</button><div class="auth-logo" data-gateway-flow-item data-gateway-flow-order="0"><img src="native_splash.png" alt="FoxiesDeck"></div><p class="auth-welcome" data-gateway-flow-item data-gateway-flow-order="1">${esc(welcome)}</p><div class="auth-buttons" data-gateway-flow-item data-gateway-flow-order="2"><button class="google-button" id="google-auth">${googleIcon()}<span>${esc(ctx.labels.googleSignIn)}</span></button><div class="email-depth"><button class="email-button" id="email-auth">${mailIcon()}<span>${esc(ctx.labels.useEmail)}</span></button></div><p class="auth-consent">${esc(ctx.labels.consent)}</p></div></div></div>`;
+          const consentNode = document.querySelector(".auth-consent");
+          if (consentNode) consentNode.innerHTML = consent;
+          document.getElementById("google-auth").addEventListener("click", () => { firmTap(); call("onGoogleAuth", false, ctx.nextPath || "/?mobileTutorial=1"); });
+          document.getElementById("email-auth").addEventListener("click", () => { firmTap(); ctx.emailMode = true; renderWithinState("auth", ctx); });
+          document.getElementById("auth-back").addEventListener("click", () => { firmTap(); call("onBackRequested"); });
+          document.getElementById("auth-terms").addEventListener("click", (event) => { event.preventDefault(); call("onNativeIntent", "openTerms", null); });
+          document.getElementById("auth-privacy").addEventListener("click", (event) => { event.preventDefault(); call("onNativeIntent", "openPrivacy", null); });
+        }
+        function renderEmail(ctx) {
+          const register = !!ctx.registerFlow;
+          const registerConsent = `${esc(ctx.labels.registerConsentPrefix)}<a href="#terms" id="register-terms">${esc(ctx.labels.registerConsentTerms)}</a>${esc(ctx.labels.registerConsentAnd)}<a href="#privacy" id="register-privacy">${esc(ctx.labels.registerConsentPrivacy)}</a>${esc(ctx.labels.registerConsentSuffix)}`;
+          document.getElementById("app").innerHTML = `<div class="auth-shell" data-gateway-flow-screen-exit><div class="auth-mascot" data-gateway-flow-visual>${eyes()}</div><div class="email-shell" data-gateway-flow-item data-gateway-flow-order="1"><form class="email-form" id="email-form"><button type="button" class="back" id="email-back" aria-label="back">${backIcon()}</button><h2 data-gateway-flow-item data-gateway-flow-order="0">${esc(register ? ctx.labels.registerTitle : ctx.labels.loginTitle)}</h2><div class="email-fields" data-gateway-flow-item data-gateway-flow-order="1">${register ? `<label class="email-label">${esc(ctx.labels.displayName)}<input name="displayName" maxlength="80" autocomplete="name"></label>` : ""}<label class="email-label">${esc(ctx.labels.email)}<input name="email" type="email" autocomplete="email" required></label><label class="email-label password-label">${esc(ctx.labels.password)}<div class="password-field"><input name="password" type="password" autocomplete="${register ? "new-password" : "current-password"}" ${register ? "minlength=6" : ""} required><button type="button" class="password-toggle" id="password-toggle" aria-label="${esc(ctx.labels.passwordShow)}">${passwordIcon(false)}</button></div></label>${register ? `<label class="consent-row"><input name="consent" type="checkbox" value="on" required><span>${esc(ctx.labels.consent)}</span></label>` : ""}<button class="submit-button" type="submit" ${register ? "disabled" : ""}>${register ? lockIcon() : ""}${esc(register ? ctx.labels.registerTitle : ctx.labels.loginTitle)}</button>${!register ? `<button class="forgot-button" type="button" id="forgot-auth">${esc(ctx.labels.forgotPassword)}</button>` : ""}</div><button class="toggle-button" type="button" id="toggle-auth">${esc(register ? ctx.labels.hasAccount : ctx.labels.noAccount)}</button></form></div></div>`;
+          const registerConsentNode = document.querySelector(".consent-row span");
+          if (registerConsentNode) registerConsentNode.innerHTML = registerConsent;
+          document.getElementById("email-back").addEventListener("click", () => { firmTap(); ctx.emailMode = false; renderWithinState("auth", ctx, "backward"); });
+          const passwordInput = document.querySelector('input[name="password"]'); const passwordToggle = document.getElementById("password-toggle"); passwordToggle?.addEventListener("click", () => { const visible = passwordInput.type === "text"; passwordInput.type = visible ? "password" : "text"; passwordToggle.innerHTML = passwordIcon(!visible); passwordToggle.setAttribute("aria-label", visible ? ctx.labels.passwordShow : ctx.labels.passwordHide); });
+          const registerSubmit = document.querySelector(".submit-button"); const updateRegisterSubmit = () => { if (!register || !registerSubmit) return; const form = document.getElementById("email-form"); const ready = form.checkValidity() && passwordInput.value.length >= 6; registerSubmit.disabled = !ready; registerSubmit.innerHTML = ready ? esc(ctx.labels.registerTitle) : `${lockIcon()}${esc(ctx.labels.registerTitle)}`; }; document.querySelectorAll("#email-form input").forEach((input) => { input.addEventListener("input", updateRegisterSubmit); input.addEventListener("change", updateRegisterSubmit); }); updateRegisterSubmit();
+          document.getElementById("toggle-auth").addEventListener("click", () => {
+            firmTap();
+            if (!register && !ctx.hasOnboardingPreferences) {
+              call("onRegistrationRequested");
+              return;
+            }
+            ctx.registerFlow = !register;
+            call("onAuthModeChanged", !!ctx.registerFlow);
+            renderWithinState("auth", ctx, register ? "backward" : "forward");
+          });
+          document.getElementById("email-form").addEventListener("submit", (event) => { event.preventDefault(); firmTap(); const form = new FormData(event.currentTarget); call("onEmailAuth", register, form.get("displayName") || "", form.get("email") || "", form.get("password") || "", ctx.nextPath || "/", form.get("consent") === "on" || !register); });
+          const forgot = document.getElementById("forgot-auth"); if (forgot) forgot.addEventListener("click", () => { firmTap(); call("onForgotPassword"); });
+          document.getElementById("register-terms")?.addEventListener("click", (event) => { event.preventDefault(); call("onNativeIntent", "openTerms", null); });
+          document.getElementById("register-privacy")?.addEventListener("click", (event) => { event.preventDefault(); call("onNativeIntent", "openPrivacy", null); });
+        }
+        function landingRankLabel(ctx) { const labels = { baslangic: ctx.labels.rankBaslangic, "kart-ciragi": ctx.labels.rankKartCiragi, "kelime-toplayici": ctx.labels.rankKelimeToplayici, "dil-yolcusu": ctx.labels.rankDilYolcusu, "akici-ogrenci": ctx.labels.rankAkiciOgrenci, "kelime-ustasi": ctx.labels.rankKelimeUstasi, "cok-dilli": ctx.labels.rankCokDilli, "seckin-koleksiyoncu": ctx.labels.rankSeckinKoleksiyoncu, "dil-bilgesi": ctx.labels.rankDilBilgesi, efsane: ctx.labels.rankEfsane }; return labels[ctx.rankLabel] || labels.baslangic || ctx.labels.rank || ""; }
+        function landingActionIcon(type) { return type === "learn" ? `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 6v12"/><path d="M5 6h4a3 3 0 0 1 3 3v9a3 3 0 0 0-3-3H5z"/><path d="M19 6h-4a3 3 0 0 0-3 3v9a3 3 0 0 1 3-3h4z"/></svg>` : `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 0 1 15.2-6.5L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-15.2 6.5L3 16"/><path d="M3 21v-5h5"/></svg>`; }
+        function renderLanding(ctx) {
+          const rankIndex = { trophy: 1, medal: 2, book: 3, compass: 4, graduation: 5, star: 6, languages: 7, gem: 8, crown: 9, flame: 10 }[ctx.rankIcon] || 1;
+          const language = ctx.learningLanguage || "en";
+          const active = Number(ctx.activeCount) || 0; const learned = Number(ctx.learnedCount) || 0;
+          const startLocked = active === 0; const reviewLocked = learned === 0;
+          const button = (id, intent, payload = null) => document.getElementById(id)?.addEventListener("click", () => { vibrate([22]); call("onNativeIntent", intent, payload); });
+          const waitingMissions = Number(ctx.waitingMissionCount) || 0;
+          const seriesPosition = typeof ctx.streakPosition === "number" && ctx.streakPosition > 0 ? String(ctx.streakPosition) : "—";
+          const leaderboardPosition = typeof ctx.leaderboardPosition === "number" && ctx.leaderboardPosition > 0 ? String(ctx.leaderboardPosition) : "—";
+          const leaderboardBadge = (ctx.labels.leaderboardBadge || "Worldwide {position}.").replace("{position}", leaderboardPosition);
+          const streakBadge = (ctx.labels.leaderboardBadge || "Worldwide {position}.").replace("{position}", seriesPosition);
+          document.getElementById("app").innerHTML = `<main class="landing" data-gateway-flow-screen-exit><button class="landing-icon-button landing-leaderboard-button" id="landing-leaderboard" aria-label="${esc(ctx.labels.leaderboard || "")}"><img src="native_leaderboard_icon.webp" alt=""><span class="landing-leaderboard-count">${esc(leaderboardBadge)}</span></button><div class="landing-gem-counters"><button class="landing-gem-button" id="landing-blue-gem" aria-label="Blue gems"><img src="native_blue_gem.webp" alt=""><span>${esc(ctx.blueGems || 0)}</span></button><button class="landing-gem-button" id="landing-green-gem" aria-label="Green gems"><img src="native_green_gem.webp" alt=""><span>${esc(ctx.greenGems || 0)}</span></button><button class="landing-gem-button" id="landing-purple-gem" aria-label="Purple gems"><img src="native_purple_gem.webp" alt=""><span>${esc(ctx.purpleGems || 0)}</span></button><button class="landing-gem-button" id="landing-medals" aria-label="${esc(ctx.labels.medals || "Medals")}"><img class="landing-medal-icon" src="native_medal_icon.webp" alt=""><span>${esc(ctx.medals || 0)}</span></button></div><button class="landing-icon-button landing-missions-button" id="landing-missions" aria-label="${esc(ctx.labels.missions || "Missions")}"><img src="native_mission_icon.webp" alt="">${waitingMissions > 0 ? `<span class="landing-mission-badge">${esc(waitingMissions > 9 ? "9+" : waitingMissions)}</span>` : ""}</button><button class="landing-icon-button landing-streak-button" id="landing-streak" aria-label="${esc(ctx.labels.dayStreak || "Daily streak")}"><img src="native_day_streak_icon.webp" alt=""><span class="landing-streak-count">${esc(ctx.currentStreak || 0)}</span></button><button class="landing-icon-button landing-series-button" id="landing-series" aria-label="${esc(ctx.labels.leaderboardStreaks || "Streaks")}"><img src="native_series_leaderboard_icon.webp" alt=""><span class="landing-series-count">${esc(streakBadge)}</span></button><section class="landing-rank-region" data-gateway-flow-item data-gateway-flow-order="0"><div class="landing-rank-content"><button class="landing-rank-icon-button" id="landing-rank" aria-label="${esc(landingRankLabel(ctx))}"><img src="native_rank_${rankIndex}.webp" alt=""></button><h1 class="landing-rank-name">${esc(landingRankLabel(ctx))}</h1><div class="landing-points"><span class="landing-points-value">${esc(ctx.points || 0)}</span><img src="native_score_icon.webp" alt=""></div></div></section><button class="landing-language" id="landing-language" data-gateway-flow-item data-gateway-flow-order="1"><span class="landing-language-main"><img src="${flag(language)}" alt=""><span>${esc(languageName(language, ctx))}</span></span><span class="landing-language-hint">${esc(ctx.labels.cardLanguage || "Card Language")}</span></button><div class="landing-status-row" data-gateway-flow-item data-gateway-flow-order="2"><button class="landing-status" id="landing-active"><span class="landing-status-label">${esc(ctx.labels.activeCards || "To Learn")}</span><span class="landing-status-count">${active}</span></button><button class="landing-status worked" id="landing-worked"><span class="landing-status-label">${esc(ctx.labels.workedCards || "Practiced")}</span><span class="landing-status-count">${esc(ctx.workedCount || 0)}</span></button><button class="landing-status learned" id="landing-learned"><span class="landing-status-label">${esc(ctx.labels.learnedCards || "Learned")}</span><span class="landing-status-count">${learned}</span></button></div><div class="landing-actions" data-gateway-flow-item data-gateway-flow-order="3"><div class="landing-action-depth" style="--landing-action:#10b981"><button class="landing-action${startLocked ? " locked" : ""}" id="landing-learn" aria-disabled="${startLocked}">${landingActionIcon("learn")}${esc(ctx.labels.startLearning || "Start Learning")}</button></div><div class="landing-action-depth" style="--landing-action:#0ea5e9"><button class="landing-action${reviewLocked ? " locked" : ""}" id="landing-review" aria-disabled="${reviewLocked}">${landingActionIcon("review")}${esc(ctx.labels.review || "Review Learned")}</button></div></div></main>`;
+          button("landing-leaderboard", "openLeaderboard"); button("landing-blue-gem", "openGemDetails", JSON.stringify({ gem: "blue" })); button("landing-green-gem", "openGemDetails", JSON.stringify({ gem: "green" })); button("landing-purple-gem", "openGemDetails", JSON.stringify({ gem: "purple" })); button("landing-medals", "openMedalDetails"); button("landing-missions", "openMissions"); button("landing-streak", "openDayStreak"); button("landing-series", "openStreakLeaderboard"); button("landing-rank", "openRankInfo"); button("landing-language", "openLanguageSelector"); button("landing-active", "openCardCenter", JSON.stringify({ status: "active" })); button("landing-worked", "openCardCenter", JSON.stringify({ status: "active" })); button("landing-learned", "openCardCenter", JSON.stringify({ status: "learned" })); if (!startLocked) button("landing-learn", "openLearn"); if (!reviewLocked) button("landing-review", "openLearnedReview");
+        }
+        function paint(state, ctx) { current = { state, context: ctx || {} }; window.clearInterval(window.__foxiesIntroTimer); const app = document.getElementById("app"); app.className = ""; if (state === "intro") renderIntro(current.context); else if (state === "onboarding") renderOnboarding(current.context); else if (state === "auth") renderAuth(current.context); else renderLanding(current.context); }
+        function renderWithinState(state, ctx, direction = "forward") { ctx.transitionDirection = direction; if (current.state !== state || !document.querySelector("#app > *")) { paint(state, ctx); return; } renderWithGatewayTransition(state, ctx, direction); }
+        function createMascotTransition() { const layer = document.createElement("div"); layer.className = "native-mascot-transition"; layer.dataset.phase = "covering"; layer.innerHTML = `<div class="native-mascot-transition__fill"></div><div class="native-mascot-transition__circle"></div><div class="native-mascot-transition__eyes">${eyes()}</div>`; document.body.appendChild(layer); return layer; }
+        function renderWithMascotTransition(state, ctx) { const layer = createMascotTransition(); window.setTimeout(() => { layer.dataset.phase = "covered"; paint(state, ctx); window.requestAnimationFrame(() => { layer.dataset.phase = "revealing"; window.setTimeout(() => layer.remove(), 640); }); }, 760); }
+        function renderWithGatewayTransition(state, ctx, direction = "forward") { const app = document.getElementById("app"); app.className = "gateway-flow-transition gateway-flow-transition--exit"; app.dataset.gatewayFlowDirection = direction; window.setTimeout(() => { paint(state, ctx); app.className = "gateway-flow-transition gateway-flow-transition--enter"; app.dataset.gatewayFlowDirection = direction; window.setTimeout(() => { app.className = ""; delete app.dataset.gatewayFlowDirection; }, 800); }, 360); }
+        function render(state, ctx) { const nextContext = ctx || {}; const hasContent = Boolean(document.querySelector("#app > *")); const previousState = current.state; const previousContext = current.context || {}; const onboardingStepChanged = state === "onboarding" && previousState === state && previousContext.onboardingStep !== nextContext.onboardingStep; const authModeChanged = state === "auth" && previousState === state && (previousContext.emailMode !== nextContext.emailMode || previousContext.registerFlow !== nextContext.registerFlow); if (!hasContent) { paint(state, nextContext); return; } if (state !== previousState && nextContext.transitionMode === "mascot") { renderWithMascotTransition(state, nextContext); return; } if (state !== previousState || onboardingStepChanged || authModeChanged) { renderWithGatewayTransition(state, nextContext, nextContext.transitionDirection || "forward"); return; } paint(state, nextContext); }
+        window.__FoxiesDeckNativeEntryView = { render, error: (message) => { const old = document.querySelector(".error"); old?.remove(); const node = document.createElement("div"); node.className = "error"; node.textContent = message; document.body.appendChild(node); setTimeout(() => node.remove(), 4000); } };
+        window.addEventListener("load", () => { if (window.FoxiesDeckNative && typeof window.FoxiesDeckNative.onReady === "function") window.FoxiesDeckNative.onReady(); });
+      })();
+    </script>
+  </body>
+</html>

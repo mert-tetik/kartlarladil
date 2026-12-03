@@ -71,7 +71,6 @@ export function AppShell({
         </Suspense>
         <AnalyticsSessionTracker />
         <NativeLoadingCardsBridge />
-        <NativeEntryBridge />
         <PerformanceDiagnosticsProvider />
         <QuizPoolAuthBoundary />
         <OfflineInventorySync />
@@ -84,9 +83,10 @@ export function AppShell({
                   <CardPronunciationQueue />
                   <PushNotificationsProvider>
                     <RouteTransitionProvider>
-                      <LeaderboardOverlayProvider>
-                        <MobileDayStreakOverlayProvider>
-                          <AskOverlayProvider>
+                        <LeaderboardOverlayProvider>
+                          <MobileDayStreakOverlayProvider>
+                            <NativeEntryBridge />
+                            <AskOverlayProvider>
                             <div className="flex min-h-screen flex-col bg-background text-foreground">
                               <AppNavigation user={user} />
                               <AppVisualTestOverlayGate />

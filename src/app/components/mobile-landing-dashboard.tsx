@@ -365,6 +365,31 @@ export function MobileLandingDashboard() {
       case "openLeaderboard":
         requireAuthAction(() => openLeaderboard(), { nextPath: "/leaderboard" });
         break;
+      case "openMissions":
+        requireAuthAction(() => setMissionsPanelOpen(true), { nextPath: "/missions" });
+        break;
+      case "openDayStreak":
+        requireAuthAction(() => openDayStreak(), { nextPath: "/" });
+        break;
+      case "openStreakLeaderboard":
+        requireAuthAction(() => openLeaderboard("streaks"), { nextPath: "/" });
+        break;
+      case "openRankInfo":
+        setRankInfoOpen(true);
+        break;
+      case "openLanguageSelector":
+        setLanguageSheetOpen(true);
+        break;
+      case "openGemDetails": {
+        const gem = detail.payload?.gem;
+        if (gem === "blue" || gem === "green" || gem === "purple") {
+          setSelectedGem(gem);
+        }
+        break;
+      }
+      case "openMedalDetails":
+        setMedalDetailsOpen(true);
+        break;
       case "openLearn":
         handleStartLearning(language ?? undefined);
         break;

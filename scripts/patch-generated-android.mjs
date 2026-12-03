@@ -381,6 +381,11 @@ const APP_ICON = `<?xml version="1.0" encoding="utf-8"?>
 const LAUNCHER_COLOR = "#FE6507";
 const NATIVE_SPLASH_SOURCE = path.join(ROOT, "public", "splash.png");
 const NATIVE_SUPER_WATER_SOURCE = path.join(ROOT, "public", "fonts", "super-water.ttf");
+const NATIVE_ENTRY_HTML_SOURCE = path.join(TEMPLATE_DIR, "native-entry.html");
+const NATIVE_MANROPE_LATIN_SOURCE = path.join(ROOT, ".next", "static", "media", "8760c4774489e4ba-s.woff2");
+const NATIVE_MANROPE_LATIN_EXT_SOURCE = path.join(ROOT, ".next", "static", "media", "f9e1dbe9676d9bb6-s.woff2");
+const NATIVE_FRAUNCES_LATIN_SOURCE = path.join(ROOT, ".next", "static", "media", "af4bf8399d1aacdf-s.woff2");
+const NATIVE_FRAUNCES_LATIN_EXT_SOURCE = path.join(ROOT, ".next", "static", "media", "4da3161b738b07dd-s.woff2");
 
 const APP_THEME = `<?xml version="1.0" encoding="utf-8"?>
 <resources>
@@ -550,6 +555,49 @@ async function copyNativeEntryAssets(projectDir) {
   const assetsDirectory = path.join(projectDir, "app", "src", "main", "assets");
   await fs.mkdir(assetsDirectory, { recursive: true });
   await fs.copyFile(NATIVE_SUPER_WATER_SOURCE, path.join(assetsDirectory, "native_super_water.ttf"));
+  await fs.copyFile(NATIVE_ENTRY_HTML_SOURCE, path.join(assetsDirectory, "native-entry.html"));
+  for (const [source, target] of [
+    [path.join(ROOT, "public", "intro-eyes.png"), "native_intro_eyes.png"],
+    [path.join(ROOT, "public", "intro-eyes_closed.png"), "native_intro_eyes_closed.png"],
+    [path.join(ROOT, "public", "onboarding-bg.jpg"), "native_onboarding_bg.jpg"],
+    [path.join(ROOT, "public", "splash.png"), "native_splash.png"],
+    [path.join(ROOT, "public", "leaderboard-icon-v20261006-2.webp"), "native_leaderboard_icon.webp"],
+    [path.join(ROOT, "public", "mission-icon-v20261006-2.webp"), "native_mission_icon.webp"],
+    [path.join(ROOT, "public", "day-streak", "day-streak-icon-v20261006.webp"), "native_day_streak_icon.webp"],
+    [path.join(ROOT, "public", "leaderboard", "series-leaderboard-icon-v20261006-4.webp"), "native_series_leaderboard_icon.webp"],
+    [path.join(ROOT, "public", "score-icon.webp"), "native_score_icon.webp"],
+    [path.join(ROOT, "public", "quiz", "result-cards", "star.webp"), "native_medal_icon.webp"],
+    ...Array.from({ length: 10 }, (_, index) => [
+      path.join(ROOT, "public", "ranks", `rank${index + 1}.webp`),
+      `native_rank_${index + 1}.webp`,
+    ]),
+    [path.join(ROOT, "public", "gems", "blue-gem.webp"), "native_blue_gem.webp"],
+    [path.join(ROOT, "public", "gems", "green-gem.webp"), "native_green_gem.webp"],
+    [path.join(ROOT, "public", "gems", "purple-gem.webp"), "native_purple_gem.webp"],
+    ...["ar", "de", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "ru", "tr"]
+      .map((code) => [path.join(ROOT, "public", "flags", "language", `${code}.webp`), `native_flag_${code}.webp`]),
+    [path.join(ROOT, "public", "flags", "language", "zh-CN.webp"), "native_flag_zh_cn.webp"],
+    ...Array.from({ length: 19 }, (_, index) => [
+      path.join(ROOT, "public", "profile-pictures", `pp_${index + 1}.webp`),
+      `native_profile_${index + 1}.webp`,
+    ]),
+  ]) {
+    await fs.copyFile(source, path.join(assetsDirectory, target));
+  }
+
+  for (const [source, target] of [
+    [NATIVE_MANROPE_LATIN_SOURCE, "native-manrope-latin.woff2"],
+    [NATIVE_MANROPE_LATIN_EXT_SOURCE, "native-manrope-latin-ext.woff2"],
+    [NATIVE_FRAUNCES_LATIN_SOURCE, "native-fraunces-latin.woff2"],
+    [NATIVE_FRAUNCES_LATIN_EXT_SOURCE, "native-fraunces-latin-ext.woff2"],
+  ]) {
+    try {
+      await fs.copyFile(source, path.join(assetsDirectory, target));
+    } catch {
+      // A clean source checkout may not have a Next build yet. The HTML
+      // surface keeps the browser's metrics-compatible system fallback.
+    }
+  }
 
   await generateNativeEntryCopy(
     path.join(projectDir, "app", "src", "main", "assets", "native-entry-copy.json"),

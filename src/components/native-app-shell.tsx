@@ -67,7 +67,6 @@ export function NativeAppShell({
         <AuthSessionProvider user={user}>
           <AnalyticsSessionTracker />
           <NativeLoadingCardsBridge />
-          <NativeEntryBridge />
           <PerformanceDiagnosticsProvider />
           <QuizPoolAuthBoundary />
           <OfflineInventorySync />
@@ -80,9 +79,10 @@ export function NativeAppShell({
                     <CardPronunciationQueue />
                     <PushNotificationsProvider>
                       <RouteTransitionProvider>
-                        <LeaderboardOverlayProvider>
-                          <MobileDayStreakOverlayProvider>
-                            <AskOverlayProvider>
+                      <LeaderboardOverlayProvider>
+                        <MobileDayStreakOverlayProvider>
+                          <NativeEntryBridge />
+                          <AskOverlayProvider>
                               <div className="flex min-h-screen flex-col bg-background text-foreground">
                                 <AppNavigation user={user} />
                                 <MobileAuthGateway countryCode={onboardingCountryCode} />

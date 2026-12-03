@@ -11,6 +11,10 @@ import { markGoogleAuthPending } from "@/features/auth/google-auth-flow";
 import { sendTwaAnalyticsEvent } from "@/lib/twa-analytics";
 import { trackAnalyticsEvent } from "@/lib/analytics-events";
 import { useLocale } from "@/i18n/locale-provider";
+import { useProgressStats } from "@/features/progress/progress-client";
+import { useOptionalMobileDayStreakOverlay } from "@/app/components/mobile-day-streak-overlay-provider";
+import { useMissionWaitingCount } from "@/features/missions/use-mission-waiting-count";
+import { useLeaderboardData } from "@/features/leaderboard/use-leaderboard";
 
 export const NATIVE_ENTRY_INTENT_EVENT = "foxiesdeck:native-entry-intent";
 
@@ -20,11 +24,12 @@ export type NativeEntryIntent = {
 };
 
 declare global {
-  interface Window {
-    FoxiesDeckNativeEntry?: {
-      reportAuthError?: (message: string) => void;
-      reportAuthConfirmation?: (message: string) => void;
-    };
+    interface Window {
+      FoxiesDeckNativeEntry?: {
+        reportAuthError?: (message: string) => void;
+        reportAuthConfirmation?: (message: string) => void;
+        reportWebBridgeReady?: () => void;
+      };
     __foxiesDeckNativeOpenIntent?: (
       intent: string,
       payload?: Record<string, unknown> | null,
@@ -62,6 +67,13 @@ export function NativeEntryBridge() {
   const inventory = useInventoryStore((state) => state.cards);
   const inventoryHydrated = useInventoryStore((state) => state.hydrated);
   const joinedCards = useMemo(() => joinInventoryCards(inventory), [inventory]);
+  const { stats } = useProgressStats();
+  const dayStreakOverlay = useOptionalMobileDayStreakOverlay();
+  const waitingMissionCount = useMissionWaitingCount();
+  const { data: leaderboardData, loading: leaderboardLoading } = useLeaderboardData({
+    enabled: Boolean(user),
+    refreshOnMount: true,
+  });
 
   useEffect(() => {
     window.__foxiesDeckNativeOpenIntent = (intent, payload = null) => {
@@ -135,6 +147,15 @@ export function NativeEntryBridge() {
       sendTwaAnalyticsEvent(`fd_${eventName}`, { params: { source: "native" } });
     };
 
+    // Native may reveal the already-loaded WebView immediately after the
+    // native surface is dismissed. Tell Android that the callback functions
+    // above are installed before it flushes a queued auth/intent action.
+    try {
+      window.FoxiesDeckNativeEntry?.reportWebBridgeReady?.();
+    } catch {
+      // The native bridge is optional in ordinary browser sessions.
+    }
+
     return () => {
       delete window.__foxiesDeckNativeOpenIntent;
       delete window.__foxiesDeckNativeStartGoogleAuth;
@@ -150,7 +171,7 @@ export function NativeEntryBridge() {
     if (user && !inventoryHydrated) return;
 
     const cardSummary = user
-      ? joinedCards.slice(0, 18).map(({ inventory: cardState, card }) => ({
+      ? joinedCards.slice(0, 100).map(({ inventory: cardState, card }) => ({
         id: card.id,
         term: card.term,
         translation: card.translation,
@@ -168,6 +189,12 @@ export function NativeEntryBridge() {
         (profile.gamePoints ?? 0)
       : 0;
 
+    const selectedLanguage = profile?.preferredLanguageCode ?? locale;
+    const selectedLanguageCards = joinedCards.filter(({ card }) => card.language === selectedLanguage);
+    const activeCards = selectedLanguageCards.filter(({ inventory: cardState }) => cardState.status !== "learned");
+    const learnedCards = selectedLanguageCards.filter(({ inventory: cardState }) => cardState.status === "learned");
+    const workedCards = activeCards.filter(({ inventory: cardState }) => cardState.correctCount > 0);
+
     bridge.setEntryContext(JSON.stringify({
       authenticated: Boolean(user),
       userId: user?.id ?? null,
@@ -178,9 +205,28 @@ export function NativeEntryBridge() {
       onboardingCompleted: profile?.onboardingCompleted ?? false,
       mobileTutorial: new URLSearchParams(window.location.search).get("mobileTutorial") === "1",
       cards: cardSummary,
+      rank: { icon: stats.rank.icon, label: stats.rank.id },
+      rankIcon: stats.rank.icon,
+      rankLabel: stats.rank.id,
+      activeCount: activeCards.length,
+      workedCount: workedCards.length,
+      learnedCount: learnedCards.length,
+      blueGems: profile?.blueGems ?? 0,
+      greenGems: profile?.greenGems ?? 0,
+      purpleGems: profile?.purpleGems ?? 0,
+      medals: profile?.quizResultMedals ?? 0,
+      currentStreak: dayStreakOverlay?.snapshot?.currentStreak ?? 0,
+      leaderboardPosition: leaderboardData?.viewer.userId === user?.id
+        ? leaderboardData?.viewer.position
+        : null,
+      streakPosition: leaderboardData?.viewer.userId === user?.id
+        ? leaderboardData?.viewer.streakPosition
+        : null,
+      leaderboardLoading: Boolean(user) && leaderboardLoading,
+      waitingMissionCount,
     }));
     bridge.setEntryReady();
-  }, [inventoryHydrated, isSessionReady, joinedCards, locale, user]);
+  }, [dayStreakOverlay?.snapshot?.currentStreak, inventoryHydrated, isSessionReady, joinedCards, leaderboardData, leaderboardLoading, locale, stats.rank.icon, stats.rank.id, user, waitingMissionCount]);
 
   return null;
 }

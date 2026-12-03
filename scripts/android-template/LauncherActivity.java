@@ -23,6 +23,7 @@ import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.View;
+import android.view.ViewGroup;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
 import android.widget.FrameLayout;
@@ -69,6 +70,7 @@ public class LauncherActivity extends Activity {
     private NativeBillingBridge billingBridge;
     private NativeTextToSpeechBridge textToSpeechBridge;
     private NativeVibrationBridge vibrationBridge;
+    private LocalMediaWebViewClient mediaWebViewClient;
     private PermissionRequest pendingAudioPermissionRequest;
     private ValueCallback<Uri[]> pendingFileChooserCallback;
     private Uri pendingCameraUri;
@@ -90,9 +92,11 @@ public class LauncherActivity extends Activity {
     private boolean nativeLoadingEssentialDataReady;
     private boolean nativeEntryVisible;
     private boolean nativeEntryWebReady;
+    private boolean nativeEntryWebBridgeReady;
     private boolean nativeEntryReleaseRequested;
     private boolean nativeEntryPendingRelease;
     private boolean nativeEntryOffline;
+    private boolean nativeEntryRegistrationAfterOnboarding;
     private String nativeEntryState = "intro";
     private String pendingNativeEntryScript;
     private String nativeEntryLastContext;
@@ -228,7 +232,6 @@ public class LauncherActivity extends Activity {
         // over. This is a visual handoff only; it does not delay WebView work.
         setNativeLoadingState("Foxies are stretching their tails...", 8);
         showNativeLoadingScreen();
-        showNativeEntrySurface();
         contentRoot.post(() -> NativeWebViewStartup.runWhenReady(
                 this,
                 getString(R.string.launchUrl),
@@ -268,13 +271,23 @@ public class LauncherActivity extends Activity {
         advanceNativeLoadingTest();
     }
 
-    private void showNativeEntrySurface() {
+    private void showNativeEntrySurface(WebView sharedWebView) {
         if (nativeLoadingTestMode || nativeLaunchOverlay == null || contentRoot == null
-                || !isNativeEntryEnabled()) return;
+                || !isNativeEntryEnabled() || sharedWebView == null) return;
 
         try {
+            nativeEntryWebReady = false;
+            nativeEntryWebBridgeReady = false;
             nativeEntryCopy = NativeEntryCopy.load(this);
-            nativeEntryView = new NativeEntryView(this, nativeEntryCopy, createNativeEntryListener());
+            if (sharedWebView.getParent() instanceof ViewGroup) {
+                ((ViewGroup) sharedWebView.getParent()).removeView(sharedWebView);
+            }
+            nativeEntryView = new NativeEntryView(
+                    this,
+                    nativeEntryCopy,
+                    createNativeEntryListener(),
+                    sharedWebView
+            );
             String cachedContext = getSharedPreferences(NATIVE_ENTRY_PREFERENCES, MODE_PRIVATE)
                     .getString(NATIVE_ENTRY_CONTEXT, "");
             if (cachedContext != null && !cachedContext.isEmpty()) {
@@ -306,6 +319,18 @@ public class LauncherActivity extends Activity {
             nativeEntryVisible = false;
             nativeEntryView = null;
             nativeEntryCopy = null;
+            if (sharedWebView.getParent() == null) {
+                sharedWebView.setWebViewClient(mediaWebViewClient);
+                sharedWebView.getSettings().setAllowFileAccess(false);
+                contentRoot.addView(
+                        sharedWebView,
+                        0,
+                        new FrameLayout.LayoutParams(
+                                FrameLayout.LayoutParams.MATCH_PARENT,
+                                FrameLayout.LayoutParams.MATCH_PARENT
+                        )
+                );
+            }
             showNativeLoadingScreen();
             logNativeStartupStage("native_entry_fallback_to_web");
         }
@@ -335,10 +360,12 @@ public class LauncherActivity extends Activity {
         return new NativeEntryView.Listener() {
             @Override
             public void onIntroStart() {
+                nativeEntryRegistrationAfterOnboarding = false;
                 setNativeEntryState("onboarding");
                 if (nativeEntryView != null) {
+                    nativeEntryView.setOnboardingStep(0);
                     setNativeEntryRegistrationFlow(true);
-                    nativeEntryView.showOnboarding();
+                    nativeEntryView.showOnboarding(true);
                 }
             }
 
@@ -355,8 +382,11 @@ public class LauncherActivity extends Activity {
             public void onOnboardingComplete(String uiLocale, String learningLanguage, int profilePictureIndex) {
                 setNativeEntryState("auth");
                 if (nativeEntryView != null) {
+                    nativeEntryView.setOnboardingStep(2);
                     nativeEntryView.setOnboardingPreferences(uiLocale, learningLanguage, profilePictureIndex);
-                    setNativeEntryRegistrationFlow(true);
+                    nativeEntryView.setEmailMode(nativeEntryRegistrationAfterOnboarding);
+                    setNativeEntryRegistrationFlow(nativeEntryRegistrationAfterOnboarding);
+                    nativeEntryRegistrationAfterOnboarding = false;
                     nativeEntryView.showAuth();
                 }
             }
@@ -368,13 +398,24 @@ public class LauncherActivity extends Activity {
             }
 
             @Override
+            public void onRegistrationRequested() {
+                nativeEntryRegistrationAfterOnboarding = true;
+                setNativeEntryState("onboarding");
+                setNativeEntryRegistrationFlow(true);
+                if (nativeEntryView != null) {
+                    nativeEntryView.setOnboardingStep(0);
+                    nativeEntryView.showOnboarding();
+                }
+            }
+
+            @Override
             public void onGoogleAuth(boolean register, String nextPath) {
                 setNativeEntryState("auth");
                 String script = "(function(){if(typeof window.__foxiesDeckNativeStartGoogleAuth==='function')"
                         + "window.__foxiesDeckNativeStartGoogleAuth("
                         + (register ? "true" : "false") + ","
                         + quoteForJavaScript(nextPath) + ");})();";
-                dispatchNativeEntryScript(script, false);
+                dispatchNativeEntryScript(script, true);
             }
 
             @Override
@@ -412,7 +453,7 @@ public class LauncherActivity extends Activity {
                     String script = "(function(){if(typeof window.__foxiesDeckNativeSubmitEmailAuth==='function')"
                             + "window.__foxiesDeckNativeSubmitEmailAuth("
                             + quoteForJavaScript(payload.toString()) + ");})();";
-                    dispatchNativeEntryScript(script, false);
+                    dispatchNativeEntryScript(script, true);
                 } catch (Exception ignored) {
                     if (nativeEntryView != null) nativeEntryView.showAuthError("Authentication failed.");
                 }
@@ -432,16 +473,26 @@ public class LauncherActivity extends Activity {
 
             @Override
             public void onBackRequested() {
-                if (nativeEntryView != null && nativeEntryView.isRegistrationFlow()
+                if (nativeEntryView != null && nativeEntryRegistrationAfterOnboarding
+                        && "onboarding".equals(nativeEntryState)) {
+                    nativeEntryRegistrationAfterOnboarding = false;
+                    setNativeEntryState("auth");
+                    setNativeEntryRegistrationFlow(false);
+                    nativeEntryView.showAuth(true);
+                    return;
+                }
+
+                if (nativeEntryView != null && (nativeEntryView.isRegistrationFlow()
+                        || nativeEntryView.hasOnboardingPreferences())
                         && "auth".equals(nativeEntryState)) {
                     setNativeEntryState("onboarding");
                     setNativeEntryRegistrationFlow(true);
-                    nativeEntryView.showOnboarding();
+                    nativeEntryView.showOnboarding(false, true);
                     return;
                 }
 
                 setNativeEntryState("intro");
-                if (nativeEntryView != null) nativeEntryView.showIntro();
+                if (nativeEntryView != null) nativeEntryView.showIntro(true);
             }
 
             @Override
@@ -552,7 +603,7 @@ public class LauncherActivity extends Activity {
         NativeWebViewStartup.preconnectAfterStartup(this, getString(R.string.launchUrl));
 
         NativeMediaStore mediaStore = new NativeMediaStore(this);
-        LocalMediaWebViewClient mediaWebViewClient = new LocalMediaWebViewClient(
+        mediaWebViewClient = new LocalMediaWebViewClient(
                 this,
                 mediaStore,
                 this::handleNativePageStarted,
@@ -577,7 +628,7 @@ public class LauncherActivity extends Activity {
         // system font-scale preference resize WebView text and destabilize
         // the mobile layout.
         settings.setTextZoom(100);
-        settings.setAllowFileAccess(false);
+        settings.setAllowFileAccess(isNativeEntryEnabled());
         settings.setAllowContentAccess(false);
         settings.setMediaPlaybackRequiresUserGesture(true);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
@@ -668,6 +719,12 @@ public class LauncherActivity extends Activity {
         );
         nativeWebViewSetupFinishedAtMs = SystemClock.elapsedRealtime();
         logNativeStartupStage("webview_setup_finished");
+
+        // Reuse the already-created WebView for the local native gateway. A
+        // second WebView doubles Chromium startup work and can trigger an
+        // input-timeout/ANR on cold Android launches. The same surface is
+        // moved back to contentRoot when the remote app is ready.
+        showNativeEntrySurface(webView);
 
         // The app must never wait for Play Core. The native loader can remain
         // visible while the update check runs independently in the background.
@@ -1225,8 +1282,16 @@ public class LauncherActivity extends Activity {
             runOnUiThread(() -> {
                 nativeEntryWebReady = true;
                 logNativeStartupStage("native_entry_ready");
-                flushNativeEntryScript();
                 releaseNativeEntryToWeb();
+                flushNativeEntryScript();
+            });
+        }
+
+        @JavascriptInterface
+        public void reportWebBridgeReady() {
+            runOnUiThread(() -> {
+                nativeEntryWebBridgeReady = true;
+                flushNativeEntryScript();
             });
         }
 
@@ -1262,7 +1327,14 @@ public class LauncherActivity extends Activity {
         if (script == null || script.length() > 130_000) return;
         if (releaseAfter) nativeEntryReleaseRequested = true;
 
-        if (webView == null || !nativeEntryWebReady) {
+        if (releaseAfter && nativeEntryView != null) {
+            pendingNativeEntryScript = script;
+            nativeEntryPendingRelease = releaseAfter;
+            releaseNativeEntryToWeb();
+            return;
+        }
+
+        if (webView == null || !nativeEntryWebReady || !nativeEntryWebBridgeReady) {
             pendingNativeEntryScript = script;
             nativeEntryPendingRelease = releaseAfter;
             return;
@@ -1272,7 +1344,7 @@ public class LauncherActivity extends Activity {
     }
 
     private void flushNativeEntryScript() {
-        if (!nativeEntryWebReady || pendingNativeEntryScript == null) return;
+        if (!nativeEntryWebReady || !nativeEntryWebBridgeReady || pendingNativeEntryScript == null) return;
         String script = pendingNativeEntryScript;
         boolean releaseAfter = nativeEntryPendingRelease;
         pendingNativeEntryScript = null;
@@ -1301,14 +1373,33 @@ public class LauncherActivity extends Activity {
     }
 
     private void releaseNativeEntryToWeb() {
-        if (!nativeEntryReleaseRequested || !nativeEntryWebReady || nativeEntryOffline) return;
-        if (nativeLaunchOverlay == null || nativeEntryView == null) return;
+        if (!nativeEntryReleaseRequested || nativeEntryOffline) return;
+        if (nativeLaunchOverlay == null || nativeEntryView == null || webView == null) return;
 
         nativeEntryReleaseRequested = false;
         nativeEntryVisible = false;
         nativeLaunchOverlay.removeView(nativeEntryView);
+        if (webView.getParent() instanceof ViewGroup) {
+            ((ViewGroup) webView.getParent()).removeView(webView);
+        }
         nativeEntryView = null;
+        webView.setWebViewClient(mediaWebViewClient);
+        WebSettings settings = webView.getSettings();
+        settings.setAllowFileAccess(false);
+        contentRoot.addView(
+                webView,
+                0,
+                new FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.MATCH_PARENT
+                )
+        );
         logNativeStartupStage("native_entry_released");
+        flushNativeEntryScript();
+        if (!nativeEntryWebReady) {
+            startUrlLoaded = false;
+            continueLaunch();
+        }
         maybeHideNativeLaunchOverlay();
     }
 
@@ -1372,7 +1463,22 @@ public class LauncherActivity extends Activity {
         if (nativeLaunchOverlay == null || nativeEntryView == null) return;
         nativeEntryVisible = false;
         nativeLaunchOverlay.removeView(nativeEntryView);
+        if (webView != null && webView.getParent() instanceof ViewGroup) {
+            ((ViewGroup) webView.getParent()).removeView(webView);
+        }
         nativeEntryView = null;
+        if (webView != null && webView.getParent() == null) {
+            webView.setWebViewClient(mediaWebViewClient);
+            webView.getSettings().setAllowFileAccess(false);
+            contentRoot.addView(
+                    webView,
+                    0,
+                    new FrameLayout.LayoutParams(
+                            FrameLayout.LayoutParams.MATCH_PARENT,
+                            FrameLayout.LayoutParams.MATCH_PARENT
+                    )
+            );
+        }
         if (nativeLoadingView != null) showNativeLoadingScreen();
     }
 
@@ -1407,7 +1513,7 @@ public class LauncherActivity extends Activity {
     }
 
     private void continueLaunch() {
-        if (webView == null || startUrlLoaded || isFinishing()) return;
+        if (webView == null || startUrlLoaded || nativeEntryVisible || isFinishing()) return;
         startUrlLoaded = true;
         loadStartUrl(pendingLaunchIntent != null ? pendingLaunchIntent : getIntent());
     }
