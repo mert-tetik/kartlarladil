@@ -17,6 +17,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.os.Trace;
 import android.provider.MediaStore;
 import android.util.Log;
 import android.view.Window;
@@ -50,6 +51,11 @@ import com.google.android.play.core.install.model.UpdateAvailability;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.text.SimpleDateFormat;
 import java.util.Arrays;
 import java.util.Date;
@@ -59,10 +65,12 @@ import java.util.UUID;
 
 public class LauncherActivity extends Activity {
     private static final String NATIVE_STARTUP_LOG_TAG = "FoxiesDeckStartup";
+    private static final String NATIVE_ENTRY_LOG_TAG = "FoxiesDeckNativeEntry";
     private static final int AUDIO_PERMISSION_REQUEST_CODE = 4101;
     private WebView webView;
     private FrameLayout contentRoot;
     private FrameLayout nativeLaunchOverlay;
+    private FrameLayout nativeEntryHost;
     private ImageView nativeSplashView;
     private NativeLoadingIndicatorView nativeLoadingView;
     private NativeEntryView nativeEntryView;
@@ -84,6 +92,10 @@ public class LauncherActivity extends Activity {
     private boolean backPressInFlight;
     private boolean nativeLoadingTestMode;
     private boolean nativeLoadingDiagnosticsEnabled;
+    private boolean vitePocMode;
+    private boolean vitePocDetailedProfileEnabled;
+    private boolean vitePocCdpEnabled;
+    private String vitePocBaseline = "full";
     private int nativeLoadingTestStep;
     private boolean nativeLoadingPageCommitted;
     private boolean nativeLoadingCardsReceived;
@@ -94,14 +106,37 @@ public class LauncherActivity extends Activity {
     private boolean nativeEntryWebReady;
     private boolean nativeEntryWebBridgeReady;
     private boolean nativeEntryReleaseRequested;
+    private boolean nativeEntryOriginalLandingRequested;
+    private boolean nativeEntryOriginalLandingReady;
+    private boolean nativeEntryTransitionInFlight;
+    private String nativeEntryPendingRemotePath;
     private boolean nativeEntryPendingRelease;
     private boolean nativeEntryOffline;
     private boolean nativeEntryRegistrationAfterOnboarding;
+    private boolean nativeEntryBootstrapInFlight;
+    private boolean nativeEntryMutationInFlight;
     private String nativeEntryState = "intro";
     private String pendingNativeEntryScript;
+    private String pendingNativeGoogleAuthScript;
+    private String pendingNativeEntrySnapshotScript;
+    private int nativeEntryPendingReleaseAttempts;
     private String nativeEntryLastContext;
     private boolean nativeStartupSnapshotSaved;
+    private boolean nativeLoadingFirstDrawObserved;
+    private boolean nativeLoadingFirstFrameObserved;
+    private boolean vitePocStartupProfileLogged;
+    private boolean vitePocHandoffCompleted;
+    private boolean vitePocBaselineFirstDrawObserved;
     private long nativeLaunchStartedAtMs;
+    private long nativeLoadingFirstDrawAtMs;
+    private long nativeLoadingFirstFrameAtMs;
+    private long vitePocWebViewStartupRequestedAtMs;
+    private long vitePocBundleEntryAtMs;
+    private long vitePocFirstContentfulPaintAtMs;
+    private long vitePocReactDomCommittedAtMs;
+    private long vitePocScreenFirstDrawAtMs;
+    private long vitePocScreenInteractiveAtMs;
+    private long vitePocOverlayHideRequestedAtMs;
     private long nativeWebViewInitStartedAtMs;
     private long nativeWebViewSetupFinishedAtMs;
     private long nativeDocumentLoadStartedAtMs;
@@ -136,15 +171,24 @@ public class LauncherActivity extends Activity {
     private static final String NATIVE_ENTRY_STATE = "entry_state";
     private static final String NATIVE_ENTRY_CONTEXT = "entry_context";
     private static final String NATIVE_ENTRY_REGISTER_FLOW = "register_flow";
+    private static final String NATIVE_ENTRY_PENDING_MUTATIONS = "pending_mutations";
+    private static final int MAX_NATIVE_ENTRY_PENDING_MUTATIONS = 32;
     private static final AppUpdateOptions IMMEDIATE_UPDATE_OPTIONS =
             AppUpdateOptions.newBuilder(AppUpdateType.IMMEDIATE).build();
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        Trace.beginSection("FD:LauncherActivity.onCreate");
 
         nativeLaunchStartedAtMs = SystemClock.elapsedRealtime();
         pendingLaunchIntent = getIntent();
+        vitePocMode = isVitePocModeEnabled();
+        vitePocBaseline = resolveVitePocBaseline(pendingLaunchIntent);
+        vitePocDetailedProfileEnabled = pendingLaunchIntent != null
+                && pendingLaunchIntent.getBooleanExtra("vite-poc-detailed-profile", false);
+        vitePocCdpEnabled = pendingLaunchIntent != null
+                && pendingLaunchIntent.getBooleanExtra("vite-poc-enable-cdp", false);
         nativeLoadingTestMode = isNativeLoadingTestIntent(pendingLaunchIntent);
         nativeLoadingDiagnosticsEnabled = isNativeLoadingDiagnosticsIntent(pendingLaunchIntent);
         logNativeStartupStage("activity_created");
@@ -154,6 +198,20 @@ public class LauncherActivity extends Activity {
         // orange launch surface; the orange overlay is inset into the app
         // content area by configureSystemBarInsets().
         contentRoot.setBackgroundColor(Color.BLACK);
+        if (vitePocMode) {
+            setContentView(contentRoot);
+            configureWindow();
+            registerAndroidBackCallback();
+            if ("full".equals(vitePocBaseline)) {
+                initializeVitePocNativeLoadingSurface();
+                startVitePocWebViewAfterLoadingFrame();
+            } else {
+                startVitePocMinimalNativeBaseline();
+            }
+            Trace.endSection();
+            return;
+        }
+
         nativeLaunchOverlay = createNativeLaunchOverlay();
         contentRoot.addView(
                 nativeLaunchOverlay,
@@ -172,6 +230,138 @@ public class LauncherActivity extends Activity {
         contentRoot.post(nativeLoadingTestMode
                 ? this::beginNativeLoadingVisualTest
                 : this::beginWebViewStartup);
+        Trace.endSection();
+    }
+
+    private static String resolveVitePocBaseline(Intent intent) {
+        String requested = intent == null ? null : intent.getStringExtra("vite-poc-baseline");
+        if (requested == null) return "full";
+        String normalized = requested.trim().toLowerCase(Locale.ROOT);
+        return Arrays.asList("full", "native", "blank", "html", "react").contains(normalized)
+                ? normalized
+                : "full";
+    }
+
+    private boolean isVitePocModeEnabled() {
+        try {
+            return getResources().getBoolean(R.bool.vite_poc_mode);
+        } catch (RuntimeException ignored) {
+            return false;
+        }
+    }
+
+    private void initializeVitePocNativeLoadingSurface() {
+        nativeLaunchOverlay = new FrameLayout(this);
+        nativeLaunchOverlay.setBackgroundColor(Color.WHITE);
+        nativeLoadingView = new NativeLoadingIndicatorView(this);
+        nativeLoadingView.setAlpha(1f);
+        nativeLoadingView.setVisibility(View.VISIBLE);
+
+        String learningLanguage = getNativeLoadingPreference(NATIVE_LOADING_LEARNING_LANGUAGE, "en");
+        String uiLocale = getNativeLoadingPreference(NATIVE_LOADING_UI_LOCALE, "en");
+        nativeLoadingView.setSuperWaterLocale(uiLocale);
+        NativeLoadingCatalog.applyFallback(nativeLoadingView, learningLanguage, uiLocale);
+        nativeLoadingView.setLoadingTitle(NativeLoadingCatalog.getTitle(uiLocale));
+        nativeLoadingStatuses = NativeLoadingCatalog.getStatuses(uiLocale);
+
+        nativeLaunchOverlay.addView(
+                nativeLoadingView,
+                new FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.MATCH_PARENT
+                )
+        );
+        contentRoot.addView(
+                nativeLaunchOverlay,
+                new FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.MATCH_PARENT
+                )
+        );
+        nativeLoadingView.startAnimating();
+        setNativeLoadingState("Foxies are stretching their tails...", 8);
+        logNativeStartupStage("vite_poc_native_loader_initialized");
+    }
+
+    private void startVitePocWebViewAfterLoadingFrame() {
+        if (nativeLoadingView == null) return;
+
+        android.view.ViewTreeObserver observer = nativeLoadingView.getViewTreeObserver();
+        android.view.ViewTreeObserver.OnDrawListener listener = new android.view.ViewTreeObserver.OnDrawListener() {
+            @Override
+            public void onDraw() {
+                if (nativeLoadingFirstDrawObserved) return;
+                nativeLoadingFirstDrawObserved = true;
+                nativeLoadingFirstDrawAtMs = SystemClock.elapsedRealtime();
+                logNativeStartupStage("native_loading_first_draw");
+                if (observer.isAlive()) observer.removeOnDrawListener(this);
+
+                nativeLoadingView.postOnAnimation(() -> {
+                    if (isFinishing() || nativeLoadingFirstFrameObserved) return;
+                    nativeLoadingFirstFrameObserved = true;
+                    nativeLoadingFirstFrameAtMs = SystemClock.elapsedRealtime();
+                    logNativeStartupStage("native_loading_first_frame_presented");
+                    if ("native".equals(vitePocBaseline)) {
+                        logNativeStartupStage("baseline_native_ready");
+                        return;
+                    }
+                    beginVitePocWebViewStartup();
+                });
+            }
+        };
+        observer.addOnDrawListener(listener);
+    }
+
+    /**
+     * Controlled baseline used only by the isolated Vite PoC APK. It draws a
+     * plain Android surface first; WebView/HTML/React baselines all begin from
+     * this same frame, without the animated FoxiesDeck loader in their path.
+     */
+    private void startVitePocMinimalNativeBaseline() {
+        contentRoot.setBackgroundColor(Color.WHITE);
+        android.view.View baselineSurface = new android.view.View(this);
+        baselineSurface.setBackgroundColor(Color.WHITE);
+        contentRoot.addView(
+                baselineSurface,
+                new FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.MATCH_PARENT
+                )
+        );
+
+        android.view.ViewTreeObserver observer = baselineSurface.getViewTreeObserver();
+        android.view.ViewTreeObserver.OnDrawListener listener = new android.view.ViewTreeObserver.OnDrawListener() {
+            @Override
+            public void onDraw() {
+                if (vitePocBaselineFirstDrawObserved) return;
+                vitePocBaselineFirstDrawObserved = true;
+                logNativeStartupStage("baseline_native_first_draw");
+                if (observer.isAlive()) observer.removeOnDrawListener(this);
+
+                baselineSurface.postOnAnimation(() -> {
+                    logNativeStartupStage("baseline_native_frame_callback");
+                    if ("native".equals(vitePocBaseline)) {
+                        logNativeStartupStage("baseline_native_ready");
+                    } else {
+                        beginVitePocWebViewStartup();
+                    }
+                });
+            }
+        };
+        observer.addOnDrawListener(listener);
+    }
+
+    private void beginVitePocWebViewStartup() {
+        if (isFinishing() || contentRoot == null) return;
+        vitePocWebViewStartupRequestedAtMs = SystemClock.elapsedRealtime();
+        logNativeStartupStage("vite_poc_webview_wait_started");
+        setNativeLoadingState("Waking up the card cave...", 24);
+        NativeWebViewStartup.runWhenReady(
+                this,
+                getString(R.string.launchUrl),
+                this::initializeWebView,
+                this::initializeWebViewWithoutAsyncStartup
+        );
     }
 
     private FrameLayout createNativeLaunchOverlay() {
@@ -272,21 +462,22 @@ public class LauncherActivity extends Activity {
     }
 
     private void showNativeEntrySurface(WebView sharedWebView) {
-        if (nativeLoadingTestMode || nativeLaunchOverlay == null || contentRoot == null
+        if (nativeLoadingTestMode || contentRoot == null
                 || !isNativeEntryEnabled() || sharedWebView == null) return;
 
         try {
-            nativeEntryWebReady = false;
-            nativeEntryWebBridgeReady = false;
+            FrameLayout host = ensureNativeEntryHost();
+            if (host == null) return;
             nativeEntryCopy = NativeEntryCopy.load(this);
-            if (sharedWebView.getParent() instanceof ViewGroup) {
-                ((ViewGroup) sharedWebView.getParent()).removeView(sharedWebView);
-            }
+            // Keep the trusted remote WebView alive underneath the native
+            // entry surface. The native surface has its own small local
+            // WebView; reusing the remote WebView here would destroy the
+            // React auth/callback bridge exactly when Google OAuth needs it.
             nativeEntryView = new NativeEntryView(
                     this,
                     nativeEntryCopy,
                     createNativeEntryListener(),
-                    sharedWebView
+                    null
             );
             String cachedContext = getSharedPreferences(NATIVE_ENTRY_PREFERENCES, MODE_PRIVATE)
                     .getString(NATIVE_ENTRY_CONTEXT, "");
@@ -301,13 +492,19 @@ public class LauncherActivity extends Activity {
             nativeEntryVisible = true;
             nativeEntryView.showInitialScreen(resolveNativeEntryInitialState());
             nativeEntryView.setAlpha(1f);
-            nativeLaunchOverlay.addView(
+            host.addView(
                     nativeEntryView,
                     new FrameLayout.LayoutParams(
                             FrameLayout.LayoutParams.MATCH_PARENT,
                             FrameLayout.LayoutParams.MATCH_PARENT
                     )
             );
+            // The shared remote WebView is added to contentRoot during startup
+            // after the launch overlay. Keep the local native entry surface
+            // above it so native landing interactions cannot be intercepted by
+            // the hidden remote page.
+            host.bringToFront();
+            host.requestLayout();
 
             if (nativeSplashView != null) nativeSplashView.setVisibility(View.GONE);
             if (nativeLoadingView != null) {
@@ -315,25 +512,43 @@ public class LauncherActivity extends Activity {
                 nativeLoadingView.setVisibility(View.GONE);
             }
             logNativeStartupStage("native_entry_visible");
+            requestNativeEntryBootstrap();
+            flushNativeEntryMutations();
         } catch (Throwable error) {
             nativeEntryVisible = false;
             nativeEntryView = null;
             nativeEntryCopy = null;
-            if (sharedWebView.getParent() == null) {
-                sharedWebView.setWebViewClient(mediaWebViewClient);
-                sharedWebView.getSettings().setAllowFileAccess(false);
-                contentRoot.addView(
-                        sharedWebView,
-                        0,
-                        new FrameLayout.LayoutParams(
-                                FrameLayout.LayoutParams.MATCH_PARENT,
-                                FrameLayout.LayoutParams.MATCH_PARENT
-                        )
-                );
-            }
             showNativeLoadingScreen();
             logNativeStartupStage("native_entry_fallback_to_web");
         }
+    }
+
+    /**
+     * The first native entry surface lives in the launch overlay. After a
+     * successful auth handoff that overlay may already have been removed, but
+     * the same WebView still needs a native landing surface on top of it. Keep
+     * that re-entry host separate so the launch overlay lifecycle stays
+     * unchanged.
+     */
+    private FrameLayout ensureNativeEntryHost() {
+        if (nativeEntryHost != null) return nativeEntryHost;
+        if (nativeLaunchOverlay != null) {
+            nativeEntryHost = nativeLaunchOverlay;
+            return nativeEntryHost;
+        }
+        if (contentRoot == null) return null;
+
+        FrameLayout host = new FrameLayout(this);
+        host.setBackgroundColor(Color.TRANSPARENT);
+        contentRoot.addView(
+                host,
+                new FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.MATCH_PARENT
+                )
+        );
+        nativeEntryHost = host;
+        return host;
     }
 
     private boolean isNativeEntryEnabled() {
@@ -343,6 +558,1037 @@ public class LauncherActivity extends Activity {
         } catch (RuntimeException ignored) {
             return false;
         }
+    }
+
+    private void requestNativeEntryBootstrap() {
+        if (nativeEntryBootstrapInFlight || nativeEntryView == null || nativeEntryOffline) return;
+        nativeEntryBootstrapInFlight = true;
+        Thread thread = new Thread(() -> {
+            HttpURLConnection connection = null;
+            try {
+                URL endpoint = new URL(getNativeEntryBootstrapUrl());
+                connection = (HttpURLConnection) endpoint.openConnection();
+                connection.setRequestMethod("GET");
+                connection.setConnectTimeout(5_000);
+                connection.setReadTimeout(8_000);
+                connection.setUseCaches(false);
+                connection.setRequestProperty("Accept", "application/json");
+                String cookie = CookieManager.getInstance().getCookie(endpoint.getProtocol() + "://" + endpoint.getAuthority());
+                if (cookie != null && !cookie.trim().isEmpty()) {
+                    connection.setRequestProperty("Cookie", cookie);
+                }
+
+                int status = connection.getResponseCode();
+                if (status < 200 || status >= 300) return;
+
+                StringBuilder body = new StringBuilder();
+                try (BufferedReader reader = new BufferedReader(new InputStreamReader(connection.getInputStream()))) {
+                    String line;
+                    while ((line = reader.readLine()) != null) {
+                        body.append(line);
+                        if (body.length() > 120_000) return;
+                    }
+                }
+
+                JSONObject snapshot = new JSONObject(body.toString());
+                runOnUiThread(() -> applyNativeEntryBootstrap(snapshot));
+            } catch (Exception ignored) {
+                // The local snapshot remains authoritative for the first frame.
+            } finally {
+                if (connection != null) connection.disconnect();
+                runOnUiThread(() -> nativeEntryBootstrapInFlight = false);
+            }
+        }, "foxiesdeck-native-entry-bootstrap");
+        thread.start();
+    }
+
+    private String getNativeEntryBootstrapUrl() {
+        Uri launchUri = Uri.parse(getString(R.string.launchUrl));
+        return new Uri.Builder()
+                .scheme(launchUri.getScheme())
+                .encodedAuthority(launchUri.getEncodedAuthority())
+                .path("/api/native-entry/bootstrap")
+                .build()
+                .toString();
+    }
+
+    private boolean isNativeLaunchDocument() {
+        if (webView == null || webView.getUrl() == null) return false;
+        try {
+            String path = Uri.parse(webView.getUrl()).getPath();
+            return "/native-launch".equals(path) || "/native-launch/".equals(path);
+        } catch (RuntimeException ignored) {
+            return false;
+        }
+    }
+
+    private boolean isOriginalWebLandingDocument() {
+        if (webView == null || webView.getUrl() == null) return false;
+        try {
+            Uri current = Uri.parse(webView.getUrl());
+            return isTrustedOrigin(current) && "/".equals(current.getPath());
+        } catch (RuntimeException ignored) {
+            return false;
+        }
+    }
+
+    private String getOriginalWebLandingUrl() {
+        Uri launchUri = Uri.parse(getString(R.string.launchUrl));
+        Uri.Builder builder = new Uri.Builder()
+                .scheme(launchUri.getScheme())
+                .encodedAuthority(launchUri.getEncodedAuthority())
+                .path("/");
+        if (nativeEntryView != null && nativeEntryView.isMobileTutorial()) {
+            builder.appendQueryParameter("mobileTutorial", "1");
+        }
+        return builder.build().toString();
+    }
+
+    private void ensureOriginalWebLanding() {
+        if (nativeLoadingTestMode
+                || nativeEntryOffline
+                || nativeEntryView == null
+                || !nativeEntryView.isAuthenticated()
+                || webView == null
+                || !isNativeEntryEnabled()
+                || nativeEntryOriginalLandingRequested
+                || nativeEntryOriginalLandingReady) return;
+
+        String currentUrl = webView.getUrl();
+        if (currentUrl != null) {
+            try {
+                Uri current = Uri.parse(currentUrl);
+                boolean nativeQuery = "1".equals(current.getQueryParameter("native"))
+                        || "1".equals(current.getQueryParameter("twa"));
+                if (isTrustedOrigin(current) && "/".equals(current.getPath()) && !nativeQuery) {
+                    nativeEntryOriginalLandingRequested = true;
+                    return;
+                }
+            } catch (RuntimeException ignored) {
+                // Fall through to the explicit original landing navigation.
+            }
+        }
+
+        nativeEntryOriginalLandingRequested = true;
+        nativeEntryTransitionInFlight = true;
+        nativeEntryPendingRemotePath = "/";
+        webView.loadUrl(getOriginalWebLandingUrl());
+    }
+
+    private void dispatchOriginalLandingHandoff(NativeEntryView expectedView, JSONObject state) {
+        if (expectedView == null
+                || expectedView != nativeEntryView
+                || !nativeEntryOriginalLandingReady
+                || webView == null) return;
+
+        JSONObject safeState = state == null ? new JSONObject() : state;
+        JSONObject overlay = safeState.optJSONObject("overlay");
+        String overlayType = overlay == null ? "" : overlay.optString("type", "");
+        String intent = null;
+        if ("custom-card".equals(overlayType)) intent = "openCustomCards";
+        else if ("random-cards".equals(overlayType)) intent = "openRandomCards";
+        else if ("card-groups".equals(overlayType)) intent = "openCardGroups";
+        else if ("image-translate".equals(overlayType)) intent = "openImageTranslate";
+        else if ("card-podium".equals(overlayType)) intent = "openCardPodium";
+        else if (safeState.optJSONObject("cardCenter") != null
+                && safeState.optJSONObject("cardCenter").optBoolean("open", false)) intent = "openCardCenter";
+
+        JSONObject payload = new JSONObject();
+        try {
+            payload.put("language", expectedView.getLearningLanguage());
+            if ("card-podium".equals(overlayType) && overlay != null) {
+                payload.put("cardId", overlay.optString("cardId", ""));
+            }
+            payload.put("nativeHandoff", safeState);
+        } catch (Exception ignored) {
+            return;
+        }
+
+        String serializedPayload = payload.toString();
+        if (serializedPayload.length() > 24_000) serializedPayload = "{}";
+        String serializedIntent = intent == null ? "" : intent;
+        String targetSelector = "";
+        if ("openCustomCards".equals(intent)) targetSelector = "[data-tutorial-layer=\"custom-card\"]";
+        else if ("openRandomCards".equals(intent)) targetSelector = "[data-card-swipe-phase]";
+        else if ("openCardGroups".equals(intent)) targetSelector = "[data-tutorial-layer=\"card-groups\"]";
+        else if ("openImageTranslate".equals(intent)) targetSelector = "[data-tutorial-layer=\"image-translate\"]";
+        else if ("openCardCenter".equals(intent)) targetSelector = "[data-mobile-card-center]";
+
+        nativeEntryReleaseRequested = true;
+        nativeEntryTransitionInFlight = true;
+        String script = "(function(){"
+                + "var intent=" + quoteForJavaScript(serializedIntent)
+                + ",payload=" + serializedPayload
+                + ",selector=" + quoteForJavaScript(targetSelector)
+                + ",started=Date.now();"
+                + "function release(){try{if(window.FoxiesDeckNativeEntry&&window.FoxiesDeckNativeEntry.releaseNativeEntryAfterHandoff)window.FoxiesDeckNativeEntry.releaseNativeEntryAfterHandoff();}catch(_){}}"
+                + "function deliver(){"
+                + "var ready=typeof window.__foxiesDeckNativeOpenIntent==='function'&&window.__foxiesDeckNativeLandingReady===true;"
+                + "if(ready){if(intent){window.__foxiesDeckNativeOpenIntent(intent,payload);}window.setTimeout(release,220);return;}"
+                + "if(Date.now()-started<12000)window.setTimeout(deliver,50);else release();"
+                + "}deliver();})();";
+        evaluateNativeEntryScript(script, false);
+        nativeLoadingTestHandler.postDelayed(() -> {
+            if (expectedView == nativeEntryView && nativeEntryOriginalLandingReady) {
+                releaseNativeEntryAfterHandoffFallback();
+            }
+        }, 12_500L);
+    }
+
+    private void releaseNativeEntryAfterHandoffFallback() {
+        if (!nativeEntryOriginalLandingReady || nativeEntryView == null) return;
+        nativeEntryReleaseRequested = true;
+        releaseNativeEntryToWeb();
+    }
+
+    private String getNativeRemotePath(String intent, JSONObject payload) {
+        if (intent == null) return null;
+        if ("openLeaderboard".equals(intent)) return "/leaderboard";
+        if ("openStreakLeaderboard".equals(intent)) return "/leaderboard?mode=streaks";
+        if ("openDayStreak".equals(intent)) return "/daily-streak";
+        if ("openPricing".equals(intent)) return "/pricing";
+        if ("openSubscriptionDetails".equals(intent)) return "/account/subscription";
+        if ("openLearn".equals(intent)) return buildNativeLanguagePath("/learn", "active", payload);
+        if ("openLearnedReview".equals(intent)) return buildNativeLanguagePath("/learn", "learned", payload);
+        if ("openAsk".equals(intent)) {
+            String language = normalizeNativeLanguage(payload == null ? null : payload.optString("language", "en"));
+            String term = payload == null ? "" : payload.optString("term", "");
+            String path = "/ask/" + Uri.encode(language);
+            return term == null || term.isEmpty() ? path : path + "?term=" + Uri.encode(term);
+        }
+        if ("openImageTranslate".equals(intent)) return "/image-translate";
+        if ("openTerms".equals(intent)) return "/terms";
+        if ("openPrivacy".equals(intent)) return "/privacy";
+        if ("openResetPassword".equals(intent)) return "/reset-password";
+        if ("navigate".equals(intent) && payload != null) {
+            String path = payload.optString("path", "");
+            return isAllowedNativeRemotePath(path) ? path : null;
+        }
+        return null;
+    }
+
+    private String buildNativeLanguagePath(String route, String mode, JSONObject payload) {
+        String language = normalizeNativeLanguage(payload == null ? null : payload.optString("language", "en"));
+        return route + "?mode=" + Uri.encode(mode) + "&language=" + Uri.encode(language);
+    }
+
+    private String normalizeNativeLanguage(String language) {
+        if (language == null || !language.matches("[A-Za-z]{2,8}(?:-[A-Za-z]{2,8})?")) return "en";
+        return language;
+    }
+
+    private boolean isAllowedNativeRemotePath(String path) {
+        if (path == null || path.isEmpty() || !path.startsWith("/") || path.startsWith("//")
+                || path.contains("\\") || path.contains("..")) return false;
+        String cleanPath;
+        try {
+            cleanPath = Uri.parse(path).getPath();
+        } catch (RuntimeException ignored) {
+            return false;
+        }
+        if (cleanPath == null) return false;
+        String[] allowedPrefixes = {
+                "/", "/games", "/ai-practice", "/ask", "/pricing", "/profile",
+                "/leaderboard", "/daily-streak", "/image-translate", "/account/subscription",
+                "/learn", "/card-draw", "/my-cards", "/learned", "/terms", "/privacy",
+                "/refund", "/cookies", "/subscriptions", "/reset-password"
+        };
+        for (String prefix : allowedPrefixes) {
+            if (cleanPath.equals(prefix) || cleanPath.startsWith(prefix + "/")) return true;
+        }
+        return false;
+    }
+
+    private void navigateRemoteToPath(String path) {
+        if (webView == null || nativeEntryView == null || !isAllowedNativeRemotePath(path)) return;
+        Uri launchUri = Uri.parse(getString(R.string.launchUrl));
+        Uri parsed = Uri.parse(path);
+        Uri.Builder targetBuilder = new Uri.Builder()
+                .scheme(launchUri.getScheme())
+                .encodedAuthority(launchUri.getEncodedAuthority())
+                .path(parsed.getPath());
+        if (parsed.getEncodedQuery() != null) targetBuilder.encodedQuery(parsed.getEncodedQuery());
+        String target = targetBuilder.build().toString();
+        nativeEntryPendingRemotePath = parsed.getPath()
+                + (parsed.getEncodedQuery() == null ? "" : "?" + parsed.getEncodedQuery());
+        nativeEntryTransitionInFlight = true;
+        nativeEntryReleaseRequested = true;
+        webView.loadUrl(target);
+    }
+
+    private String currentWebPathWithQuery() {
+        if (webView == null || webView.getUrl() == null) return null;
+        try {
+            Uri current = Uri.parse(webView.getUrl());
+            if (!isTrustedOrigin(current)) return null;
+            String path = current.getPath() == null ? "/" : current.getPath();
+            return path + (current.getEncodedQuery() == null ? "" : "?" + current.getEncodedQuery());
+        } catch (RuntimeException ignored) {
+            return null;
+        }
+    }
+
+    private void maybeReleasePendingRemoteNavigation() {
+        if (!nativeEntryTransitionInFlight
+                || nativeEntryPendingRemotePath == null
+                || nativeEntryView == null
+                || ("/".equals(nativeEntryPendingRemotePath) && !nativeEntryOriginalLandingReady)) return;
+        String currentPath = currentWebPathWithQuery();
+        if (!nativeEntryPendingRemotePath.equals(currentPath)) return;
+        nativeEntryReleaseRequested = true;
+        releaseNativeEntryToWeb();
+    }
+
+    private void applyNativeEntryBootstrap(JSONObject snapshot) {
+        if (nativeEntryView == null) return;
+
+        String serialized = snapshot.toString();
+        getSharedPreferences(NATIVE_ENTRY_PREFERENCES, MODE_PRIVATE)
+                .edit()
+                .putString(NATIVE_ENTRY_CONTEXT, serialized)
+                .apply();
+        nativeEntryLastContext = serialized;
+        nativeEntryView.setContextSnapshot(serialized);
+
+        boolean authenticated = snapshot.optBoolean("authenticated", false);
+        boolean onboardingCompleted = snapshot.optBoolean("onboardingCompleted", false);
+        if (authenticated && onboardingCompleted) {
+            setNativeEntryState("landing");
+            nativeEntryView.showLanding();
+        } else if (authenticated) {
+            setNativeEntryState("onboarding");
+            setNativeEntryRegistrationFlow(true);
+            nativeEntryView.showOnboarding();
+        } else if (!authenticated) {
+            setNativeEntryState("intro");
+            nativeEntryView.showIntro();
+        }
+        logNativeStartupStage("native_entry_bootstrap_applied");
+        dispatchNativeEntrySnapshotToWeb();
+    }
+
+    private void dispatchNativeEntrySnapshotToWeb() {
+        if (nativeEntryLastContext == null || nativeEntryLastContext.length() > 120_000) return;
+        String script = "(function(){if(typeof window.__foxiesDeckNativeApplySnapshot==='function')"
+                + "window.__foxiesDeckNativeApplySnapshot(" + quoteForJavaScript(nativeEntryLastContext) + ");})();";
+        if (webView == null || !nativeEntryWebReady || !nativeEntryWebBridgeReady) {
+            pendingNativeEntrySnapshotScript = script;
+            return;
+        }
+        evaluateNativeEntryScript(script, false);
+    }
+
+    private void enqueueNativeEntryMutation(JSONObject mutation) {
+        if (mutation == null) return;
+        try {
+            JSONArray pending = new JSONArray(getSharedPreferences(NATIVE_ENTRY_PREFERENCES, MODE_PRIVATE)
+                    .getString(NATIVE_ENTRY_PENDING_MUTATIONS, "[]"));
+            if (pending.length() >= MAX_NATIVE_ENTRY_PENDING_MUTATIONS) {
+                JSONArray trimmed = new JSONArray();
+                for (int index = Math.max(0, pending.length() - MAX_NATIVE_ENTRY_PENDING_MUTATIONS + 1); index < pending.length(); index++) {
+                    trimmed.put(pending.opt(index));
+                }
+                pending = trimmed;
+            }
+            pending.put(mutation);
+            getSharedPreferences(NATIVE_ENTRY_PREFERENCES, MODE_PRIVATE)
+                    .edit()
+                    .putString(NATIVE_ENTRY_PENDING_MUTATIONS, pending.toString())
+                    .apply();
+            flushNativeEntryMutations();
+        } catch (Exception ignored) {
+            // Local entry interaction must remain usable if storage is unavailable.
+        }
+    }
+
+    private void flushNativeEntryMutations() {
+        if (nativeEntryMutationInFlight || nativeEntryOffline || nativeEntryView == null) return;
+        final JSONArray pending;
+        try {
+            pending = new JSONArray(getSharedPreferences(NATIVE_ENTRY_PREFERENCES, MODE_PRIVATE)
+                    .getString(NATIVE_ENTRY_PENDING_MUTATIONS, "[]"));
+        } catch (Exception ignored) {
+            return;
+        }
+        if (pending.length() == 0) return;
+
+        final JSONObject mutation = pending.optJSONObject(0);
+        if (mutation == null) {
+            removeFirstNativeEntryMutation();
+            flushNativeEntryMutations();
+            return;
+        }
+        nativeEntryMutationInFlight = true;
+        Thread thread = new Thread(() -> {
+            HttpURLConnection connection = null;
+            try {
+                URL endpoint = new URL(getNativeEntryMutationUrl());
+                connection = (HttpURLConnection) endpoint.openConnection();
+                connection.setRequestMethod("POST");
+                connection.setConnectTimeout(5_000);
+                connection.setReadTimeout(12_000);
+                connection.setUseCaches(false);
+                connection.setDoOutput(true);
+                connection.setRequestProperty("Accept", "application/json");
+                connection.setRequestProperty("Content-Type", "application/json");
+                String cookie = CookieManager.getInstance().getCookie(endpoint.getProtocol() + "://" + endpoint.getAuthority());
+                if (cookie != null && !cookie.trim().isEmpty()) connection.setRequestProperty("Cookie", cookie);
+                byte[] body = mutation.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                try (OutputStream output = connection.getOutputStream()) {
+                    output.write(body);
+                }
+                int status = connection.getResponseCode();
+                if (status < 200 || status >= 300) {
+                    if (status == 401 || status == 409) {
+                        StringBuilder errorBody = new StringBuilder();
+                        try (BufferedReader reader = new BufferedReader(new InputStreamReader(connection.getErrorStream() != null ? connection.getErrorStream() : connection.getInputStream()))) {
+                            String line;
+                            while ((line = reader.readLine()) != null) {
+                                errorBody.append(line);
+                                if (errorBody.length() > 12_000) break;
+                            }
+                        } catch (Exception ignored) { }
+                        final JSONObject error = new JSONObject();
+                        try {
+                            JSONObject parsedError = errorBody.length() == 0 ? new JSONObject() : new JSONObject(errorBody.toString());
+                            error.put("errorCode", parsedError.optString("errorCode", "mutation_failed"));
+                            error.put("message", parsedError.optString("message", ""));
+                        } catch (Exception ignored) {
+                            error.put("errorCode", status == 401 ? "auth_required" : "mutation_failed");
+                        }
+                        error.put("operation", mutation.optString("operation", ""));
+                        error.put("sourceKey", mutation.optString("sourceKey", ""));
+                        JSONArray sourceKeys = mutation.optJSONArray("sourceKeys");
+                        if (sourceKeys != null) error.put("sourceKeys", sourceKeys);
+                        runOnUiThread(() -> {
+                            removeFirstNativeEntryMutation();
+                            if (nativeEntryView != null) nativeEntryView.applyNativeData("mutationError", error);
+                            flushNativeEntryMutations();
+                        });
+                    }
+                    return;
+                }
+                StringBuilder responseBody = new StringBuilder();
+                try (BufferedReader reader = new BufferedReader(new InputStreamReader(connection.getInputStream()))) {
+                    String line;
+                    while ((line = reader.readLine()) != null) {
+                        responseBody.append(line);
+                        if (responseBody.length() > 140_000) return;
+                    }
+                }
+                JSONObject response = new JSONObject(responseBody.toString());
+                JSONObject bootstrap = response.optJSONObject("bootstrap");
+                runOnUiThread(() -> {
+                    removeFirstNativeEntryMutation();
+                    if (bootstrap != null) applyNativeEntryBootstrap(bootstrap);
+                    flushNativeEntryMutations();
+                });
+            } catch (Exception ignored) {
+                // Keep the mutation queued for the next lifecycle/network opportunity.
+            } finally {
+                if (connection != null) connection.disconnect();
+                runOnUiThread(() -> nativeEntryMutationInFlight = false);
+            }
+        }, "foxiesdeck-native-entry-mutation");
+        thread.start();
+    }
+
+    private void requestNativeEntryData(String type) {
+        if (nativeEntryView == null || nativeEntryOffline || type == null) return;
+        String endpointType = type;
+        String leaderboardMode = null;
+        if (type.startsWith("leaderboard:")) {
+            endpointType = "leaderboard";
+            leaderboardMode = type.substring("leaderboard:".length());
+            if (!("points".equals(leaderboardMode) || "streaks".equals(leaderboardMode) || "medals".equals(leaderboardMode))) return;
+        } else if (!("groups".equals(type) || "missions".equals(type))) {
+            return;
+        }
+        final String requestType = endpointType;
+        final String responseType = type;
+        final String responseMode = leaderboardMode;
+        Thread thread = new Thread(() -> {
+            HttpURLConnection connection = null;
+            try {
+                URL endpoint = new URL(getNativeEntryDataUrl(requestType, nativeEntryView.getLearningLanguage(), responseMode));
+                connection = (HttpURLConnection) endpoint.openConnection();
+                connection.setRequestMethod("GET");
+                connection.setConnectTimeout(5_000);
+                connection.setReadTimeout(12_000);
+                connection.setUseCaches(false);
+                connection.setRequestProperty("Accept", "application/json");
+                String cookie = CookieManager.getInstance().getCookie(endpoint.getProtocol() + "://" + endpoint.getAuthority());
+                if (cookie != null && !cookie.trim().isEmpty()) connection.setRequestProperty("Cookie", cookie);
+                if (connection.getResponseCode() < 200 || connection.getResponseCode() >= 300) return;
+                StringBuilder body = new StringBuilder();
+                try (BufferedReader reader = new BufferedReader(new InputStreamReader(connection.getInputStream()))) {
+                    String line;
+                    while ((line = reader.readLine()) != null) {
+                        body.append(line);
+                        if (body.length() > 220_000) return;
+                    }
+                }
+                JSONObject data = new JSONObject(body.toString());
+                 runOnUiThread(() -> nativeEntryView.applyNativeData(responseType, data));
+            } catch (Exception ignored) {
+                // The local group sheet keeps its cached/empty state offline.
+            } finally {
+                if (connection != null) connection.disconnect();
+            }
+        }, "foxiesdeck-native-entry-data");
+        thread.start();
+    }
+
+    private void requestNativeMissionClaim(String missionId) {
+        if (missionId == null || missionId.length() > 120 || nativeEntryOffline) return;
+        Thread thread = new Thread(() -> {
+            try {
+                JSONObject payload = new JSONObject();
+                payload.put("missionId", missionId);
+                JSONObject result = postNativeJson(getNativeApiUrl("/api/native-entry/missions"), payload, 8_000, 12_000);
+                if (!"success".equals(result.optString("status"))) throw new IOException("mission_claim_failed");
+                runOnUiThread(() -> {
+                    if (nativeEntryView != null) nativeEntryView.applyNativeData("missionClaim", result);
+                    if (nativeEntryView != null) {
+                        nativeEntryView.postDelayed(this::requestNativeEntryBootstrap, 1_650L);
+                    } else {
+                        requestNativeEntryBootstrap();
+                    }
+                });
+            } catch (Exception ignored) {
+                runOnUiThread(() -> {
+                    if (nativeEntryView != null) nativeEntryView.applyNativeData("missionClaimError", new JSONObject());
+                    if (nativeEntryView != null) nativeEntryView.showAuthError("The mission reward could not be claimed.");
+                });
+            }
+        }, "foxiesdeck-native-entry-mission");
+        thread.start();
+    }
+
+    private void requestNativeProfileMutation(JSONObject payload) {
+        if (payload == null || nativeEntryOffline) return;
+        Thread thread = new Thread(() -> {
+            try {
+                postNativeJson(getNativeEntryDataUrl("profile", null), payload, 8_000, 8_000);
+                runOnUiThread(this::requestNativeEntryBootstrap);
+            } catch (Exception ignored) {
+                // The local selection remains visible until the next source-of-truth refresh.
+            }
+        }, "foxiesdeck-native-entry-profile");
+        thread.start();
+    }
+
+    private void requestNativeOnboarding(String uiLocale, String learningLanguage, int profilePictureIndex) {
+        Thread thread = new Thread(() -> {
+            try {
+                JSONObject payload = new JSONObject();
+                payload.put("uiLocale", uiLocale == null ? "en" : uiLocale);
+                payload.put("learningLanguage", learningLanguage == null ? "en" : learningLanguage);
+                payload.put("profilePictureIndex", profilePictureIndex);
+                postNativeJson(getNativeApiUrl("/api/native-entry/onboarding"), payload, 8_000, 10_000);
+                runOnUiThread(() -> {
+                    setNativeEntryState("landing");
+                    setNativeEntryRegistrationFlow(false);
+                    requestNativeEntryBootstrap();
+                });
+            } catch (Exception ignored) {
+                runOnUiThread(() -> {
+                    if (nativeEntryView != null) nativeEntryView.showAuthError("Your onboarding preferences could not be saved.");
+                });
+            }
+        }, "foxiesdeck-native-entry-onboarding");
+        thread.start();
+    }
+
+    private void requestNativeEmailAuth(JSONObject payload) {
+        if (payload == null || nativeEntryOffline) return;
+        Thread thread = new Thread(() -> {
+            try {
+                JSONObject result = postNativeAuthJson(getNativeApiUrl("/api/native-auth"), payload);
+                int status = result.optInt("_httpStatus", 500);
+                if (status < 200 || status >= 300) {
+                    String message = result.optString("message", "Authentication failed.");
+                    runOnUiThread(() -> {
+                        if (nativeEntryView != null) nativeEntryView.showAuthError(message);
+                    });
+                    return;
+                }
+                if (result.optBoolean("needsConfirmation", false)) {
+                    String message = result.optString("message", "Check your inbox to confirm your account.");
+                    runOnUiThread(() -> {
+                        if (nativeEntryView != null) nativeEntryView.showAuthError(message);
+                    });
+                    return;
+                }
+                runOnUiThread(() -> {
+                    setNativeEntryState("landing");
+                    setNativeEntryRegistrationFlow(false);
+                    requestNativeEntryBootstrap();
+                });
+            } catch (Exception ignored) {
+                runOnUiThread(() -> {
+                    if (nativeEntryView != null) nativeEntryView.showAuthError("Authentication failed. Please try again.");
+                });
+            }
+        }, "foxiesdeck-native-entry-auth");
+        thread.start();
+    }
+
+    private void requestNativeCustomCard(JSONObject payload) {
+        if (payload == null || nativeEntryOffline || nativeEntryView == null) return;
+        Thread thread = new Thread(() -> {
+            try {
+                JSONObject generated = postNativeJson(
+                        getNativeApiUrl("/api/cards/generate"),
+                        payload,
+                        8_000,
+                        30_000
+                );
+                if (generated == null || generated.has("errorCode")) throw new IOException("custom_card_generation_failed");
+                runOnUiThread(() -> {
+                    if (nativeEntryView != null) nativeEntryView.applyNativeData("customCardPreview", generated);
+                });
+            } catch (Exception ignored) {
+                runOnUiThread(() -> {
+                    if (nativeEntryView != null) nativeEntryView.applyNativeData("customCardError", new JSONObject());
+                });
+            }
+        }, "foxiesdeck-native-entry-custom-card");
+        thread.start();
+    }
+
+    private void requestNativeCustomCardSave(JSONObject payload) {
+        if (payload == null || nativeEntryOffline || nativeEntryView == null) return;
+        JSONObject generated = payload.optJSONObject("generated");
+        if (generated == null) return;
+        Thread thread = new Thread(() -> {
+            try {
+                generated.put("idempotencyKey", "native-" + UUID.randomUUID());
+                JSONObject saved = postNativeJson(
+                        getNativeApiUrl("/api/cards/offline-create"),
+                        generated,
+                        8_000,
+                        15_000
+                );
+                if (saved == null || !"success".equals(saved.optString("status"))) throw new IOException("custom_card_save_failed");
+                runOnUiThread(() -> {
+                    if (nativeEntryView != null) nativeEntryView.applyNativeData("customCard", saved);
+                    requestNativeEntryBootstrap();
+                });
+            } catch (Exception ignored) {
+                runOnUiThread(() -> {
+                    if (nativeEntryView != null) nativeEntryView.applyNativeData("customCardError", new JSONObject());
+                });
+            }
+        }, "foxiesdeck-native-entry-custom-card-save");
+        thread.start();
+    }
+
+    private void requestNativeGemConversion(JSONObject payload) {
+        if (payload == null || nativeEntryOffline || nativeEntryView == null) return;
+        final String type = payload.optString("type", "");
+        if (!("blue".equals(type) || "green".equals(type) || "purple".equals(type))) return;
+        Thread thread = new Thread(() -> {
+            try {
+                JSONObject request = new JSONObject();
+                request.put("type", type);
+                request.put("idempotencyKey", "native-" + UUID.randomUUID());
+                JSONObject result = postNativeJson(
+                        getNativeApiUrl("/api/native-entry/gem-convert"),
+                        request,
+                        8_000,
+                        12_000
+                );
+                if (!"success".equals(result.optString("status"))) throw new IOException("gem_conversion_failed");
+                runOnUiThread(() -> {
+                    if (nativeEntryView != null) nativeEntryView.applyNativeData("gemConversion", result);
+                    requestNativeEntryBootstrap();
+                });
+            } catch (Exception ignored) {
+                runOnUiThread(() -> {
+                    if (nativeEntryView != null) nativeEntryView.showAuthError("The gem could not be converted.");
+                });
+            }
+        }, "foxiesdeck-native-gem-conversion");
+        thread.start();
+    }
+
+    private void requestNativePurchaseVerification(String productId, JSONObject purchaseResult) {
+        if (productId == null || purchaseResult == null || nativeEntryOffline || nativeEntryView == null) return;
+        if (!("basic_monthly".equals(productId)
+                || "basic_yearly".equals(productId)
+                || "pro_monthly".equals(productId)
+                || "pro_yearly".equals(productId))) return;
+
+        if (!"success".equals(purchaseResult.optString("status"))) {
+            JSONObject error = new JSONObject();
+            try {
+                error.put("status", "error");
+                error.put("errorCode", "purchase_failed");
+                error.put("message", purchaseResult.optString("message", "Google Play checkout failed."));
+            } catch (Exception ignored) { }
+            nativeEntryView.applyNativeData("purchaseError", error);
+            return;
+        }
+
+        String purchaseToken = purchaseResult.optString("purchaseToken", "");
+        if (purchaseToken.isEmpty() || purchaseToken.length() > 8_000) {
+            nativeEntryView.applyNativeData("purchaseError", new JSONObject());
+            return;
+        }
+
+        Thread thread = new Thread(() -> {
+            try {
+                JSONObject request = new JSONObject();
+                request.put("purchaseToken", purchaseToken);
+                request.put("productId", productId);
+                JSONObject result = postNativeJson(
+                        getNativeApiUrl("/api/native-entry/purchase"),
+                        request,
+                        8_000,
+                        30_000
+                );
+                JSONObject safeResult = new JSONObject();
+                safeResult.put("status", result.optString("status", "error"));
+                safeResult.put("message", result.optString("message", ""));
+                if (result.has("data")) safeResult.put("data", result.opt("data"));
+                runOnUiThread(() -> {
+                    if (nativeEntryView == null) return;
+                    if ("success".equals(safeResult.optString("status"))) {
+                        nativeEntryView.applyNativeData("purchase", safeResult);
+                        requestNativeEntryBootstrap();
+                    } else {
+                        nativeEntryView.applyNativeData("purchaseError", safeResult);
+                    }
+                });
+            } catch (Exception ignored) {
+                runOnUiThread(() -> {
+                    if (nativeEntryView != null) nativeEntryView.applyNativeData("purchaseError", new JSONObject());
+                });
+            }
+        }, "foxiesdeck-native-purchase-verification");
+        thread.start();
+    }
+
+    private void requestNativeImageTranslate(JSONObject payload) {
+        if (payload == null || nativeEntryOffline || nativeEntryView == null) return;
+        Thread thread = new Thread(() -> {
+            try {
+                JSONObject result = postNativeJson(
+                        getNativeApiUrl("/api/cards/image-text-translate"),
+                        payload,
+                        8_000,
+                        70_000
+                );
+                runOnUiThread(() -> {
+                    if (nativeEntryView != null) nativeEntryView.applyNativeData("imageTranslateResult", result);
+                });
+            } catch (NativeRequestException error) {
+                JSONObject detail = new JSONObject();
+                try {
+                    detail.put("errorCode", error.errorCode);
+                    detail.put("status", error.status);
+                } catch (Exception ignored) { }
+                runOnUiThread(() -> {
+                    if (nativeEntryView != null) nativeEntryView.applyNativeData("imageTranslateError", detail);
+                });
+            } catch (Exception ignored) {
+                runOnUiThread(() -> {
+                    if (nativeEntryView != null) nativeEntryView.applyNativeData("imageTranslateError", new JSONObject());
+                });
+            }
+        }, "foxiesdeck-native-image-translate");
+        thread.start();
+    }
+
+    private void requestNativeImageWordTranslate(JSONObject payload) {
+        if (payload == null || nativeEntryOffline || nativeEntryView == null) return;
+        String word = payload.optString("word", "").trim();
+        String locale = payload.optString("locale", "en").trim();
+        String sourceLanguage = payload.optString("sourceLanguage", "").trim();
+        String clickedLanguage = payload.optString("clickedLanguage", "").trim();
+        if (word.isEmpty() || word.length() > 160 || locale.isEmpty() || sourceLanguage.isEmpty()) return;
+        if (!clickedLanguage.equals(sourceLanguage) && !clickedLanguage.equals(locale)) return;
+
+        Thread thread = new Thread(() -> {
+            try {
+                JSONObject request = new JSONObject();
+                request.put("locale", locale);
+                request.put("term", word);
+                request.put("targetLanguage", sourceLanguage);
+                request.put("direction", clickedLanguage.equals(sourceLanguage)
+                        ? "learning-to-native"
+                        : "native-to-learning");
+                JSONObject generated = postNativeJson(
+                        getNativeApiUrl("/api/cards/generate"),
+                        request,
+                        8_000,
+                        30_000
+                );
+                if (generated == null || generated.has("errorCode")) throw new IOException("image_word_translation_failed");
+                JSONObject result = new JSONObject();
+                result.put("generatedCard", generated);
+                result.put("clickedWord", word);
+                result.put("clickedLanguage", clickedLanguage);
+                result.put("sentenceSource", payload.optString("sourceText", ""));
+                result.put("sentenceTranslation", payload.optString("translatedText", ""));
+                runOnUiThread(() -> {
+                    if (nativeEntryView != null) nativeEntryView.applyNativeData("imageWordDetail", result);
+                });
+            } catch (NativeRequestException error) {
+                JSONObject detail = new JSONObject();
+                try {
+                    detail.put("errorCode", error.errorCode);
+                    detail.put("status", error.status);
+                } catch (Exception ignored) { }
+                runOnUiThread(() -> {
+                    if (nativeEntryView != null) nativeEntryView.applyNativeData("imageWordDetailError", detail);
+                });
+            } catch (Exception ignored) {
+                runOnUiThread(() -> {
+                    if (nativeEntryView != null) nativeEntryView.applyNativeData("imageWordDetailError", new JSONObject());
+                });
+            }
+        }, "foxiesdeck-native-image-word-translate");
+        thread.start();
+    }
+
+    private void requestNativeImageWordAction(JSONObject payload) {
+        if (payload == null || nativeEntryOffline || nativeEntryView == null) return;
+        if (!"add".equals(payload.optString("action", ""))) return;
+        JSONObject generated = payload.optJSONObject("generatedCard");
+        if (generated == null) return;
+        Thread thread = new Thread(() -> {
+            try {
+                generated.put("idempotencyKey", "native-image-word-" + UUID.randomUUID());
+                JSONObject saved = postNativeJson(
+                        getNativeApiUrl("/api/cards/offline-create"),
+                        generated,
+                        8_000,
+                        15_000
+                );
+                if (saved == null || !"success".equals(saved.optString("status"))) {
+                    throw new IOException("image_word_add_failed");
+                }
+                runOnUiThread(() -> {
+                    if (nativeEntryView != null) {
+                        nativeEntryView.applyNativeData("imageWordAdded", saved);
+                        requestNativeEntryBootstrap();
+                    }
+                });
+            } catch (Exception ignored) {
+                runOnUiThread(() -> {
+                    if (nativeEntryView != null) nativeEntryView.applyNativeData("imageWordActionError", new JSONObject());
+                });
+            }
+        }, "foxiesdeck-native-image-word-action");
+        thread.start();
+    }
+
+    private void requestNativeImageTranslationAction(JSONObject payload) {
+        if (payload == null || nativeEntryOffline || nativeEntryView == null) return;
+        String action = payload.optString("action", "");
+        if (!("list".equals(action) || "save".equals(action) || "delete".equals(action))) return;
+        Thread thread = new Thread(() -> {
+            try {
+                JSONObject result = postNativeJson(
+                        getNativeApiUrl("/api/native-entry/image-translations"),
+                        payload,
+                        8_000,
+                        20_000
+                );
+                String responseType = "list".equals(action)
+                        ? "imageTranslationsList"
+                        : "save".equals(action) ? "imageTranslationSaved" : "imageTranslationDeleted";
+                runOnUiThread(() -> {
+                    if (nativeEntryView != null) nativeEntryView.applyNativeData(responseType, result);
+                });
+            } catch (Exception ignored) {
+                runOnUiThread(() -> {
+                    if (nativeEntryView != null) nativeEntryView.applyNativeData("imageTranslationActionError", new JSONObject());
+                });
+            }
+        }, "foxiesdeck-native-image-translation-action");
+        thread.start();
+    }
+
+    private static final class NativeRequestException extends IOException {
+        final int status;
+        final String errorCode;
+
+        NativeRequestException(int status, String errorCode) {
+            super("native_request_" + status + (errorCode == null || errorCode.isEmpty() ? "" : "_" + errorCode));
+            this.status = status;
+            this.errorCode = errorCode == null ? "" : errorCode;
+        }
+    }
+
+    private JSONObject postNativeJson(String endpointUrl, JSONObject payload, int connectTimeout, int readTimeout) throws Exception {
+        HttpURLConnection connection = null;
+        try {
+            URL endpoint = new URL(resolveNativeEntryPath(endpointUrl));
+            connection = (HttpURLConnection) endpoint.openConnection();
+            connection.setRequestMethod("POST");
+            connection.setConnectTimeout(connectTimeout);
+            connection.setReadTimeout(readTimeout);
+            connection.setUseCaches(false);
+            connection.setDoOutput(true);
+            connection.setRequestProperty("Accept", "application/json");
+            connection.setRequestProperty("Content-Type", "application/json");
+            String cookie = CookieManager.getInstance().getCookie(endpoint.getProtocol() + "://" + endpoint.getAuthority());
+            Log.d(NATIVE_ENTRY_LOG_TAG, "Native POST " + endpoint.getPath()
+                    + " cookiePresent=" + (cookie != null && !cookie.trim().isEmpty())
+                    + " cookieLength=" + (cookie == null ? 0 : cookie.length()));
+            if (cookie != null && !cookie.trim().isEmpty()) connection.setRequestProperty("Cookie", cookie);
+            byte[] body = payload.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            try (OutputStream output = connection.getOutputStream()) {
+                output.write(body);
+            }
+            int status = connection.getResponseCode();
+            StringBuilder responseBody = new StringBuilder();
+            java.io.InputStream input = status >= 200 && status < 400
+                    ? connection.getInputStream()
+                    : connection.getErrorStream();
+            if (input != null) {
+                try (BufferedReader reader = new BufferedReader(new InputStreamReader(input))) {
+                    String line;
+                    while ((line = reader.readLine()) != null) {
+                        responseBody.append(line);
+                        if (responseBody.length() > 140_000) break;
+                    }
+                }
+            }
+            String responsePreview = responseBody.toString();
+            String errorCode = "";
+            try {
+                errorCode = new JSONObject(responsePreview).optString("errorCode", "");
+            } catch (Exception ignored) { }
+            Log.d(NATIVE_ENTRY_LOG_TAG, "Native POST response " + endpoint.getPath()
+                    + " status=" + status
+                    + " bodyLength=" + responsePreview.length()
+                    + (errorCode.isEmpty() ? "" : " errorCode=" + errorCode));
+            if (status < 200 || status >= 300) throw new NativeRequestException(status, errorCode);
+            return new JSONObject(responseBody.toString());
+        } finally {
+            if (connection != null) connection.disconnect();
+        }
+    }
+
+    private JSONObject postNativeAuthJson(String endpointUrl, JSONObject payload) throws Exception {
+        HttpURLConnection connection = null;
+        URL endpoint = new URL(endpointUrl);
+        try {
+            connection = (HttpURLConnection) endpoint.openConnection();
+            connection.setRequestMethod("POST");
+            connection.setConnectTimeout(8_000);
+            connection.setReadTimeout(15_000);
+            connection.setUseCaches(false);
+            connection.setDoOutput(true);
+            connection.setRequestProperty("Accept", "application/json");
+            connection.setRequestProperty("Content-Type", "application/json");
+            String cookie = CookieManager.getInstance().getCookie(endpoint.getProtocol() + "://" + endpoint.getAuthority());
+            if (cookie != null && !cookie.trim().isEmpty()) connection.setRequestProperty("Cookie", cookie);
+            try (OutputStream output = connection.getOutputStream()) {
+                output.write(payload.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            }
+            int status = connection.getResponseCode();
+            persistNativeResponseCookies(endpoint, connection);
+            java.io.InputStream input = status >= 200 && status < 400
+                    ? connection.getInputStream()
+                    : connection.getErrorStream();
+            StringBuilder responseBody = new StringBuilder();
+            if (input != null) {
+                try (BufferedReader reader = new BufferedReader(new InputStreamReader(input))) {
+                    String line;
+                    while ((line = reader.readLine()) != null) {
+                        responseBody.append(line);
+                        if (responseBody.length() > 30_000) break;
+                    }
+                }
+            }
+            JSONObject result = new JSONObject(responseBody.length() == 0 ? "{}" : responseBody.toString());
+            result.put("_httpStatus", status);
+            return result;
+        } finally {
+            if (connection != null) connection.disconnect();
+        }
+    }
+
+    private void persistNativeResponseCookies(URL endpoint, HttpURLConnection connection) {
+        try {
+            java.util.List<String> cookies = connection.getHeaderFields().get("Set-Cookie");
+            if (cookies == null) return;
+            String origin = endpoint.getProtocol() + "://" + endpoint.getAuthority();
+            CookieManager cookieManager = CookieManager.getInstance();
+            for (String setCookie : cookies) {
+                if (setCookie == null || setCookie.trim().isEmpty()) continue;
+                cookieManager.setCookie(origin, setCookie.split(";", 2)[0]);
+            }
+            cookieManager.flush();
+        } catch (Exception ignored) {
+            // Auth cookies are best-effort here; the WebView can still refresh its session.
+        }
+    }
+
+    private String resolveNativeEntryPath(String endpointUrl) {
+        if (endpointUrl.startsWith("http://") || endpointUrl.startsWith("https://")) return endpointUrl;
+        Uri launchUri = Uri.parse(getString(R.string.launchUrl));
+        return new Uri.Builder()
+                .scheme(launchUri.getScheme())
+                .encodedAuthority(launchUri.getEncodedAuthority())
+                .path(endpointUrl.startsWith("/") ? endpointUrl : "/" + endpointUrl)
+                .build()
+                .toString();
+    }
+
+    private String getNativeApiUrl(String path) {
+        Uri launchUri = Uri.parse(getString(R.string.launchUrl));
+        return new Uri.Builder()
+                .scheme(launchUri.getScheme())
+                .encodedAuthority(launchUri.getEncodedAuthority())
+                .path(path)
+                .build()
+                .toString();
+    }
+
+    private void removeFirstNativeEntryMutation() {
+        try {
+            JSONArray pending = new JSONArray(getSharedPreferences(NATIVE_ENTRY_PREFERENCES, MODE_PRIVATE)
+                    .getString(NATIVE_ENTRY_PENDING_MUTATIONS, "[]"));
+            JSONArray remaining = new JSONArray();
+            for (int index = 1; index < pending.length(); index++) remaining.put(pending.opt(index));
+            getSharedPreferences(NATIVE_ENTRY_PREFERENCES, MODE_PRIVATE)
+                    .edit()
+                    .putString(NATIVE_ENTRY_PENDING_MUTATIONS, remaining.toString())
+                    .apply();
+        } catch (Exception ignored) {
+            // Leave the queue untouched when it cannot be decoded.
+        }
+    }
+
+    private String getNativeEntryMutationUrl() {
+        Uri launchUri = Uri.parse(getString(R.string.launchUrl));
+        return new Uri.Builder()
+                .scheme(launchUri.getScheme())
+                .encodedAuthority(launchUri.getEncodedAuthority())
+                .path("/api/native-entry/mutate")
+                .build()
+                .toString();
+    }
+
+    private String getNativeEntryDataUrl(String type, String language) {
+        return getNativeEntryDataUrl(type, language, null);
+    }
+
+    private String getNativeEntryDataUrl(String type, String language, String mode) {
+        Uri launchUri = Uri.parse(getString(R.string.launchUrl));
+        Uri.Builder builder = new Uri.Builder()
+                .scheme(launchUri.getScheme())
+                .encodedAuthority(launchUri.getEncodedAuthority())
+                .path("/api/native-entry/" + type)
+                .appendQueryParameter("language", language == null ? "en" : language);
+        if (mode != null) builder.appendQueryParameter("mode", mode);
+        return builder.build().toString();
     }
 
     private String resolveNativeEntryInitialState() {
@@ -380,6 +1626,10 @@ public class LauncherActivity extends Activity {
 
             @Override
             public void onOnboardingComplete(String uiLocale, String learningLanguage, int profilePictureIndex) {
+                if (nativeEntryView != null && nativeEntryView.isAuthenticated()) {
+                    requestNativeOnboarding(uiLocale, learningLanguage, profilePictureIndex);
+                    return;
+                }
                 setNativeEntryState("auth");
                 if (nativeEntryView != null) {
                     nativeEntryView.setOnboardingStep(2);
@@ -415,7 +1665,11 @@ public class LauncherActivity extends Activity {
                         + "window.__foxiesDeckNativeStartGoogleAuth("
                         + (register ? "true" : "false") + ","
                         + quoteForJavaScript(nextPath) + ");})();";
-                dispatchNativeEntryScript(script, true);
+                // Keep intro/onboarding/auth native while the browser handles
+                // Google. The trusted remote WebView stays hidden underneath
+                // and receives the callback without exposing its WebView auth
+                // gateway or intro screen.
+                dispatchNativeGoogleAuthScript(script);
             }
 
             @Override
@@ -450,10 +1704,12 @@ public class LauncherActivity extends Activity {
                     payload.put("password", password == null ? "" : password);
                     payload.put("consent", consentAccepted ? "on" : "");
                     payload.put("next", nextPath == null ? "/" : nextPath);
-                    String script = "(function(){if(typeof window.__foxiesDeckNativeSubmitEmailAuth==='function')"
-                            + "window.__foxiesDeckNativeSubmitEmailAuth("
-                            + quoteForJavaScript(payload.toString()) + ");})();";
-                    dispatchNativeEntryScript(script, true);
+                    if (register && nativeEntryView != null && nativeEntryView.hasOnboardingPreferences()) {
+                        payload.put("onboardingUi", nativeEntryView.getSelectedNativeLanguage());
+                        payload.put("learningLanguage", nativeEntryView.getSelectedLearningLanguage());
+                        payload.put("profilePictureIndex", nativeEntryView.getSelectedProfilePicture());
+                    }
+                    requestNativeEmailAuth(payload);
                 } catch (Exception ignored) {
                     if (nativeEntryView != null) nativeEntryView.showAuthError("Authentication failed.");
                 }
@@ -462,13 +1718,85 @@ public class LauncherActivity extends Activity {
             @Override
             public void onNativeIntent(String intent, JSONObject payload) {
                 if (intent == null || !intent.matches("[A-Za-z][A-Za-z0-9_-]{1,48}")) return;
-                String serializedPayload = payload == null ? "null" : payload.toString();
-                if (serializedPayload.length() > 4_000) serializedPayload = "null";
-                String script = "(function(){if(typeof window.__foxiesDeckNativeOpenIntent==='function')"
-                        + "window.__foxiesDeckNativeOpenIntent("
-                        + quoteForJavaScript(intent) + ","
-                        + serializedPayload + ");})();";
-                dispatchNativeEntryScript(script, true);
+                if (nativeEntryView != null && nativeEntryView.handleLocalIntent(intent, payload)) return;
+
+                String remotePath = getNativeRemotePath(intent, payload);
+                if (remotePath != null) {
+                    navigateRemoteToPath(remotePath);
+                }
+            }
+
+            @Override
+            public void onNativeMutation(JSONObject payload) {
+                if (payload == null || !payload.has("operation")) return;
+                try {
+                    payload.put("mutationId", UUID.randomUUID().toString());
+                    if (nativeEntryView != null) {
+                        nativeEntryView.applyOptimisticMutation(payload);
+                        nativeEntryLastContext = nativeEntryView.getContextSnapshot();
+                        getSharedPreferences(NATIVE_ENTRY_PREFERENCES, MODE_PRIVATE)
+                                .edit()
+                                .putString(NATIVE_ENTRY_CONTEXT, nativeEntryLastContext)
+                                .apply();
+                    }
+                    enqueueNativeEntryMutation(payload);
+                } catch (Exception ignored) {
+                    // A failed local queue write must not interrupt the native flow.
+                }
+            }
+
+            @Override
+            public void onNativeDataRequest(String type) {
+                requestNativeEntryData(type);
+            }
+
+            @Override
+            public void onNativeCustomCard(JSONObject payload) {
+                if (payload != null && "save".equals(payload.optString("action"))) {
+                    requestNativeCustomCardSave(payload);
+                } else {
+                    requestNativeCustomCard(payload);
+                }
+            }
+
+            @Override
+            public void onNativeGemConversion(JSONObject payload) {
+                requestNativeGemConversion(payload);
+            }
+
+            @Override
+            public void onNativeProfileMutation(JSONObject payload) {
+                requestNativeProfileMutation(payload);
+            }
+
+            @Override
+            public void onNativePurchase(String productId, JSONObject purchaseResult) {
+                requestNativePurchaseVerification(productId, purchaseResult);
+            }
+
+            @Override
+            public void onNativeImageTranslate(JSONObject payload) {
+                requestNativeImageTranslate(payload);
+            }
+
+            @Override
+            public void onNativeImageWordTranslate(JSONObject payload) {
+                requestNativeImageWordTranslate(payload);
+            }
+
+            @Override
+            public void onNativeImageWordAction(JSONObject payload) {
+                requestNativeImageWordAction(payload);
+            }
+
+            @Override
+            public void onNativeImageTranslationAction(JSONObject payload) {
+                requestNativeImageTranslationAction(payload);
+            }
+
+            @Override
+            public void onNativeMissionClaim(String missionId) {
+                requestNativeMissionClaim(missionId);
             }
 
             @Override
@@ -592,6 +1920,7 @@ public class LauncherActivity extends Activity {
     private void initializeWebView(boolean asyncStartupReady) {
         if (webView != null || isFinishing()) return;
 
+        Trace.beginSection("FD:LauncherActivity.initializeWebView");
         nativeWebViewInitStartedAtMs = SystemClock.elapsedRealtime();
         logNativeStartupStage(asyncStartupReady
                 ? "webview_startup_ready"
@@ -600,6 +1929,7 @@ public class LauncherActivity extends Activity {
         logNativeStartupStage("webview_init_started");
         logNativeStartupStage("webview_instance_preheat_started");
 
+        Trace.beginSection("FD:WebView.preconnectAndClient");
         NativeWebViewStartup.preconnectAfterStartup(this, getString(R.string.launchUrl));
 
         NativeMediaStore mediaStore = new NativeMediaStore(this);
@@ -607,7 +1937,8 @@ public class LauncherActivity extends Activity {
                 this,
                 mediaStore,
                 this::handleNativePageStarted,
-                this::handleNativePageCommitVisible
+                this::handleNativePageCommitVisible,
+                this::handleNativePageFinished
         );
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             // Workbox requests run through WebView's ServiceWorkerController,
@@ -617,8 +1948,18 @@ public class LauncherActivity extends Activity {
                     mediaWebViewClient.createServiceWorkerClient()
             );
         }
+        Trace.endSection();
 
+        Trace.beginSection("FD:new WebView");
+        if (vitePocMode && vitePocCdpEnabled) {
+            // The profiling APK has a separate application ID and never ships
+            // to production. Remote debugging is deliberately enabled only
+            // for explicitly requested PoC diagnostic launches.
+            WebView.setWebContentsDebuggingEnabled(true);
+        }
         webView = new WebView(this);
+        Trace.endSection();
+        Trace.beginSection("FD:WebView.settingsAndClients");
         mediaWebViewClient.attachWebView(webView);
         WebSettings settings = webView.getSettings();
         settings.setJavaScriptEnabled(true);
@@ -700,6 +2041,8 @@ public class LauncherActivity extends Activity {
 
         webView.setWebViewClient(mediaWebViewClient);
 
+        Trace.endSection();
+        Trace.beginSection("FD:WebView.javascriptBridges");
         billingBridge = new NativeBillingBridge(this);
         webView.addJavascriptInterface(billingBridge, "FoxiesDeckNativeBilling");
         textToSpeechBridge = new NativeTextToSpeechBridge(this, webView);
@@ -708,7 +2051,9 @@ public class LauncherActivity extends Activity {
         webView.addJavascriptInterface(vibrationBridge, "FoxiesDeckNativeVibration");
         webView.addJavascriptInterface(nativeLoadingBridge, "FoxiesDeckNativeLoading");
         webView.addJavascriptInterface(nativeEntryBridge, "FoxiesDeckNativeEntry");
+        Trace.endSection();
 
+        Trace.beginSection("FD:WebView.attachToWindow");
         contentRoot.addView(
                 webView,
                 0,
@@ -719,11 +2064,12 @@ public class LauncherActivity extends Activity {
         );
         nativeWebViewSetupFinishedAtMs = SystemClock.elapsedRealtime();
         logNativeStartupStage("webview_setup_finished");
+        Trace.endSection();
 
-        // Reuse the already-created WebView for the local native gateway. A
-        // second WebView doubles Chromium startup work and can trigger an
-        // input-timeout/ANR on cold Android launches. The same surface is
-        // moved back to contentRoot when the remote app is ready.
+        // The native entry surface owns a small local WebView while this
+        // trusted WebView remains alive underneath it. This is required for
+        // OAuth PKCE state and the native callback bridge to survive the
+        // native intro/auth surface.
         showNativeEntrySurface(webView);
 
         // The app must never wait for Play Core. The native loader can remain
@@ -735,6 +2081,7 @@ public class LauncherActivity extends Activity {
         // allowlisted; a slow analytics SDK cannot extend the loader window.
         contentRoot.post(() -> NativeMetaAnalytics.initialize(getApplication()));
         contentRoot.post(this::checkForImmediateUpdate);
+        Trace.endSection();
     }
 
     private void initializeWebViewWithoutAsyncStartup() {
@@ -759,6 +2106,42 @@ public class LauncherActivity extends Activity {
         }
         if (nativeLoadingView != null) {
             nativeLoadingView.setLoadingState(displayStatus, progressPercent);
+            if (vitePocMode) {
+                nativeLoadingView.setLoadingDetail(getVitePocLoadingDetail(progressPercent));
+            } else {
+                nativeLoadingView.setLoadingDetail("");
+            }
+        }
+    }
+
+    private String getVitePocLoadingDetail(int progressPercent) {
+        switch (progressPercent) {
+            case 8:
+                return "Android uygulaması ve yerel açılış ekranı hazırlanıyor.\n"
+                        + "Vite/React henüz başlamadı.";
+            case 24:
+                if (nativeWebViewInitStartedAtMs > 0L) {
+                    return "WebView sağlayıcısı hazır; WebView örneği, ayarlar ve yerel dosya köprüsü kuruluyor.";
+                }
+                return "Android WebView sağlayıcısının arka plan ve UI başlangıcı bekleniyor.\n"
+                        + "Hazır olmadan WebView oluşturulamıyor.";
+            case 48:
+                return "WebView ve yerel dosya köprüsü kuruldu.\n"
+                        + "Vite arayüzü APK'den açılacak; Vercel Next ekranı indirilmiyor.";
+            case 60:
+                return "APK'deki index.html ve CSS/JavaScript WebView'e veriliyor.\n"
+                        + "Yerel React bundle'ının okunup çalıştırılması bekleniyor.";
+            case 68:
+                return "React root ile Auth, Theme ve Subscription provider'ları kuruluyor.\n"
+                        + "Supabase Auth oturum durumu kontrol ediliyor.";
+            case 88:
+                return "React ekranının etkileşime hazır sinyali bekleniyor.\n"
+                        + "Sinyal gelir gelmez loader kapanacak.";
+            case 100:
+                return "React ekranı etkileşime hazır.\n"
+                        + "Native loader hemen kapatılıyor.";
+            default:
+                return "Yerel React/Vite ekranının hazırlanması bekleniyor.";
         }
     }
 
@@ -776,10 +2159,16 @@ public class LauncherActivity extends Activity {
         }
     }
 
-    private void handleNativePageCommitVisible() {
+    private void handleNativePageCommitVisible(String url, long callbackElapsedRealtimeMs) {
+        logNativeWebViewCallback("on_page_commit_visible", url, callbackElapsedRealtimeMs);
+        // A history back navigation can commit a cached root document without
+        // producing a useful page-finished callback. Check here as well so the
+        // native landing is restored before the remote root can remain visible.
+        maybeRestoreNativeEntryForRoot();
+        maybeReleasePendingRemoteNavigation();
         nativeLoadingPageCommitted = true;
         if (nativeFirstPageCommitAtMs == 0L) {
-            nativeFirstPageCommitAtMs = SystemClock.elapsedRealtime();
+            nativeFirstPageCommitAtMs = callbackElapsedRealtimeMs;
         }
         logNativeStartupStage("first_page_commit");
         captureNativeWebNavigationTiming();
@@ -800,6 +2189,7 @@ public class LauncherActivity extends Activity {
         maybeHideNativeLaunchOverlay();
         suppressWebBootstrapOverlay();
         if (webView != null) {
+            nativeLoadingTestHandler.postDelayed(this::flushNativeEntryScriptAfterRelease, 250L);
             webView.postDelayed(() -> {
                 if (nativeLoadingPageCommitted && !nativeLoadingCardsReceived) {
                     nativeLoadingCardsReceived = true;
@@ -809,11 +2199,91 @@ public class LauncherActivity extends Activity {
         }
     }
 
-    private void handleNativePageStarted() {
+    private void handleNativePageStarted(String url, long callbackElapsedRealtimeMs) {
+        logNativeWebViewCallback("on_page_started", url, callbackElapsedRealtimeMs);
         if (nativePageStartedAtMs == 0L) {
-            nativePageStartedAtMs = SystemClock.elapsedRealtime();
+            nativePageStartedAtMs = callbackElapsedRealtimeMs;
         }
         logNativeStartupStage("page_started");
+        maybeRestoreNativeEntryForRoot();
+    }
+
+    private void handleNativePageFinished(String url, long callbackElapsedRealtimeMs) {
+        logNativeWebViewCallback("on_page_finished", url, callbackElapsedRealtimeMs);
+        maybeRestoreNativeEntryForRoot();
+        maybeReleasePendingRemoteNavigation();
+    }
+
+    private void logNativeWebViewCallback(
+            String callback,
+            String url,
+            long callbackElapsedRealtimeMs
+    ) {
+        if (!nativeLoadingDiagnosticsEnabled) return;
+
+        long handlerElapsedRealtimeMs = SystemClock.elapsedRealtime();
+        Uri parsedUrl = Uri.parse(url == null ? "" : url);
+        String scheme = parsedUrl.getScheme();
+        String host = parsedUrl.getAuthority();
+        String path = parsedUrl.getPath();
+        String safeUrl;
+        if ("about".equalsIgnoreCase(scheme)) {
+            safeUrl = "about:" + (path == null ? "" : path);
+        } else {
+            safeUrl = (scheme == null ? "" : scheme + ":")
+                    + (host == null ? "" : "//" + host)
+                    + (path == null ? "" : path);
+        }
+        Log.i(
+                NATIVE_STARTUP_LOG_TAG,
+                "stage=webview_" + callback + "_callback"
+                        + " callback_elapsed_ms=" + Math.max(0L, callbackElapsedRealtimeMs - nativeLaunchStartedAtMs)
+                        + " handler_elapsed_ms=" + Math.max(0L, handlerElapsedRealtimeMs - nativeLaunchStartedAtMs)
+                        + " post_dispatch_delay_ms=" + Math.max(0L, handlerElapsedRealtimeMs - callbackElapsedRealtimeMs)
+                        + " process_elapsed_ms=" + Math.max(
+                                0L,
+                                callbackElapsedRealtimeMs - NativeWebViewStartup.getProcessStartedAtElapsedRealtimeMs()
+                        )
+                        + " url=" + safeUrl
+        );
+    }
+
+    /**
+     * The remote WebView is kept alive underneath the local landing surface.
+     * When a remote page navigates back to the root route (for example through
+     * Android Back), restore the local landing as soon as the root navigation
+     * is committed instead of waiting for the remote root React tree to paint.
+     * This also keeps a stale remote landing frame from becoming visible.
+     */
+    private void maybeRestoreNativeEntryForRoot() {
+        if (nativeLoadingTestMode
+                || nativeEntryOffline
+                || nativeEntryVisible
+                || webView == null
+                || !isNativeEntryEnabled()
+                || nativeEntryOriginalLandingRequested
+                || nativeEntryOriginalLandingReady
+                || nativeEntryTransitionInFlight) return;
+
+        String url = webView.getUrl();
+        if (url == null) return;
+
+        Uri parsed;
+        try {
+            parsed = Uri.parse(url);
+        } catch (RuntimeException ignored) {
+            return;
+        }
+
+        if (!isTrustedOrigin(parsed) || !"/".equals(parsed.getPath())) return;
+        if (nativeEntryLastContext != null) {
+            try {
+                if (new JSONObject(nativeEntryLastContext).optBoolean("authenticated", false)) return;
+            } catch (Exception ignored) {
+                // The next bridge context update remains authoritative.
+            }
+        }
+        showNativeEntrySurface(webView);
     }
 
     private void captureNativeWebNavigationTiming() {
@@ -893,6 +2363,10 @@ public class LauncherActivity extends Activity {
     }
 
     private void maybeHideNativeLaunchOverlay() {
+        // In the Vite PoC, only the real React screen's measured interactive
+        // milestone may release the native loader. Legacy remote-shell signals
+        // must not cause an early handoff or hide part of the Vite startup.
+        if (vitePocMode) return;
         if (nativeEntryVisible) return;
         if (nativeLoadingPageCommitted
                 && nativeLoadingCardsReceived
@@ -1042,6 +2516,64 @@ public class LauncherActivity extends Activity {
         }
     }
 
+    private static String startupSpan(String name, long startAtMs, long endAtMs) {
+        if (startAtMs <= 0L || endAtMs < startAtMs) return name + "_ms=unavailable";
+        return name + "_ms=" + (endAtMs - startAtMs);
+    }
+
+    private void logVitePocStartupProfile() {
+        if (!vitePocMode || !nativeLoadingDiagnosticsEnabled || vitePocStartupProfileLogged) return;
+        if (nativeStartupCompletedAtMs <= 0L) return;
+        vitePocStartupProfileLogged = true;
+
+        long firstContentFrameAtMs = vitePocScreenFirstDrawAtMs > 0L
+                ? vitePocScreenFirstDrawAtMs
+                : vitePocFirstContentfulPaintAtMs;
+        long processStartedAtMs = NativeWebViewStartup.getProcessStartedAtElapsedRealtimeMs();
+        long applicationCreatedAtMs = NativeWebViewStartup.getApplicationCreatedAtElapsedRealtimeMs();
+        long backgroundStartupReadyAtMs = NativeWebViewStartup.getBackgroundStartupReadyAtElapsedRealtimeMs();
+        long uiStartupReadyAtMs = NativeWebViewStartup.getUiStartupReadyAtElapsedRealtimeMs();
+        String profile = "stage=vite_poc_startup_profile"
+                + " elapsed_ms=" + Math.max(0L, nativeStartupCompletedAtMs - nativeLaunchStartedAtMs)
+                + " " + startupSpan("process_to_application_create", processStartedAtMs, applicationCreatedAtMs)
+                + " " + startupSpan("application_create_to_activity", applicationCreatedAtMs, nativeLaunchStartedAtMs)
+                + " " + startupSpan("process_to_activity", processStartedAtMs, nativeLaunchStartedAtMs)
+                + " " + startupSpan("activity_to_native_loader_draw", nativeLaunchStartedAtMs, nativeLoadingFirstDrawAtMs)
+                + " " + startupSpan("activity_to_native_loader_frame", nativeLaunchStartedAtMs, nativeLoadingFirstFrameAtMs)
+                + " " + startupSpan("process_to_native_loader_frame", processStartedAtMs, nativeLoadingFirstFrameAtMs)
+                + " " + startupSpan("process_to_background_webview_ready", processStartedAtMs, backgroundStartupReadyAtMs)
+                + " " + startupSpan("process_to_webview_ui_ready", processStartedAtMs, uiStartupReadyAtMs)
+                + " " + startupSpan("loader_frame_to_webview_init_request", nativeLoadingFirstFrameAtMs, vitePocWebViewStartupRequestedAtMs)
+                + " " + startupSpan("loader_frame_to_webview_init", nativeLoadingFirstFrameAtMs, nativeWebViewInitStartedAtMs)
+                + " " + startupSpan("webview_create_and_setup", nativeWebViewInitStartedAtMs, nativeWebViewSetupFinishedAtMs)
+                + " " + startupSpan("document_start_to_page_started", nativeDocumentLoadStartedAtMs, nativePageStartedAtMs)
+                + " " + startupSpan("page_started_to_commit", nativePageStartedAtMs, nativeFirstPageCommitAtMs)
+                + " " + startupSpan("page_commit_to_vite_bundle", nativeFirstPageCommitAtMs, vitePocBundleEntryAtMs)
+                + " " + startupSpan("bundle_to_first_contentful_paint", vitePocBundleEntryAtMs, vitePocFirstContentfulPaintAtMs)
+                + " " + startupSpan("first_contentful_paint_to_react_commit", vitePocFirstContentfulPaintAtMs, vitePocReactDomCommittedAtMs)
+                + " " + startupSpan("react_dom_commit_to_screen_draw", vitePocReactDomCommittedAtMs, vitePocScreenFirstDrawAtMs)
+                + " " + startupSpan("screen_draw_to_interactive", vitePocScreenFirstDrawAtMs, vitePocScreenInteractiveAtMs)
+                + " " + startupSpan("activity_to_react_first_draw", nativeLaunchStartedAtMs, firstContentFrameAtMs)
+                + " " + startupSpan("activity_to_react_interactive", nativeLaunchStartedAtMs, vitePocScreenInteractiveAtMs)
+                + " " + startupSpan("process_to_react_interactive", processStartedAtMs, vitePocScreenInteractiveAtMs)
+                + " " + startupSpan("interactive_to_loader_handoff", vitePocScreenInteractiveAtMs, vitePocOverlayHideRequestedAtMs)
+                + " " + startupSpan("loader_handoff_fade", vitePocOverlayHideRequestedAtMs, nativeStartupCompletedAtMs)
+                + " " + startupSpan("activity_to_react_visible", nativeLaunchStartedAtMs, nativeStartupCompletedAtMs);
+        Log.i(NATIVE_STARTUP_LOG_TAG, profile);
+    }
+
+    private void finishVitePocHandoffOnReactReady() {
+        if (!vitePocMode || vitePocHandoffCompleted || webView == null
+                || nativeLaunchOverlay == null || nativeLoadingView == null || isFinishing()) return;
+
+        // The React interactive milestone is the PoC handoff condition.
+        // Do not gate the native loader on a later WebView compositor callback.
+        vitePocHandoffCompleted = true;
+        logNativeStartupStage("vite_poc_react_ready_handoff");
+        setNativeLoadingState("Cards are ready to play!", 100);
+        hideNativeLaunchOverlay();
+    }
+
     private static String newUtcTimestamp() {
         SimpleDateFormat format = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US);
         format.setTimeZone(TimeZone.getTimeZone("UTC"));
@@ -1083,6 +2615,125 @@ public class LauncherActivity extends Activity {
         public void logStage(String stage) {
             if (stage == null || !stage.matches("[a-z0-9_.-]{1,80}")) return;
             logNativeStartupStage("web_" + stage);
+        }
+
+        @JavascriptInterface
+        public void reportVitePocMilestone(String name, int javascriptElapsedMs) {
+            if (!vitePocMode || name == null || !name.matches("[a-z0-9_.-]{1,64}")) return;
+            long elapsed = Math.max(0L, SystemClock.elapsedRealtime() - nativeLaunchStartedAtMs);
+            if (nativeLoadingDiagnosticsEnabled) {
+                Log.i(
+                        NATIVE_STARTUP_LOG_TAG,
+                        "stage=vite_poc_milestone name=" + name
+                                + " elapsed_ms=" + elapsed
+                                + " javascript_elapsed_ms=" + Math.max(0, javascriptElapsedMs)
+                );
+            }
+
+            if ("bundle_entry".equals(name)) vitePocBundleEntryAtMs = nativeLaunchStartedAtMs + elapsed;
+            else if ("first_contentful_paint".equals(name)) vitePocFirstContentfulPaintAtMs = nativeLaunchStartedAtMs + elapsed;
+            else if ("react_dom_committed".equals(name)) vitePocReactDomCommittedAtMs = nativeLaunchStartedAtMs + elapsed;
+            else if ("screen_first_draw".equals(name)) {
+                vitePocScreenFirstDrawAtMs = nativeLaunchStartedAtMs + elapsed;
+                runOnUiThread(() -> setNativeLoadingState("Opening the welcome gate!", 88));
+            } else if ("screen_interactive".equals(name)) {
+                vitePocScreenInteractiveAtMs = nativeLaunchStartedAtMs + elapsed;
+                runOnUiThread(() -> {
+                    if (nativeLoadingView != null) {
+                        nativeLoadingView.setLoadingDetail(
+                                "React ekranı etkileşime hazır.\n"
+                                        + "Native loader hemen kapatılıyor."
+                        );
+                    }
+                    finishVitePocHandoffOnReactReady();
+                });
+            }
+        }
+
+        @JavascriptInterface
+        public void reportVitePocDiagnostics(String payload) {
+            if (!vitePocMode || !nativeLoadingDiagnosticsEnabled || !vitePocDetailedProfileEnabled
+                    || payload == null || payload.length() > 16_000) return;
+            try {
+                JSONObject input = new JSONObject(payload);
+                JSONObject safe = new JSONObject();
+                copyNumericFields(input.optJSONObject("navigation"), safe, "navigation",
+                        new String[]{"domInteractive", "domContentLoaded", "loadEventEnd", "responseStart", "responseEnd"});
+                copyNumericFields(input.optJSONObject("paint"), safe, "paint",
+                        new String[]{"firstPaint", "firstContentfulPaint"});
+
+                JSONArray resources = input.optJSONArray("resources");
+                JSONArray safeResources = new JSONArray();
+                if (resources != null) {
+                    for (int index = 0; index < Math.min(resources.length(), 40); index++) {
+                        JSONObject resource = resources.optJSONObject(index);
+                        if (resource == null) continue;
+                        String path = resource.optString("path", "");
+                        if (!path.matches("/[a-zA-Z0-9_./-]{1,180}")) path = "[redacted]";
+                        JSONObject safeResource = new JSONObject();
+                        safeResource.put("path", path);
+                        copyNumber(resource, safeResource, "duration");
+                        copyNumber(resource, safeResource, "transferSize");
+                        copyNumber(resource, safeResource, "encodedBodySize");
+                        copyNumber(resource, safeResource, "decodedBodySize");
+                        safeResource.put("initiatorType", resource.optString("initiatorType", "").replaceAll("[^a-zA-Z0-9_-]", ""));
+                        safeResources.put(safeResource);
+                    }
+                }
+                safe.put("resources", safeResources);
+
+                JSONArray longTasks = input.optJSONArray("longTasks");
+                JSONArray safeLongTasks = new JSONArray();
+                if (longTasks != null) {
+                    for (int index = 0; index < Math.min(longTasks.length(), 30); index++) {
+                        JSONObject task = longTasks.optJSONObject(index);
+                        if (task == null) continue;
+                        JSONObject safeTask = new JSONObject();
+                        copyNumber(task, safeTask, "startTime");
+                        copyNumber(task, safeTask, "duration");
+                        safeLongTasks.put(safeTask);
+                    }
+                }
+                safe.put("longTasks", safeLongTasks);
+
+                JSONArray profiles = input.optJSONArray("reactProfiles");
+                JSONArray safeProfiles = new JSONArray();
+                if (profiles != null) {
+                    for (int index = 0; index < Math.min(profiles.length(), 40); index++) {
+                        JSONObject profile = profiles.optJSONObject(index);
+                        if (profile == null) continue;
+                        JSONObject safeProfile = new JSONObject();
+                        safeProfile.put("id", profile.optString("id", "").replaceAll("[^a-zA-Z0-9_.-]", ""));
+                        safeProfile.put("phase", profile.optString("phase", "").replaceAll("[^a-zA-Z0-9_-]", ""));
+                        copyNumber(profile, safeProfile, "actualDuration");
+                        copyNumber(profile, safeProfile, "baseDuration");
+                        copyNumber(profile, safeProfile, "startTime");
+                        copyNumber(profile, safeProfile, "commitTime");
+                        safeProfiles.put(safeProfile);
+                    }
+                }
+                safe.put("reactProfiles", safeProfiles);
+                Log.i(NATIVE_STARTUP_LOG_TAG, "stage=vite_poc_diagnostics elapsed_ms="
+                        + Math.max(0L, SystemClock.elapsedRealtime() - nativeLaunchStartedAtMs)
+                        + " data=" + safe);
+            } catch (Exception ignored) {
+                Log.w(NATIVE_STARTUP_LOG_TAG, "stage=vite_poc_diagnostics_invalid");
+            }
+        }
+
+        private void copyNumericFields(JSONObject source, JSONObject target, String targetKey, String[] keys) throws Exception {
+            if (source == null) return;
+            JSONObject safe = new JSONObject();
+            for (String key : keys) copyNumber(source, safe, key);
+            target.put(targetKey, safe);
+        }
+
+        private void copyNumber(JSONObject source, JSONObject target, String key) throws Exception {
+            if (source == null || !source.has(key) || source.isNull(key)) return;
+            double value = source.optDouble(key, Double.NaN);
+            if (Double.isFinite(value) && value >= 0d && value <= 300_000d) {
+                target.put(key, value);
+            }
         }
 
         @JavascriptInterface
@@ -1253,26 +2904,70 @@ public class LauncherActivity extends Activity {
                     .apply();
 
             runOnUiThread(() -> {
-                if (nativeEntryView == null || payload.equals(nativeEntryLastContext)) return;
-                nativeEntryLastContext = payload;
-                nativeEntryView.setContextSnapshot(payload);
+                boolean contextChanged = !payload.equals(nativeEntryLastContext);
+                if (contextChanged) nativeEntryLastContext = payload;
+                if (nativeEntryView != null && contextChanged) {
+                    nativeEntryView.setContextSnapshot(payload);
+                }
 
                 boolean authenticated = snapshot.optBoolean("authenticated", false);
                 boolean mobileTutorial = snapshot.optBoolean("mobileTutorial", false);
                 boolean onboardingCompleted = snapshot.optBoolean("onboardingCompleted", false);
-                if (authenticated && (mobileTutorial || !onboardingCompleted)) {
-                    nativeEntryReleaseRequested = true;
-                    releaseNativeEntryToWeb();
+                boolean nativeSurfaceAllowed = snapshot.optBoolean("nativeSurfaceAllowed", true);
+                if (!nativeSurfaceAllowed) {
+                    if (nativeEntryView != null) {
+                        nativeEntryReleaseRequested = true;
+                        releaseNativeEntryToWeb();
+                    }
+                    return;
+                }
+                if (authenticated && !onboardingCompleted) {
+                    nativeEntryOriginalLandingRequested = false;
+                    nativeEntryOriginalLandingReady = false;
+                    nativeEntryTransitionInFlight = false;
+                    nativeEntryPendingRemotePath = null;
+                    if (nativeEntryView != null) {
+                        setNativeEntryState("onboarding");
+                        setNativeEntryRegistrationFlow(true);
+                        nativeEntryView.showOnboarding();
+                    }
                     return;
                 }
 
                 if (authenticated) {
+                    if (nativeEntryOriginalLandingReady || nativeEntryReleaseRequested) {
+                        // The authoritative WebView landing is already ready
+                        // (or is in the handoff). Do not repaint the temporary
+                        // native surface from a late leaderboard/inventory
+                        // context update and lose the captured handoff state.
+                        return;
+                    }
                     setNativeEntryState("landing");
-                    nativeEntryView.showLanding();
+                    if (nativeEntryView != null) {
+                        nativeEntryView.showLanding();
+                    } else if (isNativeLaunchDocument()
+                            && isNativeEntryEnabled() && webView != null && contentRoot != null
+                            && !nativeEntryOffline) {
+                        showNativeEntrySurface(webView);
+                    }
+                    ensureOriginalWebLanding();
                 } else if ("landing".equals(nativeEntryState)) {
+                    nativeEntryOriginalLandingRequested = false;
+                    nativeEntryOriginalLandingReady = false;
+                    nativeEntryTransitionInFlight = false;
+                    nativeEntryPendingRemotePath = null;
                     setNativeEntryState("intro");
                     setNativeEntryRegistrationFlow(false);
-                    nativeEntryView.showIntro();
+                    if (nativeEntryView != null) {
+                        nativeEntryView.showIntro();
+                    } else if (isNativeEntryEnabled()
+                            && webView != null
+                            && contentRoot != null
+                            && !nativeEntryOffline
+                            && (isOriginalWebLandingDocument() || isNativeLaunchDocument())) {
+                        showNativeEntrySurface(webView);
+                        if (nativeEntryView != null) nativeEntryView.showIntro();
+                    }
                 }
             });
         }
@@ -1282,16 +2977,73 @@ public class LauncherActivity extends Activity {
             runOnUiThread(() -> {
                 nativeEntryWebReady = true;
                 logNativeStartupStage("native_entry_ready");
-                releaseNativeEntryToWeb();
                 flushNativeEntryScript();
             });
+        }
+
+        @JavascriptInterface
+        public boolean openGoogleAuthUrl(String serializedUrl) {
+            if (serializedUrl == null || serializedUrl.length() > 8_000) return false;
+
+            final Uri authUrl;
+            try {
+                authUrl = Uri.parse(serializedUrl);
+            } catch (RuntimeException ignored) {
+                return false;
+            }
+
+            if (!isTrustedGoogleAuthUrl(authUrl)) return false;
+
+            Intent intent = new Intent(Intent.ACTION_VIEW, authUrl);
+            intent.addCategory(Intent.CATEGORY_BROWSABLE);
+            if (intent.resolveActivity(getPackageManager()) == null) return false;
+
+            runOnUiThread(() -> {
+                try {
+                    startActivity(intent);
+                } catch (RuntimeException ignored) {
+                    // The JavaScript fallback can still try the WebView
+                    // navigation if Android rejects this handoff.
+                }
+            });
+            return true;
         }
 
         @JavascriptInterface
         public void reportWebBridgeReady() {
             runOnUiThread(() -> {
                 nativeEntryWebBridgeReady = true;
+                flushNativeGoogleAuthScript();
                 flushNativeEntryScript();
+            });
+        }
+
+        @JavascriptInterface
+        public void reportWebLandingReady() {
+            runOnUiThread(() -> {
+                if (!isOriginalWebLandingDocument()
+                        || nativeEntryOffline
+                        || nativeEntryView == null
+                        || !nativeEntryView.isAuthenticated()
+                        || !"landing".equals(nativeEntryState)
+                        || nativeEntryReleaseRequested
+                        || (nativeEntryOriginalLandingReady && nativeEntryTransitionInFlight)) return;
+
+                nativeEntryOriginalLandingRequested = true;
+                nativeEntryOriginalLandingReady = true;
+                nativeEntryTransitionInFlight = true;
+                nativeEntryPendingRemotePath = null;
+                NativeEntryView view = nativeEntryView;
+                view.getHandoffState(state -> dispatchOriginalLandingHandoff(view, state));
+            });
+        }
+
+        @JavascriptInterface
+        public void releaseNativeEntryAfterHandoff() {
+            runOnUiThread(() -> {
+                if (!nativeEntryOriginalLandingReady || nativeEntryView == null) return;
+                nativeEntryReleaseRequested = true;
+                releaseNativeEntryToWeb();
             });
         }
 
@@ -1314,6 +3066,17 @@ public class LauncherActivity extends Activity {
                 }
             });
         }
+
+        @JavascriptInterface
+        public void onNativeMutation(String serializedPayload) {
+            if (serializedPayload == null || serializedPayload.length() > 16_000) return;
+            try {
+                JSONObject payload = new JSONObject(serializedPayload);
+                runOnUiThread(() -> createNativeEntryListener().onNativeMutation(payload));
+            } catch (Exception ignored) {
+                // Invalid local payloads are ignored at the bridge boundary.
+            }
+        }
     }
 
     private String sanitizeNativeEntryMessage(String message) {
@@ -1330,7 +3093,15 @@ public class LauncherActivity extends Activity {
         if (releaseAfter && nativeEntryView != null) {
             pendingNativeEntryScript = script;
             nativeEntryPendingRelease = releaseAfter;
+            nativeEntryPendingReleaseAttempts = 0;
             releaseNativeEntryToWeb();
+            // The remote page can already be loaded while one of the
+            // readiness callbacks is still pending. In that window the
+            // normal queue flush intentionally waits, so give a handoff
+            // script one bounded direct attempt after the native surface is
+            // removed. The script itself retries until the React bridge is
+            // installed and is safe to evaluate more than once.
+            nativeLoadingTestHandler.postDelayed(this::flushNativeEntryScriptAfterRelease, 300L);
             return;
         }
 
@@ -1343,13 +3114,67 @@ public class LauncherActivity extends Activity {
         evaluateNativeEntryScript(script, releaseAfter);
     }
 
+    private void dispatchNativeGoogleAuthScript(String script) {
+        if (script == null || script.length() > 130_000) return;
+        if (webView == null || !nativeEntryWebBridgeReady) {
+            pendingNativeGoogleAuthScript = script;
+            return;
+        }
+        evaluateNativeEntryScript(script, false);
+    }
+
     private void flushNativeEntryScript() {
-        if (!nativeEntryWebReady || !nativeEntryWebBridgeReady || pendingNativeEntryScript == null) return;
+        if (!nativeLoadingPageCommitted || !nativeEntryWebReady || !nativeEntryWebBridgeReady) return;
+        if (pendingNativeEntrySnapshotScript != null) {
+            String snapshotScript = pendingNativeEntrySnapshotScript;
+            pendingNativeEntrySnapshotScript = null;
+            evaluateNativeEntryScript(snapshotScript, false);
+        }
+        if (pendingNativeEntryScript == null) return;
         String script = pendingNativeEntryScript;
         boolean releaseAfter = nativeEntryPendingRelease;
         pendingNativeEntryScript = null;
         nativeEntryPendingRelease = false;
-        evaluateNativeEntryScript(script, releaseAfter);
+        if (releaseAfter) {
+            nativeEntryPendingReleaseAttempts = 0;
+            evaluateNativeEntryHandoffScript(script);
+        } else {
+            evaluateNativeEntryScript(script, false);
+        }
+    }
+
+    private void flushNativeEntryScriptAfterRelease() {
+        if (pendingNativeEntryScript == null) return;
+        if (!nativeLoadingPageCommitted || webView == null || nativeEntryView != null) {
+            if (++nativeEntryPendingReleaseAttempts <= 80) {
+                nativeLoadingTestHandler.postDelayed(this::flushNativeEntryScriptAfterRelease, 100L);
+            } else {
+                pendingNativeEntryScript = null;
+                nativeEntryPendingRelease = false;
+                nativeEntryPendingReleaseAttempts = 0;
+            }
+            return;
+        }
+        String script = pendingNativeEntryScript;
+        pendingNativeEntryScript = null;
+        nativeEntryPendingRelease = false;
+        nativeEntryPendingReleaseAttempts = 0;
+        evaluateNativeEntryHandoffScript(script);
+    }
+
+    private void evaluateNativeEntryHandoffScript(String script) {
+        if (script == null) return;
+        long[] retryDelays = {0L, 500L, 1_500L, 3_000L, 6_000L, 10_000L, 15_000L};
+        for (long delay : retryDelays) {
+            nativeLoadingTestHandler.postDelayed(() -> evaluateNativeEntryScript(script, false), delay);
+        }
+    }
+
+    private void flushNativeGoogleAuthScript() {
+        if (!nativeEntryWebBridgeReady || pendingNativeGoogleAuthScript == null) return;
+        String script = pendingNativeGoogleAuthScript;
+        pendingNativeGoogleAuthScript = null;
+        evaluateNativeEntryScript(script, false);
     }
 
     private void evaluateNativeEntryScript(String script, boolean releaseAfter) {
@@ -1374,26 +3199,24 @@ public class LauncherActivity extends Activity {
 
     private void releaseNativeEntryToWeb() {
         if (!nativeEntryReleaseRequested || nativeEntryOffline) return;
-        if (nativeLaunchOverlay == null || nativeEntryView == null || webView == null) return;
+        if (nativeEntryHost == null || nativeEntryView == null || webView == null) return;
 
         nativeEntryReleaseRequested = false;
+        nativeEntryTransitionInFlight = false;
+        nativeEntryPendingRemotePath = null;
         nativeEntryVisible = false;
-        nativeLaunchOverlay.removeView(nativeEntryView);
-        if (webView.getParent() instanceof ViewGroup) {
-            ((ViewGroup) webView.getParent()).removeView(webView);
+        FrameLayout host = nativeEntryHost;
+        if (host == nativeLaunchOverlay && nativeLaunchOverlay != null) {
+            // The remote landing is already underneath this host. Removing
+            // the native view must not expose the old orange launch surface.
+            nativeLaunchOverlay.setBackgroundColor(Color.TRANSPARENT);
+        }
+        host.removeView(nativeEntryView);
+        nativeEntryHost = null;
+        if (host != nativeLaunchOverlay && contentRoot != null) {
+            contentRoot.removeView(host);
         }
         nativeEntryView = null;
-        webView.setWebViewClient(mediaWebViewClient);
-        WebSettings settings = webView.getSettings();
-        settings.setAllowFileAccess(false);
-        contentRoot.addView(
-                webView,
-                0,
-                new FrameLayout.LayoutParams(
-                        FrameLayout.LayoutParams.MATCH_PARENT,
-                        FrameLayout.LayoutParams.MATCH_PARENT
-                )
-        );
         logNativeStartupStage("native_entry_released");
         flushNativeEntryScript();
         if (!nativeEntryWebReady) {
@@ -1406,6 +3229,10 @@ public class LauncherActivity extends Activity {
     private void hideNativeLaunchOverlay() {
         if (nativeLaunchOverlay == null || contentRoot == null) return;
 
+        if (vitePocMode && vitePocOverlayHideRequestedAtMs == 0L) {
+            vitePocOverlayHideRequestedAtMs = SystemClock.elapsedRealtime();
+        }
+
         if (nativeLoadingView != null) {
             setNativeLoadingState("Cards are ready to play!", 100);
             nativeLoadingView.stopAnimating();
@@ -1414,6 +3241,7 @@ public class LauncherActivity extends Activity {
 
         FrameLayout overlay = nativeLaunchOverlay;
         nativeLaunchOverlay = null;
+        if (nativeEntryHost == overlay) nativeEntryHost = null;
         nativeSplashView = null;
         nativeLoadingView = null;
         overlay.animate()
@@ -1422,6 +3250,7 @@ public class LauncherActivity extends Activity {
                 .withEndAction(() -> {
                     nativeStartupCompletedAtMs = SystemClock.elapsedRealtime();
                     logNativeStartupStage("startup_completed");
+                    logVitePocStartupProfile();
                     persistNativeStartupSnapshot();
                     contentRoot.removeView(overlay);
                 })
@@ -1460,25 +3289,15 @@ public class LauncherActivity extends Activity {
     }
 
     private void removeNativeEntrySurface() {
-        if (nativeLaunchOverlay == null || nativeEntryView == null) return;
+        if (nativeEntryHost == null || nativeEntryView == null) return;
         nativeEntryVisible = false;
-        nativeLaunchOverlay.removeView(nativeEntryView);
-        if (webView != null && webView.getParent() instanceof ViewGroup) {
-            ((ViewGroup) webView.getParent()).removeView(webView);
+        FrameLayout host = nativeEntryHost;
+        host.removeView(nativeEntryView);
+        nativeEntryHost = null;
+        if (host != nativeLaunchOverlay && contentRoot != null) {
+            contentRoot.removeView(host);
         }
         nativeEntryView = null;
-        if (webView != null && webView.getParent() == null) {
-            webView.setWebViewClient(mediaWebViewClient);
-            webView.getSettings().setAllowFileAccess(false);
-            contentRoot.addView(
-                    webView,
-                    0,
-                    new FrameLayout.LayoutParams(
-                            FrameLayout.LayoutParams.MATCH_PARENT,
-                            FrameLayout.LayoutParams.MATCH_PARENT
-                    )
-            );
-        }
         if (nativeLoadingView != null) showNativeLoadingScreen();
     }
 
@@ -1513,7 +3332,10 @@ public class LauncherActivity extends Activity {
     }
 
     private void continueLaunch() {
-        if (webView == null || startUrlLoaded || nativeEntryVisible || isFinishing()) return;
+        // The native intro/auth surface is an overlay. The trusted remote
+        // WebView must still load underneath it so the OAuth PKCE and callback
+        // bridge are ready before the user taps Google.
+        if (webView == null || startUrlLoaded || isFinishing()) return;
         startUrlLoaded = true;
         loadStartUrl(pendingLaunchIntent != null ? pendingLaunchIntent : getIntent());
     }
@@ -1667,7 +3489,39 @@ public class LauncherActivity extends Activity {
                 .appendQueryParameter("native", "1")
                 .build();
 
-        if (!hasValidatedInternet()) {
+        if (vitePocMode && nativeLoadingDiagnosticsEnabled) {
+            if ("blank".equals(vitePocBaseline)) {
+                logNativeStartupStage("baseline_blank_navigation_started");
+                webView.loadUrl("about:blank");
+                webView.postVisualStateCallback(
+                        100L,
+                        new WebView.VisualStateCallback() {
+                            @Override
+                            public void onComplete(long requestId) {
+                                logNativeStartupStage("baseline_blank_visual_state_ready");
+                                long now = SystemClock.elapsedRealtime();
+                                vitePocScreenFirstDrawAtMs = now;
+                                vitePocScreenInteractiveAtMs = now;
+                                finishVitePocHandoffOnReactReady();
+                            }
+                        }
+                );
+                return;
+            }
+            if ("html".equals(vitePocBaseline) || "react".equals(vitePocBaseline)) {
+                String baselineFile = "react".equals(vitePocBaseline)
+                        ? "baseline-react.html"
+                        : "baseline-html.html";
+                launch = launch.buildUpon()
+                        .path("/_vite-poc/" + baselineFile)
+                        .build();
+            }
+            if (vitePocDetailedProfileEnabled) {
+                launch = launch.buildUpon().appendQueryParameter("__poc_profile", "1").build();
+            }
+        }
+
+        if (!vitePocMode && !hasValidatedInternet()) {
             nativeEntryOffline = true;
             removeNativeEntrySurface();
             setNativeLoadingState("Taking the cozy offline path...", 76);
@@ -1682,7 +3536,9 @@ public class LauncherActivity extends Activity {
         }
 
         nativeEntryOffline = false;
+        Trace.beginSection("FD:WebView.loadUrl");
         webView.loadUrl(launch.toString());
+        Trace.endSection();
     }
 
     private boolean hasValidatedInternet() {
@@ -1760,6 +3616,10 @@ public class LauncherActivity extends Activity {
                 NATIVE_STARTUP_LOG_TAG,
                 "stage=" + stage
                         + " elapsed_ms=" + elapsed
+                        + " process_elapsed_ms=" + Math.max(
+                                0L,
+                                now - NativeWebViewStartup.getProcessStartedAtElapsedRealtimeMs()
+                        )
                         + " progress=" + nativeLoadingProgressPercent
         );
     }
@@ -1817,6 +3677,21 @@ public class LauncherActivity extends Activity {
         }
     }
 
+    private static boolean isTrustedGoogleAuthUrl(Uri uri) {
+        if (uri == null || !"https".equalsIgnoreCase(uri.getScheme())) return false;
+        String host = uri.getHost();
+        String path = uri.getPath();
+        String provider = uri.getQueryParameter("provider");
+        if (host == null || path == null || provider == null
+                || !"google".equalsIgnoreCase(provider)
+                || !path.startsWith("/auth/v1/authorize")) {
+            return false;
+        }
+
+        String normalizedHost = host.toLowerCase(Locale.ROOT);
+        return normalizedHost.endsWith(".supabase.co") || "supabase.co".equals(normalizedHost);
+    }
+
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
@@ -1829,6 +3704,9 @@ public class LauncherActivity extends Activity {
                 // allow the old version to continue after an explicit cancel.
                 finish();
             }
+            return;
+        }
+        if (nativeEntryView != null && nativeEntryView.handleActivityResult(requestCode, resultCode, data)) {
             return;
         }
         if (requestCode != FILE_CHOOSER_REQUEST_CODE) return;
@@ -1884,11 +3762,31 @@ public class LauncherActivity extends Activity {
         }
 
         backPressInFlight = true;
+        if (nativeEntryVisible && nativeEntryView != null) {
+            nativeEntryView.handleAndroidBack(handled -> {
+                if (handled) {
+                    backPressInFlight = false;
+                    return;
+                }
+                evaluateBackPressedInWebView();
+            });
+            return;
+        }
+        evaluateBackPressedInWebView();
+    }
+
+    private void evaluateBackPressedInWebView() {
         try {
             webView.evaluateJavascript(
                     "(function(){try{return window.__foxiesDeckHandleAndroidBack ? window.__foxiesDeckHandleAndroidBack() : false;}catch(_){return false;}})()",
                     handled -> {
                         backPressInFlight = false;
+                        // History navigation is asynchronous. When the back
+                        // press moved the remote WebView to the root, restore
+                        // the local landing on the next UI turns before the
+                        // remote root has a chance to become the visible UI.
+                        nativeLoadingTestHandler.postDelayed(this::maybeRestoreNativeEntryForRoot, 120L);
+                        nativeLoadingTestHandler.postDelayed(this::maybeRestoreNativeEntryForRoot, 500L);
                         if (!isFinishing() && !"true".equals(handled)) {
                             finish();
                         }

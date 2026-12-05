@@ -3,6 +3,8 @@ package __PACKAGE__;
 import android.app.Activity;
 import android.content.Intent;
 import android.net.Uri;
+import android.os.SystemClock;
+import android.os.Trace;
 import android.util.Log;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
@@ -14,6 +16,10 @@ import android.webkit.ServiceWorkerClient;
 import org.json.JSONObject;
 
 import java.io.InputStream;
+import java.io.FilterInputStream;
+import java.io.IOException;
+import java.io.ByteArrayInputStream;
+import java.io.FileNotFoundException;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
@@ -21,31 +27,40 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 public final class LocalMediaWebViewClient extends WebViewClient {
+    public interface PageCallback {
+        void onPageCallback(String url, long callbackElapsedRealtimeMs);
+    }
+
     private static final String TAG = "FoxiesDeckMedia";
     private static final boolean LOCAL_MEDIA_FALLBACK_DEBUG_MODE_ENABLED = true;
     private static final String LOCAL_MEDIA_LOCAL_HIT_EVENT = "foxiesdeck:native-media-local-hit";
     private static final String LOCAL_MEDIA_LOCAL_MISS_EVENT = "foxiesdeck:native-media-local-miss";
     private final Activity activity;
     private final NativeMediaStore mediaStore;
-    private final Runnable onPageStarted;
-    private final Runnable onPageCommitVisible;
+    private final PageCallback onPageStarted;
+    private final PageCallback onPageCommitVisible;
+    private final PageCallback onPageFinished;
     private final Set<String> loggedRemoteFallbacks = Collections.synchronizedSet(new HashSet<>());
     private final AtomicBoolean loggedFirstChestFrameHit = new AtomicBoolean(false);
     private final AtomicBoolean loggedFirstChestFrameMiss = new AtomicBoolean(false);
+    private static final AtomicInteger nextViteAssetTraceCookie = new AtomicInteger(1000);
     private volatile WebView webView;
 
     public LocalMediaWebViewClient(
             Activity activity,
             NativeMediaStore mediaStore,
-            Runnable onPageStarted,
-            Runnable onPageCommitVisible
+            PageCallback onPageStarted,
+            PageCallback onPageCommitVisible,
+            PageCallback onPageFinished
     ) {
         this.activity = activity;
         this.mediaStore = mediaStore;
         this.onPageStarted = onPageStarted;
         this.onPageCommitVisible = onPageCommitVisible;
+        this.onPageFinished = onPageFinished;
     }
 
     public void attachWebView(WebView view) {
@@ -60,7 +75,8 @@ public final class LocalMediaWebViewClient extends WebViewClient {
                 return intercept(
                         currentWebView,
                         request.getUrl(),
-                        request.getRequestHeaders()
+                        request.getRequestHeaders(),
+                        request.getMethod()
                 );
             }
         };
@@ -68,17 +84,28 @@ public final class LocalMediaWebViewClient extends WebViewClient {
 
     @Override
     public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+        long callbackElapsedRealtimeMs = SystemClock.elapsedRealtime();
         super.onPageStarted(view, url, favicon);
         if (onPageStarted != null) {
-            view.post(onPageStarted);
+            view.post(() -> onPageStarted.onPageCallback(url, callbackElapsedRealtimeMs));
         }
     }
 
     @Override
     public void onPageCommitVisible(WebView view, String url) {
+        long callbackElapsedRealtimeMs = SystemClock.elapsedRealtime();
         super.onPageCommitVisible(view, url);
         if (onPageCommitVisible != null) {
-            view.post(onPageCommitVisible);
+            view.post(() -> onPageCommitVisible.onPageCallback(url, callbackElapsedRealtimeMs));
+        }
+    }
+
+    @Override
+    public void onPageFinished(WebView view, String url) {
+        long callbackElapsedRealtimeMs = SystemClock.elapsedRealtime();
+        super.onPageFinished(view, url);
+        if (onPageFinished != null) {
+            view.post(() -> onPageFinished.onPageCallback(url, callbackElapsedRealtimeMs));
         }
     }
 
@@ -94,12 +121,12 @@ public final class LocalMediaWebViewClient extends WebViewClient {
 
     @Override
     public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
-        return intercept(view, request.getUrl(), request.getRequestHeaders());
+        return intercept(view, request.getUrl(), request.getRequestHeaders(), request.getMethod());
     }
 
     @Override
     public WebResourceResponse shouldInterceptRequest(WebView view, String url) {
-        return intercept(view, Uri.parse(url), null);
+        return intercept(view, Uri.parse(url), null, "GET");
     }
 
     @Override
@@ -124,9 +151,19 @@ public final class LocalMediaWebViewClient extends WebViewClient {
         super.onReceivedError(view, request, error);
     }
 
-    private WebResourceResponse intercept(WebView view, Uri uri, Map<String, String> requestHeaders) {
+    private WebResourceResponse intercept(
+            WebView view,
+            Uri uri,
+            Map<String, String> requestHeaders,
+            String requestMethod
+    ) {
         if (uri == null || !isAppHost(uri.getHost())) {
             return null;
+        }
+
+        WebResourceResponse vitePocResponse = openVitePocAsset(uri, requestMethod);
+        if (vitePocResponse != null) {
+            return vitePocResponse;
         }
 
         WebResourceResponse offlineResponse = openOfflineShellAsset(uri.getPath());
@@ -186,6 +223,9 @@ public final class LocalMediaWebViewClient extends WebViewClient {
         }
 
         InputStream data = response.stream;
+        if (isVitePocMode() && isVitePocDiagnosticsEnabled()) {
+            data = new TimedVitePocAssetInputStream(data, localPath);
+        }
         return new WebResourceResponse(
                 response.mimeType,
                 "",
@@ -194,6 +234,174 @@ public final class LocalMediaWebViewClient extends WebViewClient {
                 headers,
                 data
         );
+    }
+
+    private WebResourceResponse openVitePocAsset(Uri uri, String requestMethod) {
+        if (!isVitePocMode() || uri == null || !"GET".equalsIgnoreCase(requestMethod)) return null;
+        String path = uri.getPath();
+        if (path == null || !path.startsWith("/_vite-poc/")) return null;
+
+        String relativePath = path.substring("/_vite-poc/".length());
+        if (relativePath.isEmpty()) relativePath = "index.html";
+        if (relativePath.contains("..") || relativePath.contains("\\") || relativePath.startsWith("/")) {
+            return vitePocNotFound("Invalid local bundle path.");
+        }
+
+        // Client-side route reloads use the local app shell; hashed assets must
+        // resolve to an exact packaged file and must never fall through to Vercel.
+        if (!relativePath.contains(".")) relativePath = "index.html";
+        String assetPath = "foxiesdeck-vite/" + relativePath;
+        boolean profileEnabled = isVitePocDiagnosticsEnabled();
+        long startedAtNanos = profileEnabled ? SystemClock.elapsedRealtimeNanos() : 0L;
+        if (profileEnabled) Trace.beginSection("FD:VitePocAsset.open");
+        try {
+            InputStream input = activity.getAssets().open(assetPath);
+            int availableBytes = profileEnabled ? input.available() : -1;
+            Map<String, String> headers = new LinkedHashMap<>();
+            headers.put("X-Content-Type-Options", "nosniff");
+            headers.put("Cache-Control", "index.html".equals(relativePath)
+                    ? "no-store"
+                    : "public, max-age=31536000, immutable");
+            if (profileEnabled) {
+                Trace.endSection();
+                Log.i(TAG, "stage=vite_poc_asset_open path=" + relativePath
+                        + " elapsed_us=" + ((SystemClock.elapsedRealtimeNanos() - startedAtNanos) / 1_000L)
+                        + " available_bytes=" + availableBytes);
+            }
+            InputStream responseStream = profileEnabled
+                    ? new TimedVitePocAssetInputStream(input, relativePath)
+                    : input;
+            return new WebResourceResponse(vitePocMimeType(relativePath), vitePocEncoding(relativePath), 200, "OK", headers, responseStream);
+        } catch (FileNotFoundException missingAsset) {
+            if (profileEnabled) {
+                Trace.endSection();
+                Log.w(TAG, "stage=vite_poc_asset_missing path=" + relativePath
+                        + " elapsed_us=" + ((SystemClock.elapsedRealtimeNanos() - startedAtNanos) / 1_000L));
+            }
+            return vitePocNotFound("Local Vite bundle asset is missing.");
+        } catch (java.io.IOException readFailure) {
+            if (profileEnabled) Trace.endSection();
+            Log.e(TAG, "Unable to read local Vite bundle asset: " + assetPath, readFailure);
+            return vitePocNotFound("Unable to read local Vite bundle asset.");
+        }
+    }
+
+    private static WebResourceResponse vitePocNotFound(String message) {
+        Map<String, String> headers = new LinkedHashMap<>();
+        headers.put("Cache-Control", "no-store");
+        headers.put("X-Content-Type-Options", "nosniff");
+        return new WebResourceResponse(
+                "text/plain",
+                "utf-8",
+                404,
+                "Not Found",
+                headers,
+                new ByteArrayInputStream(message.getBytes(java.nio.charset.StandardCharsets.UTF_8))
+        );
+    }
+
+    private static String vitePocMimeType(String path) {
+        String normalized = path.toLowerCase(Locale.ROOT);
+        if (normalized.endsWith(".html")) return "text/html";
+        if (normalized.endsWith(".js")) return "text/javascript";
+        if (normalized.endsWith(".css")) return "text/css";
+        if (normalized.endsWith(".json")) return "application/json";
+        if (normalized.endsWith(".map")) return "application/json";
+        if (normalized.endsWith(".svg")) return "image/svg+xml";
+        if (normalized.endsWith(".woff2")) return "font/woff2";
+        if (normalized.endsWith(".woff")) return "font/woff";
+        if (normalized.endsWith(".ttf")) return "font/ttf";
+        if (normalized.endsWith(".webp")) return "image/webp";
+        if (normalized.endsWith(".png")) return "image/png";
+        if (normalized.endsWith(".jpg") || normalized.endsWith(".jpeg")) return "image/jpeg";
+        return "application/octet-stream";
+    }
+
+    private static String vitePocEncoding(String path) {
+        String normalized = path.toLowerCase(Locale.ROOT);
+        return normalized.endsWith(".html") || normalized.endsWith(".js")
+                || normalized.endsWith(".css") || normalized.endsWith(".json") || normalized.endsWith(".map")
+                ? "utf-8"
+                : null;
+    }
+
+    /** Measures WebView's actual APK-asset consumption, not just AssetManager.open(). */
+    private static final class TimedVitePocAssetInputStream extends FilterInputStream {
+        private final String path;
+        private final long openedAtNanos = SystemClock.elapsedRealtimeNanos();
+        private final int traceCookie = nextViteAssetTraceCookie.getAndIncrement();
+        private long firstReadAtNanos;
+        private long bytesRead;
+        private long readCalls;
+        private boolean finished;
+
+        TimedVitePocAssetInputStream(InputStream input, String path) {
+            super(input);
+            this.path = path;
+            Trace.beginAsyncSection("FD:VitePocAsset.stream:" + path, traceCookie);
+            Log.i(TAG, "stage=vite_poc_asset_stream_started path=" + path);
+        }
+
+        @Override
+        public int read() throws IOException {
+            int value = super.read();
+            recordRead(value < 0 ? 0 : 1, value < 0);
+            return value;
+        }
+
+        @Override
+        public int read(byte[] buffer, int offset, int length) throws IOException {
+            int count = super.read(buffer, offset, length);
+            recordRead(Math.max(0, count), count < 0);
+            return count;
+        }
+
+        @Override
+        public void close() throws IOException {
+            try {
+                super.close();
+            } finally {
+                finish("closed");
+            }
+        }
+
+        private void recordRead(int count, boolean eof) {
+            long now = SystemClock.elapsedRealtimeNanos();
+            if (count > 0 && firstReadAtNanos == 0L) firstReadAtNanos = now;
+            bytesRead += count;
+            readCalls += 1;
+            if (eof) finish("eof");
+        }
+
+        private void finish(String status) {
+            if (finished) return;
+            finished = true;
+            long now = SystemClock.elapsedRealtimeNanos();
+            Trace.endAsyncSection("FD:VitePocAsset.stream:" + path, traceCookie);
+            Log.i(TAG, "stage=vite_poc_asset_stream_finished path=" + path
+                    + " status=" + status
+                    + " bytes=" + bytesRead
+                    + " read_calls=" + readCalls
+                    + " first_byte_us=" + (firstReadAtNanos == 0L ? -1L : (firstReadAtNanos - openedAtNanos) / 1_000L)
+                    + " stream_lifetime_us=" + ((now - openedAtNanos) / 1_000L));
+        }
+    }
+
+    private boolean isVitePocMode() {
+        try {
+            return activity.getResources().getBoolean(R.bool.vite_poc_mode);
+        } catch (RuntimeException ignored) {
+            return false;
+        }
+    }
+
+    private boolean isVitePocDiagnosticsEnabled() {
+        try {
+            return activity.getIntent() != null
+                    && activity.getIntent().getBooleanExtra("native-loading-diagnostics", false);
+        } catch (RuntimeException ignored) {
+            return false;
+        }
     }
 
     private WebResourceResponse openOfflineShellAsset(String path) {

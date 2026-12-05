@@ -20,7 +20,9 @@ function getVisibleMobileCloseButton(): HTMLButtonElement | null {
   if (typeof document === "undefined") return null;
 
   const buttons = Array.from(
-    document.querySelectorAll<HTMLButtonElement>("[data-mobile-back-close]"),
+    document.querySelectorAll<HTMLButtonElement>(
+      "[data-mobile-back-close], [data-mobile-auth-back]",
+    ),
   );
 
   for (const button of buttons.reverse()) {

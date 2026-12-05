@@ -54,6 +54,17 @@ function getCallbackKey(payload: NativeGoogleAuthCallbackPayload) {
   return [payload.code, payload.next, payload.error, payload.errorDescription].join("|");
 }
 
+function reportNativeAuthError(message: string): boolean {
+  try {
+    const report = window.FoxiesDeckNativeEntry?.reportAuthError;
+    if (!report) return false;
+    report(message);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function NativeGoogleAuthCallback() {
   const router = useRouter();
   const t = useT();
@@ -69,6 +80,7 @@ export function NativeGoogleAuthCallback() {
 
     if (payload.error || !code) {
       clearGoogleAuthPending();
+      if (reportNativeAuthError(t("auth.message.googleFailed"))) return;
       replaceAppUrl(
         router,
         `/?mobile-gateway-login=1&message=${encodeURIComponent(t("auth.message.googleFailed"))}`,
@@ -90,6 +102,7 @@ export function NativeGoogleAuthCallback() {
       // profile. Keeping it until then prevents the login screen from flashing.
     } catch {
       clearGoogleAuthPending();
+      if (reportNativeAuthError(t("auth.message.googleFailed"))) return;
       replaceAppUrl(
         router,
         `/?mobile-gateway-login=1&message=${encodeURIComponent(t("auth.message.googleFailed"))}`,

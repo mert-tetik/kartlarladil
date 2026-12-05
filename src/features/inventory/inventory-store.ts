@@ -102,6 +102,7 @@ interface InventoryState {
   setHydrated: (hydrated: boolean) => void;
   setCloudEnabled: (enabled: boolean) => void;
   setOwnerUserId: (userId: string | null) => void;
+  applyNativeSnapshot: (snapshot: unknown) => void;
   setActiveCardLimit: (limit: number | null) => void;
   clearLocalInventory: () => void;
   loadCloudInventory: () => Promise<void>;
@@ -273,6 +274,50 @@ export const useInventoryStore = create<InventoryState>()(
 
       setOwnerUserId(userId) {
         set({ ownerUserId: userId });
+      },
+
+      applyNativeSnapshot(snapshot) {
+        if (!isRecord(snapshot) || typeof snapshot.userId !== "string" || !Array.isArray(snapshot.cards)) {
+          return;
+        }
+
+        const current = get();
+        const incoming = snapshot.cards.flatMap((item) => {
+          if (!isRecord(item)) return [];
+          const cardId = typeof item.sourceKey === "string" && item.sourceKey.trim()
+            ? item.sourceKey
+            : typeof item.id === "string" && item.id.trim()
+              ? item.id
+              : null;
+          if (!cardId || (item.status !== "active" && item.status !== "learned")) return [];
+          return [{
+            cardId,
+            status: item.status,
+            correctCount: typeof item.correctCount === "number" && Number.isSafeInteger(item.correctCount)
+              ? Math.max(0, item.correctCount)
+              : 0,
+            addedAt: typeof item.addedAt === "string" && item.addedAt ? item.addedAt : new Date().toISOString(),
+            ...(typeof item.learnedAt === "string" && item.learnedAt ? { learnedAt: item.learnedAt } : {}),
+          } satisfies InventoryCard];
+        });
+        if (incoming.length === 0) return;
+
+        const incomingById = new Map(incoming.map((card) => [card.cardId, card]));
+        const existingIds = new Set(current.cards.map((card) => card.cardId));
+        const merged = current.cards.map((card) => incomingById.get(card.cardId) ?? card);
+        incoming.forEach((card) => {
+          if (!existingIds.has(card.cardId)) merged.push(card);
+        });
+
+        set({
+          cards: merged,
+          ownerUserId: snapshot.userId,
+          cloudEnabled: true,
+          cloudLoading: false,
+          cloudLoadComplete: true,
+          cloudError: "",
+          pendingCardIds: new Set([...current.pendingCardIds].filter((cardId) => !incomingById.has(cardId))),
+        });
       },
 
       setActiveCardLimit(limit) {

@@ -127,6 +127,12 @@ export function AccountMenu({ user, navbar = false }: { user: AuthShellUser; nav
     return () => document.removeEventListener("mousedown", handlePointerDown);
   }, [closeMenu]);
 
+  useEffect(() => {
+    const openFromNativeEntry = () => openMenu();
+    window.addEventListener("foxiesdeck:native-open-account", openFromNativeEntry);
+    return () => window.removeEventListener("foxiesdeck:native-open-account", openFromNativeEntry);
+  }, [openMenu]);
+
   useEffect(() => () => {
     if (menuCloseTimerRef.current !== null) {
       window.clearTimeout(menuCloseTimerRef.current);

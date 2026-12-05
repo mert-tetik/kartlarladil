@@ -116,6 +116,7 @@ async function collectMediaFiles(directory, urlPrefix, assetPrefix = "") {
 }
 
 async function readBuildId() {
+  if (process.env.FOXIESDECK_BUILD_ID) return process.env.FOXIESDECK_BUILD_ID;
   try {
     return (await fs.readFile(path.join(ROOT, ".next", "BUILD_ID"), "utf8")).trim();
   } catch {
@@ -134,7 +135,9 @@ async function exists(filePath) {
 
 export async function prepareHybridMedia(projectDir = process.env.TWA_PROJECT_DIR || path.join(ROOT, "com.foxiesdeck")) {
   const publicDir = path.join(ROOT, "public");
-  const nextMediaDir = path.join(ROOT, ".next", "static", "media");
+  const nextMediaDir = process.env.FOXIESDECK_STATIC_MEDIA_DIR
+    ? path.resolve(process.env.FOXIESDECK_STATIC_MEDIA_DIR)
+    : path.join(ROOT, ".next", "static", "media");
   if (!(await exists(nextMediaDir))) {
     throw new Error(
       "Missing .next/static/media. Run `npm run build` before `npm run pwa:build` so imported media can be packaged."

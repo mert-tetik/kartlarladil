@@ -49,6 +49,7 @@ import { useLocale, useT } from "@/i18n/locale-provider";
 import { canUseSuperWater, formatSuperWaterText } from "@/lib/super-water";
 import { useDetectedLocale } from "@/i18n/use-detected-locale";
 import { cn } from "@/lib/utils";
+import type { CreateCardDirection } from "@/features/cards/create-card-schema";
 import {
   resolveCardLanguageOnSiteLocaleChange,
   resolveMobileLandingLanguage,
@@ -124,6 +125,26 @@ const MOBILE_GEM_COUNTERS = [
 ] as const;
 const LANDING_EMPTY_ACTIONS_TEST_PARAM = "landing-empty-actions-test";
 type LandingEmptyActionsTestVariant = "active" | "learned";
+type NativeLandingHandoff = {
+  cardCenter?: {
+    open?: boolean;
+    status?: "all" | "active" | "learned";
+    scrollTop?: number;
+  };
+  overlay?: {
+    type?: "custom-card" | "random-cards" | "card-groups" | "image-translate" | "card-podium";
+    term?: string;
+    targetLanguage?: unknown;
+    direction?: unknown;
+    expandedGroup?: string | null;
+    cardId?: string | null;
+  } | null;
+};
+type NativeCustomCardHandoff = {
+  term: string;
+  targetLanguage: LanguageCode;
+  direction: CreateCardDirection;
+};
 
 export function MobileLandingDashboard() {
   const { mode: themeMode } = useTheme();
@@ -229,8 +250,10 @@ export function MobileLandingDashboard() {
   const [pendingMissionNavigation, setPendingMissionNavigation] = useState<MissionNavigationTarget | null>(null);
   const [swipeDeckOpen, setSwipeDeckOpen] = useState(false);
   const [customCardOpen, setCustomCardOpen] = useState(false);
+  const [customCardHandoff, setCustomCardHandoff] = useState<NativeCustomCardHandoff | null>(null);
   const [imageTextTranslateOpen, setImageTextTranslateOpen] = useState(false);
   const [groupCardOpen, setGroupCardOpen] = useState(false);
+  const [groupCardHandoff, setGroupCardHandoff] = useState<string | null>(null);
   const [selectedGem, setSelectedGem] = useState<GemType | null>(null);
   const [selectedGemSourceRect, setSelectedGemSourceRect] = useState<DOMRect | null>(null);
   const [gemConversionPointsInFlight, setGemConversionPointsInFlight] = useState<Record<number, number>>({});
@@ -360,19 +383,34 @@ export function MobileLandingDashboard() {
 
   const handleNativeEntryIntent = useEffectEvent((detail: NativeEntryIntent) => {
     const language = getValidLanguageOverride(detail.payload?.language);
+    const handoff = detail.payload?.nativeHandoff as NativeLandingHandoff | undefined;
+    const handoffCardCenter = handoff?.cardCenter;
+    const handoffScrollTop = typeof handoffCardCenter?.scrollTop === "number"
+      && Number.isFinite(handoffCardCenter.scrollTop)
+      ? handoffCardCenter.scrollTop
+      : undefined;
+    const restoreCardCenter = () => {
+      if (!handoffCardCenter?.open) return;
+      const status = handoffCardCenter.status === "learned"
+        ? "learned"
+        : handoffCardCenter.status === "all"
+          ? "all"
+          : "active";
+      openCardCenter(status, handoffScrollTop);
+    };
 
     switch (detail.intent) {
       case "openLeaderboard":
-        requireAuthAction(() => openLeaderboard(), { nextPath: "/leaderboard" });
+        requireAuthAction(() => navigateWithRouteTransition(() => router.push("/leaderboard")), { nextPath: "/leaderboard" });
         break;
       case "openMissions":
         requireAuthAction(() => setMissionsPanelOpen(true), { nextPath: "/missions" });
         break;
       case "openDayStreak":
-        requireAuthAction(() => openDayStreak(), { nextPath: "/" });
+        requireAuthAction(() => navigateWithRouteTransition(() => router.push("/daily-streak")), { nextPath: "/daily-streak" });
         break;
       case "openStreakLeaderboard":
-        requireAuthAction(() => openLeaderboard("streaks"), { nextPath: "/" });
+        requireAuthAction(() => navigateWithRouteTransition(() => router.push("/leaderboard?mode=streaks")), { nextPath: "/leaderboard?mode=streaks" });
         break;
       case "openRankInfo":
         setRankInfoOpen(true);
@@ -383,11 +421,15 @@ export function MobileLandingDashboard() {
       case "openGemDetails": {
         const gem = detail.payload?.gem;
         if (gem === "blue" || gem === "green" || gem === "purple") {
+          const gemIndex = gem === "blue" ? 0 : gem === "green" ? 1 : 2;
+          const source = document.querySelectorAll<HTMLElement>("[data-mobile-gem-counters] > button")[gemIndex];
+          setSelectedGemSourceRect(source?.getBoundingClientRect() ?? null);
           setSelectedGem(gem);
         }
         break;
       }
       case "openMedalDetails":
+        setSelectedMedalSourceRect(document.querySelectorAll<HTMLElement>("[data-mobile-gem-counters] > button")[3]?.getBoundingClientRect() ?? null);
         setMedalDetailsOpen(true);
         break;
       case "openLearn":
@@ -396,21 +438,59 @@ export function MobileLandingDashboard() {
       case "openLearnedReview":
         handleRepeatLearned();
         break;
+      case "openAsk": {
+        const askLanguage = typeof detail.payload?.language === "string" ? detail.payload.language : language;
+        const askTerm = typeof detail.payload?.term === "string" ? detail.payload.term : "";
+        const askPath = `/ask/${encodeURIComponent(askLanguage ?? "en")}${askTerm ? `?term=${encodeURIComponent(askTerm)}` : ""}`;
+        requireAuthAction(() => navigateWithRouteTransition(() => router.push(askPath)), { nextPath: askPath });
+        break;
+      }
       case "openRandomCards":
+        restoreCardCenter();
         handleDrawCards(language ?? undefined);
         break;
-      case "openCustomCards":
-        handleCreateCard(language ?? undefined);
+      case "openCustomCards": {
+        const overlay = handoff?.overlay;
+        const targetLanguage = getValidLanguageOverride(overlay?.targetLanguage) ?? language ?? selectedLanguage;
+        const direction: CreateCardDirection = overlay?.direction === "native-to-learning"
+          ? "native-to-learning"
+          : "learning-to-native";
+        setCustomCardHandoff({
+          term: typeof overlay?.term === "string" ? overlay.term : "",
+          targetLanguage,
+          direction,
+        });
+        restoreCardCenter();
+        // The custom sheet's target language is independent from the landing
+        // card language. Reopen the sheet without changing the landing filter.
+        handleCreateCard();
         break;
+      }
       case "openCardGroups":
+        setGroupCardHandoff(typeof handoff?.overlay?.expandedGroup === "string" ? handoff.overlay.expandedGroup : null);
+        restoreCardCenter();
         handleOpenCardGroups(language ?? undefined);
         break;
       case "openCardCenter":
-        openCardCenter(detail.payload?.status === "learned" ? "learned" : "active");
+        openCardCenter(
+          handoffCardCenter?.status === "learned" || detail.payload?.status === "learned"
+            ? "learned"
+            : handoffCardCenter?.status === "all" || detail.payload?.status === "all"
+              ? "all"
+              : "active",
+          handoffScrollTop,
+        );
         break;
       case "openCardPodium":
-        setPendingCardPodiumId(typeof detail.payload?.cardId === "string" ? detail.payload.cardId : null);
-        openCardCenter(detail.payload?.status === "learned" ? "learned" : "active");
+        setPendingCardPodiumId(
+          typeof handoff?.overlay?.cardId === "string"
+            ? handoff.overlay.cardId
+            : typeof detail.payload?.cardId === "string" ? detail.payload.cardId : null,
+        );
+        openCardCenter(
+          handoffCardCenter?.status === "learned" || detail.payload?.status === "learned" ? "learned" : "active",
+          handoffScrollTop,
+        );
         break;
       case "openPricing":
         navigateWithRouteTransition(() => router.push("/pricing"));
@@ -418,6 +498,25 @@ export function MobileLandingDashboard() {
       case "openSubscriptionDetails":
         navigateWithRouteTransition(() => router.push("/account/subscription"));
         break;
+      case "openImageTranslate":
+        handleOpenImageTranslate();
+        break;
+      case "openThemePicker":
+        window.dispatchEvent(new Event("foxiesdeck:native-open-theme"));
+        break;
+      case "openLocaleSelector":
+        window.dispatchEvent(new Event("foxiesdeck:native-open-locale"));
+        break;
+      case "openAccountMenu":
+        window.dispatchEvent(new Event("foxiesdeck:native-open-account"));
+        break;
+      case "navigate": {
+        const path = detail.payload?.path;
+        if (typeof path === "string" && ["/", "/games", "/ai-practice", "/ask", "/pricing"].includes(path)) {
+          navigateWithRouteTransition(() => router.push(path));
+        }
+        break;
+      }
       case "openResetPassword":
         navigateWithRouteTransition(() => router.push("/reset-password"));
         break;
@@ -440,7 +539,11 @@ export function MobileLandingDashboard() {
     }
 
     window.addEventListener(NATIVE_ENTRY_INTENT_EVENT, handleNativeIntent);
-    return () => window.removeEventListener(NATIVE_ENTRY_INTENT_EVENT, handleNativeIntent);
+    window.__foxiesDeckNativeLandingReady = true;
+    return () => {
+      window.__foxiesDeckNativeLandingReady = false;
+      window.removeEventListener(NATIVE_ENTRY_INTENT_EVENT, handleNativeIntent);
+    };
   }, []);
 
   useEffect(() => {
@@ -872,7 +975,7 @@ export function MobileLandingDashboard() {
     setSelectedLanguage(nextCardLanguage);
   }
 
-  function openCardCenter(status: "active" | "learned") {
+  function openCardCenter(status: "all" | "active" | "learned", handoffScrollTop?: number) {
     vibrate("tap");
     setCardCenterStatus(status);
     setRankLayoutHeight(rankRegionRef.current?.getBoundingClientRect().height ?? null);
@@ -883,7 +986,10 @@ export function MobileLandingDashboard() {
       const cardCenter = scrollContainer?.querySelector<HTMLElement>("[data-mobile-card-center]");
 
       if (scrollContainer && cardCenter) {
-        scrollContainer.scrollTo({ top: cardCenter.offsetTop, behavior: "smooth" });
+        scrollContainer.scrollTo({
+          top: typeof handoffScrollTop === "number" ? Math.max(0, handoffScrollTop) : cardCenter.offsetTop,
+          behavior: typeof handoffScrollTop === "number" ? "auto" : "smooth",
+        });
       }
     });
   }
@@ -1341,8 +1447,14 @@ export function MobileLandingDashboard() {
       />
       <MobileCustomCardSheet
         open={customCardOpen}
-        onClose={() => setCustomCardOpen(false)}
+        onClose={() => {
+          setCustomCardOpen(false);
+          setCustomCardHandoff(null);
+        }}
         landingLanguage={selectedLanguage}
+        initialTerm={customCardHandoff?.term}
+        initialTargetLanguage={customCardHandoff?.targetLanguage}
+        initialDirection={customCardHandoff?.direction}
         onSubscriptionLimitReached={handleCardLimitReached}
       />
       <MobileImageTextTranslateOverlay
@@ -1353,8 +1465,12 @@ export function MobileLandingDashboard() {
       />
       <MobileCardGroupSheet
         open={groupCardOpen}
-        onClose={() => setGroupCardOpen(false)}
+        onClose={() => {
+          setGroupCardOpen(false);
+          setGroupCardHandoff(null);
+        }}
         language={selectedLanguage}
+        initialExpandedGroup={groupCardHandoff}
         onSubscriptionLimitReached={handleCardLimitReached}
       />
 

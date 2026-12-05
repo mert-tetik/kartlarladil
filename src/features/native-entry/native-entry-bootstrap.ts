@@ -1,5 +1,6 @@
 import { CARD_GROUPS } from "@/features/cards/card-groups";
 import { VOCABULARY_CARDS } from "@/data/cards";
+import { getCardDefinition } from "@/data/card-definitions";
 import { getCurrentAuthUser } from "@/features/auth/auth-session";
 import {
   getCloudProgressStatsAction,
@@ -29,6 +30,7 @@ export interface NativeEntryCardSummary {
   correctCount: number;
   addedAt: string;
   learnedAt: string | null;
+  definition: string | null;
 }
 
 function getPoints(profile: NonNullable<Awaited<ReturnType<typeof getCurrentAuthUser>>>["profile"]) {
@@ -43,7 +45,7 @@ function getPoints(profile: NonNullable<Awaited<ReturnType<typeof getCurrentAuth
   );
 }
 
-function toSummary(card: VocabularyCard, inventory?: InventoryCard): NativeEntryCardSummary {
+function toSummary(card: VocabularyCard, inventory?: InventoryCard, uiLocale = "en"): NativeEntryCardSummary {
   return {
     id: inventory?.cardId ?? card.sourceKey,
     sourceKey: card.sourceKey,
@@ -59,10 +61,11 @@ function toSummary(card: VocabularyCard, inventory?: InventoryCard): NativeEntry
     correctCount: inventory?.correctCount ?? 0,
     addedAt: inventory?.addedAt ?? "",
     learnedAt: inventory?.learnedAt ?? null,
+    definition: getCardDefinition(card, uiLocale as Parameters<typeof getCardDefinition>[1]),
   };
 }
 
-function mapInventoryCards(inventory: InventoryCard[], customCards: VocabularyCard[]) {
+function mapInventoryCards(inventory: InventoryCard[], customCards: VocabularyCard[], uiLocale: string) {
   const cardsByKey = new Map<string, VocabularyCard>();
   for (const card of [...VOCABULARY_CARDS, ...customCards]) {
     cardsByKey.set(card.sourceKey, card);
@@ -71,16 +74,16 @@ function mapInventoryCards(inventory: InventoryCard[], customCards: VocabularyCa
 
   return inventory.slice(0, MAX_NATIVE_CARDS).flatMap((inventoryCard) => {
     const card = cardsByKey.get(inventoryCard.cardId);
-    return card ? [toSummary(card, inventoryCard)] : [];
+    return card ? [toSummary(card, inventoryCard, uiLocale)] : [];
   });
 }
 
-function getDrawCards(language: string, ownedCards: readonly NativeEntryCardSummary[]) {
+function getDrawCards(language: string, ownedCards: readonly NativeEntryCardSummary[], uiLocale: string) {
   const ownedKeys = new Set(ownedCards.flatMap((card) => [card.id, card.sourceKey]));
   return VOCABULARY_CARDS
     .filter((card) => card.language === language && !ownedKeys.has(card.id) && !ownedKeys.has(card.sourceKey))
     .slice(0, MAX_NATIVE_DRAW_CARDS)
-    .map((card) => toSummary(card));
+    .map((card) => toSummary(card, undefined, uiLocale));
 }
 
 function getCurrentStreak(activityDates: readonly string[]) {
@@ -130,7 +133,8 @@ export async function buildNativeEntryBootstrap() {
   }
 
   const customCards = customCardsResult.status === "success" ? customCardsResult.data ?? [] : [];
-  const cards = mapInventoryCards(inventoryResult.data.cards, customCards);
+  const uiLocale = user.profile.preferredUiLocale ?? "en";
+  const cards = mapInventoryCards(inventoryResult.data.cards, customCards, uiLocale);
   const learningLanguage = user.profile.preferredLanguageCode ?? "en";
   const languageCards = cards.filter((card) => card.language === learningLanguage);
   const activeCards = languageCards.filter((card) => card.status !== "learned");
@@ -142,6 +146,7 @@ export async function buildNativeEntryBootstrap() {
     schemaVersion: NATIVE_ENTRY_SCHEMA_VERSION,
     authenticated: true,
     userId: user.id,
+    email: user.email,
     displayName: user.profile.displayName ?? "",
     points: getPoints(user.profile),
     uiLocale: user.profile.preferredUiLocale ?? "en",
@@ -153,6 +158,7 @@ export async function buildNativeEntryBootstrap() {
     workedCount: workedCards.length,
     learnedCount: learnedCards.length,
     currentStreak: getCurrentStreak((dailyLoginResult.data ?? []).map((row) => row.activity_date)),
+    streakDates: (dailyLoginResult.data ?? []).map((row) => row.activity_date),
     blueGems: user.profile.blueGems,
     greenGems: user.profile.greenGems,
     purpleGems: user.profile.purpleGems,
@@ -165,7 +171,7 @@ export async function buildNativeEntryBootstrap() {
       endsAt: entitlements.endsAt,
     },
     cards,
-    drawCards: getDrawCards(learningLanguage, cards),
+    drawCards: getDrawCards(learningLanguage, cards, uiLocale),
     cardGroups: CARD_GROUPS.map((group) => group.id),
   };
 }

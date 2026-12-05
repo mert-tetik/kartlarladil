@@ -4,12 +4,14 @@ import { z } from "zod";
 import { getCurrentAuthUser } from "@/features/auth/auth-session";
 import { isLanguageCode, isLocaleCode } from "@/data/languages";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { isThemePaid, THEMES } from "@/lib/themes";
+import { getUserEntitlements } from "@/features/subscriptions/subscription-service";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const inputSchema = z.object({
-  field: z.enum(["preferred_language_code", "preferred_ui_locale"]),
+  field: z.enum(["preferred_language_code", "preferred_ui_locale", "theme"]),
   value: z.string().min(1).max(16),
 }).strict();
 
@@ -26,8 +28,17 @@ export async function POST(request: Request) {
   if (!parsed.success) return responseJson({ status: "error", errorCode: "invalid_request" }, 400);
   const valid = parsed.data.field === "preferred_language_code"
     ? isLanguageCode(parsed.data.value)
-    : isLocaleCode(parsed.data.value);
+    : parsed.data.field === "preferred_ui_locale"
+      ? isLocaleCode(parsed.data.value)
+      : THEMES.some((theme) => theme.id === parsed.data.value);
   if (!valid) return responseJson({ status: "error", errorCode: "invalid_request" }, 400);
+
+  if (parsed.data.field === "theme" && isThemePaid(parsed.data.value)) {
+    const entitlements = await getUserEntitlements(user.id);
+    if (entitlements.effectivePlan === "free") {
+      return responseJson({ status: "error", errorCode: "theme_subscription_required" }, 403);
+    }
+  }
 
   const supabase = await createSupabaseServerClient();
   const { error } = await supabase

@@ -4,6 +4,8 @@ import { z } from "zod";
 import { getCurrentAuthUser } from "@/features/auth/auth-session";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { claimMissionRewardAction, listUserMissionsAction } from "@/features/missions/mission-actions";
+import { AI_PRACTICE_CHARACTERS } from "@/features/ai-practice/ai-practice-data";
+import { createTranslator } from "@/i18n/dictionaries";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -31,7 +33,35 @@ export async function GET() {
     bestWordMatchLevel: 0,
     practicedCharacterIds: new Set((practicedCharacters ?? []).map((row) => String(row.character_id))),
   });
-  return responseJson(result as unknown as Record<string, unknown>, result.status === "success" ? 200 : 500);
+  if (result.status !== "success") {
+    return responseJson(result as unknown as Record<string, unknown>, 500);
+  }
+
+  const t = createTranslator(user.profile.preferredUiLocale ?? "en");
+  const missions = result.missions.map((mission) => {
+    const definition = mission.definition;
+    const character = definition.characterId
+      ? AI_PRACTICE_CHARACTERS.find((item) => item.id === definition.characterId)
+      : undefined;
+    const gameLabel = definition.game
+      ? t(`games.${definition.game}.title` as Parameters<typeof t>[0])
+      : undefined;
+    const characterName = (user.profile.preferredLanguageCode
+      ? character?.namesByLanguage[user.profile.preferredLanguageCode]
+      : undefined)
+      ?? character?.namesByLanguage.en;
+
+    return {
+      ...mission,
+      definition: {
+        ...definition,
+        ...(gameLabel ? { gameLabel } : {}),
+        ...(characterName ? { characterName } : {}),
+      },
+    };
+  });
+
+  return responseJson({ ...result, missions });
 }
 
 export async function POST(request: Request) {

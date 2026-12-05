@@ -749,7 +749,14 @@ export function BonusQuestionView({
     const characters = getAiPracticeCharacters();
     return characters[Math.floor(Math.random() * characters.length)] ?? characters[0]!;
   });
-  const rewardFlightReady = rewardRevealCollected && showingAnswer && answerAccepted === true;
+  const rewardDelivered =
+    rewardRevealCollected &&
+    showingAnswer &&
+    answerAccepted === true &&
+    rewardReady;
+  const rewardFlightReady =
+    rewardDelivered &&
+    (showPointFlight || Boolean(gemRewards?.length));
   const showRewardHud = rewardFlightReady;
   const rewardAnimationGate = useRewardAnimationGate({
     onPointsComplete: onFlightComplete,
@@ -829,12 +836,12 @@ export function BonusQuestionView({
               ref={sourceRef}
               className="relative aspect-[1536/1000] w-[min(74vw,27rem)] overflow-visible"
               data-bonus-reward-source
-              data-bonus-reward-source-state={rewardRevealCollected ? "exiting" : "idle"}
+              data-bonus-reward-source-state={rewardFlightReady ? "exiting" : "idle"}
             >
                 <div
                   className={cn(
                     "bonus-reward-ray-field",
-                    rewardRevealCollected && "bonus-reward-ray-field--hidden",
+                    rewardFlightReady && "bonus-reward-ray-field--hidden",
                   )}
                   data-bonus-reward-rays
                   aria-hidden="true"
@@ -851,7 +858,7 @@ export function BonusQuestionView({
                 priority
                 className={cn(
                   "relative z-10 h-auto w-full object-contain",
-                  rewardRevealCollected
+                  rewardFlightReady
                     ? "animate-bonus-reward-reveal-exit"
                     : "animate-bonus-reward-reveal-rotate",
                 )}
@@ -862,13 +869,13 @@ export function BonusQuestionView({
           {rewardHudPortal}
           {rewardFlightReady
             ? <RewardScatter
-                points={{
+                points={showPointFlight ? {
                   amount: points,
                   source: sourceRef,
                   targetSelector: "[data-bonus-reward-score]",
                   placement: { origin: "center" },
                   zIndex: 80,
-                }}
+                } : null}
                 gems={{
                   rewards: gemRewards ?? [],
                   source: sourceRef,

@@ -464,6 +464,8 @@ const QUIZ_CARD_LEVEL_UP_ANIMATION_FALLBACK_BUFFER_MS = 40;
 const QUIZ_CARD_PROGRESS_IDLE_ROTATION_DURATION_MS = 800;
 const QUIZ_QUESTION_ENTRY_DURATION_MS = 360;
 const QUIZ_FLOW_TRANSITION_DURATION_MS = 360;
+const BONUS_REWARD_REQUEST_FALLBACK_MS = 8_000;
+const BONUS_REWARD_FLIGHT_FALLBACK_MS = 4_000;
 // The real completion signal is animationend. This small buffer is used only
 // when a WebView drops that event, so its timer cannot win the race and start
 // the transition before the final animation frame.
@@ -942,6 +944,10 @@ export function QuizStation({
       // unmounting, so there is no next quiz screen to mount anymore.
       pendingQuizTransitionRef.current?.cancel();
       pendingQuizTransitionRef.current = null;
+      if (bonusRewardAutoAdvanceTimeoutRef.current !== null) {
+        window.clearTimeout(bonusRewardAutoAdvanceTimeoutRef.current);
+        bonusRewardAutoAdvanceTimeoutRef.current = null;
+      }
       if (bonusRewardHudExitTimeoutRef.current !== null) {
         window.clearTimeout(bonusRewardHudExitTimeoutRef.current);
       }
@@ -3108,6 +3114,7 @@ export function QuizStation({
   const finishBonusRewardFlow = useCallback(() => {
     if (
       bonusRewardFlowCompletedRef.current ||
+      !bonusRewardServerSettledRef.current ||
       !bonusPointFlightDoneRef.current ||
       !bonusGemFlightDoneRef.current
     ) {
@@ -3140,6 +3147,30 @@ export function QuizStation({
     advanceQuizRef.current({ skipRankUpCheck: true });
   }, [deferPendingRankCheck, pendingStreak, refreshStats, transitionToStreakCelebration]);
 
+  function scheduleBonusRewardFlowWatchdog(requestId: number, delayMs: number) {
+    if (bonusRewardAutoAdvanceTimeoutRef.current !== null) {
+      window.clearTimeout(bonusRewardAutoAdvanceTimeoutRef.current);
+    }
+
+    bonusRewardAutoAdvanceTimeoutRef.current = window.setTimeout(() => {
+      bonusRewardAutoAdvanceTimeoutRef.current = null;
+      if (
+        requestId !== bonusRewardRequestRef.current ||
+        bonusRewardFlowCompletedRef.current
+      ) {
+        return;
+      }
+
+      // WebViews can drop animation callbacks and requests can stall. Neither
+      // is allowed to strand the learner on the collected-reward overlay.
+      bonusRewardServerSettledRef.current = true;
+      bonusPointFlightDoneRef.current = true;
+      bonusGemFlightDoneRef.current = true;
+      finishBonusGemDisplay(bonusGemFinalBalancesRef.current);
+      finishBonusRewardFlow();
+    }, delayMs);
+  }
+
   function handleBonusRewardCollect() {
     if (bonusRewardClaimedRef.current) return;
 
@@ -3158,6 +3189,7 @@ export function QuizStation({
     bonusGemFlightDoneRef.current = false;
     bonusRewardFlowCompletedRef.current = false;
     const rewardRequestId = ++bonusRewardRequestRef.current;
+    scheduleBonusRewardFlowWatchdog(rewardRequestId, BONUS_REWARD_REQUEST_FALLBACK_MS);
 
     if (quizSessionId) {
       void awardQuizBonusPoints(quizSessionId, item.bonusId)
@@ -3190,6 +3222,8 @@ export function QuizStation({
             return;
           }
 
+          scheduleBonusRewardFlowWatchdog(rewardRequestId, BONUS_REWARD_FLIGHT_FALLBACK_MS);
+
           if (!awarded && result.success) {
             bonusPointFlightDoneRef.current = true;
           }
@@ -3213,6 +3247,8 @@ export function QuizStation({
             return;
           }
 
+          scheduleBonusRewardFlowWatchdog(rewardRequestId, BONUS_REWARD_FLIGHT_FALLBACK_MS);
+
           const pointFlightWasDone = bonusPointFlightDoneRef.current;
           bonusPointFlightDoneRef.current = pointFlightWasDone;
           bonusGemFlightDoneRef.current = true;
@@ -3226,6 +3262,7 @@ export function QuizStation({
       bonusGemFlightDoneRef.current = true;
       setBonusPointFlightEnabled(true);
       setBonusRewardReady(true);
+      scheduleBonusRewardFlowWatchdog(rewardRequestId, BONUS_REWARD_FLIGHT_FALLBACK_MS);
     }
   }
 

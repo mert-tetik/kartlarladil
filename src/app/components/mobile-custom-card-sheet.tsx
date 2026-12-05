@@ -33,7 +33,23 @@ import type { LanguageCode, LimitErrorCode, VocabularyCard } from "@/types/domai
 const PREVIEW_REVEAL_DELAY_MS = 1_170;
 const PREVIEW_EXIT_DURATION_MS = 1_080;
 
-export function MobileCustomCardSheet({ open, onClose, onSubscriptionLimitReached, landingLanguage }: { open: boolean; onClose: () => void; onSubscriptionLimitReached?: (errorCode: LimitErrorCode) => void; landingLanguage: LanguageCode }) {
+export function MobileCustomCardSheet({
+  open,
+  onClose,
+  onSubscriptionLimitReached,
+  landingLanguage,
+  initialTerm,
+  initialTargetLanguage,
+  initialDirection,
+}: {
+  open: boolean;
+  onClose: () => void;
+  onSubscriptionLimitReached?: (errorCode: LimitErrorCode) => void;
+  landingLanguage: LanguageCode;
+  initialTerm?: string;
+  initialTargetLanguage?: LanguageCode;
+  initialDirection?: CreateCardDirection;
+}) {
   const { locale } = useLocale();
   const t = useT();
   const showTutorialClosePointer = useTutorialCardCloseGuidance("custom-card");
@@ -71,11 +87,12 @@ export function MobileCustomCardSheet({ open, onClose, onSubscriptionLimitReache
     if (!open) return;
 
     const frame = window.requestAnimationFrame(() => {
-      setTargetLanguage(landingLanguage);
-      setDirection("learning-to-native");
+      setTargetLanguage(initialTargetLanguage ?? landingLanguage);
+      setDirection(initialDirection ?? "learning-to-native");
+      setTerm(initialTerm ?? "");
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [landingLanguage, open]);
+  }, [initialDirection, initialTargetLanguage, initialTerm, landingLanguage, open]);
 
   useEffect(() => {
     if (!preview || previewReturning) return;

@@ -9,6 +9,7 @@ package __PACKAGE__;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.Trace;
 import androidx.lifecycle.DefaultLifecycleObserver;
 import androidx.lifecycle.LifecycleOwner;
 import androidx.lifecycle.ProcessLifecycleOwner;
@@ -20,17 +21,20 @@ public class Application extends android.app.Application {
     @Override
     public void onCreate() {
         super.onCreate();
+        Trace.beginSection("FD:Application.onCreate");
         // Start the complete WebView provider startup before the launcher
         // Activity exists. The real Activity WebView is created immediately
         // after the callback and remains behind the native loading overlay.
-        NativeWebViewStartup.initializeAtProcessStart(this);
+        NativeWebViewStartup.initializeAtProcessStart(this, shouldPreloadWebViewProvider());
         // Firebase is ancillary to the first frame. Defer its setup until the
         // Activity launch message has returned so analytics cannot extend the
         // native launch window or delay the native loading handoff.
         new Handler(Looper.getMainLooper()).post(this::initializeAnalytics);
+        Trace.endSection();
     }
 
     private void initializeAnalytics() {
+        Trace.beginSection("FD:FirebaseAnalytics.initialize");
         try {
             FirebaseApp.initializeApp(this);
             FirebaseAnalytics analytics = FirebaseAnalytics.getInstance(this);
@@ -43,6 +47,21 @@ public class Application extends android.app.Application {
         } catch (Exception e) {
             // Ignore analytics initialization failures so the app does not crash on startup.
         }
+        Trace.endSection();
 
+    }
+
+    private boolean shouldPreloadWebViewProvider() {
+        int resourceId = getResources().getIdentifier(
+                "vite_poc_skip_webview_preload",
+                "bool",
+                getPackageName()
+        );
+        if (resourceId == 0) return true;
+        try {
+            return !getResources().getBoolean(resourceId);
+        } catch (RuntimeException ignored) {
+            return true;
+        }
     }
 }

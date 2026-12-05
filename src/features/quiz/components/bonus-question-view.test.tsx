@@ -227,6 +227,47 @@ describe("BonusQuestionView", () => {
     expect(container.querySelectorAll("[data-reward-gem-target]")).toHaveLength(3);
   });
 
+  it("keeps the reward visible until the server confirms which rewards should fly", () => {
+    const props = {
+      question: matchingQuestion,
+      showingAnswer: true,
+      answerAccepted: true,
+      rewardRevealVisible: true,
+      gemRewards: [] as Array<{ type: "blue" | "green" | "purple"; amount: number }>,
+      onSubmit: vi.fn(),
+      onSkip: vi.fn(),
+      onNext: vi.fn(),
+    };
+    const { rerender } = render(
+      <LocaleProvider initialLocale="en">
+        <BonusQuestionView {...props} rewardReady={false} showPointFlight={false} />
+      </LocaleProvider>,
+    );
+
+    fireEvent.pointerDown(document.body.querySelector("[data-bonus-reward-reveal]")!);
+    expect(document.body.querySelector("[data-bonus-reward-source]"))
+      .toHaveAttribute("data-bonus-reward-source-state", "idle");
+    expect(document.body.querySelector("[data-bonus-reward-hud]")).not.toBeInTheDocument();
+
+    rerender(
+      <LocaleProvider initialLocale="en">
+        <BonusQuestionView {...props} rewardReady showPointFlight={false} />
+      </LocaleProvider>,
+    );
+    expect(document.body.querySelector("[data-bonus-reward-source]"))
+      .toHaveAttribute("data-bonus-reward-source-state", "idle");
+    expect(document.body.querySelector("[data-bonus-reward-hud]")).not.toBeInTheDocument();
+
+    rerender(
+      <LocaleProvider initialLocale="en">
+        <BonusQuestionView {...props} rewardReady showPointFlight />
+      </LocaleProvider>,
+    );
+    expect(document.body.querySelector("[data-bonus-reward-source]"))
+      .toHaveAttribute("data-bonus-reward-source-state", "exiting");
+    expect(document.body.querySelector("[data-bonus-reward-hud]")).toBeInTheDocument();
+  });
+
   it("mounts the point flight icons after reward geometry is available", async () => {
     const rectSpy = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
       if (this.hasAttribute("data-bonus-reward-source")) return { left: 120, top: 240, width: 160, height: 104 } as DOMRect;

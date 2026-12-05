@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type MouseEvent } from "react";
 import Image from "next/image";
+import { useSearchParams } from "next/navigation";
 import { Flame } from "lucide-react";
 import { ScoreIcon } from "@/components/score-icon";
 import { SegmentedToggle } from "@/components/ui/segmented-toggle";
@@ -77,13 +78,18 @@ export function LeaderboardPageClient({
 }: {
   initialMode?: LeaderboardMode;
 }) {
+  const searchParams = useSearchParams();
   const { locale } = useLocale();
   const t = useT();
   const { showMessage } = useAppMessage();
   const { updateProfileField } = useAuthSession();
   const leaderboardConsentTestMode = useLeaderboardConsentTestMode();
-  const [selectedMode, setSelectedMode] = useState<LeaderboardMode>(initialMode);
-  const [dataMode, setDataMode] = useState<LeaderboardMode>(initialMode);
+  const queryMode = searchParams.get("mode");
+  const resolvedInitialMode: LeaderboardMode = queryMode === "streaks" || queryMode === "medals"
+    ? queryMode
+    : initialMode;
+  const [selectedMode, setSelectedMode] = useState<LeaderboardMode>(resolvedInitialMode);
+  const [dataMode, setDataMode] = useState<LeaderboardMode>(resolvedInitialMode);
   const { data, loading, error, refresh } = useLeaderboardData({
     mode: dataMode,
     refreshOnMount: true,
@@ -96,6 +102,12 @@ export function LeaderboardPageClient({
   const [consentSourceRect, setConsentSourceRect] = useState<DOMRect | null>(null);
   const viewerRowRef = useRef<HTMLDivElement | null>(null);
   const modeTransitionFrameRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (resolvedInitialMode === selectedMode && resolvedInitialMode === dataMode) return;
+    setSelectedMode(resolvedInitialMode);
+    setDataMode(resolvedInitialMode);
+  }, [dataMode, resolvedInitialMode, selectedMode]);
 
   const handleModeChange = useCallback((nextMode: LeaderboardMode) => {
     if (nextMode === selectedMode) {

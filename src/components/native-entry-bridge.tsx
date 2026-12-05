@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo } from "react";
+import { usePathname } from "next/navigation";
 import { useAuthSession } from "@/features/auth/auth-client";
 import { useInventoryStore } from "@/features/inventory/inventory-store";
 import { joinInventoryCards } from "@/features/inventory/inventory-selectors";
@@ -24,19 +25,25 @@ export type NativeEntryIntent = {
 };
 
 declare global {
-    interface Window {
-      FoxiesDeckNativeEntry?: {
-        reportAuthError?: (message: string) => void;
-        reportAuthConfirmation?: (message: string) => void;
-        reportWebBridgeReady?: () => void;
-      };
+  interface Window {
+    FoxiesDeckNativeEntry?: {
+      reportAuthError?: (message: string) => void;
+      reportAuthConfirmation?: (message: string) => void;
+      openGoogleAuthUrl?: (url: string) => boolean;
+      reportWebBridgeReady?: () => void;
+      reportWebLandingReady?: () => void;
+      setEntryContext?: (payload: string) => void;
+      setEntryReady?: () => void;
+    };
     __foxiesDeckNativeOpenIntent?: (
       intent: string,
       payload?: Record<string, unknown> | null,
     ) => void;
+    __foxiesDeckNativeLandingReady?: boolean;
     __foxiesDeckNativeStartGoogleAuth?: (register: boolean, nextPath: string) => void;
     __foxiesDeckNativeSubmitEmailAuth?: (payload: string) => void;
     __foxiesDeckNativeTrack?: (eventName: string) => void;
+    __foxiesDeckNativeApplySnapshot?: (serializedSnapshot: string) => void;
   }
 }
 
@@ -63,6 +70,7 @@ function getNativeAuthDestination(nextPath: string | undefined) {
 
 export function NativeEntryBridge() {
   const { locale } = useLocale();
+  const pathname = usePathname();
   const { user, isSessionReady } = useAuthSession();
   const inventory = useInventoryStore((state) => state.cards);
   const inventoryHydrated = useInventoryStore((state) => state.hydrated);
@@ -74,6 +82,8 @@ export function NativeEntryBridge() {
     enabled: Boolean(user),
     refreshOnMount: true,
   });
+  const applyNativeSnapshot = useInventoryStore((state) => state.applyNativeSnapshot);
+  const loadCloudInventory = useInventoryStore((state) => state.loadCloudInventory);
 
   useEffect(() => {
     window.__foxiesDeckNativeOpenIntent = (intent, payload = null) => {
@@ -104,7 +114,12 @@ export function NativeEntryBridge() {
           return;
         }
         markGoogleAuthPending();
-        window.location.assign(data.url);
+        // Keep the native entry surface in front while Android hands the
+        // OAuth URL to the system browser. Navigating the hidden WebView here
+        // would replace the page that owns the PKCE/callback bridge and could
+        // reveal the WebView intro before Google opens.
+        const openedExternally = window.FoxiesDeckNativeEntry?.openGoogleAuthUrl?.(data.url) === true;
+        if (!openedExternally) window.location.assign(data.url);
       } catch {
         notifyNative("reportAuthError", "Google sign-in could not be started.");
       }
@@ -143,8 +158,23 @@ export function NativeEntryBridge() {
 
     window.__foxiesDeckNativeTrack = (eventName) => {
       if (!/^[a-z0-9_]{1,64}$/.test(eventName)) return;
+      if (eventName === "tutorial_completed") {
+        trackAnalyticsEvent("tutorial_completed", { source: "native" }, { once: true });
+        sendTwaAnalyticsEvent("fd_tutorial_complete", { once: true });
+        return;
+      }
       trackAnalyticsEvent(eventName as Parameters<typeof trackAnalyticsEvent>[0], { source: "native" });
       sendTwaAnalyticsEvent(`fd_${eventName}`, { params: { source: "native" } });
+    };
+
+    window.__foxiesDeckNativeApplySnapshot = (serializedSnapshot) => {
+      try {
+        const snapshot = JSON.parse(serializedSnapshot) as unknown;
+        applyNativeSnapshot(snapshot);
+        void loadCloudInventory();
+      } catch {
+        // Native snapshots are an optional accelerator; the normal cloud load remains authoritative.
+      }
     };
 
     // Native may reveal the already-loaded WebView immediately after the
@@ -161,11 +191,12 @@ export function NativeEntryBridge() {
       delete window.__foxiesDeckNativeStartGoogleAuth;
       delete window.__foxiesDeckNativeSubmitEmailAuth;
       delete window.__foxiesDeckNativeTrack;
+      delete window.__foxiesDeckNativeApplySnapshot;
     };
-  }, []);
+  }, [applyNativeSnapshot, loadCloudInventory]);
 
   useEffect(() => {
-    const bridge = window.FoxiesDeckNativeLoading;
+    const bridge = window.FoxiesDeckNativeEntry;
     if (!bridge?.setEntryContext || !bridge.setEntryReady) return;
     if (hasSupabaseBrowserConfig() && !isSessionReady) return;
     if (user && !inventoryHydrated) return;
@@ -186,7 +217,8 @@ export function NativeEntryBridge() {
         (profile.streakPoints ?? 0) +
         (profile.missionPoints ?? 0) +
         (profile.quizResultPoints ?? 0) +
-        (profile.gamePoints ?? 0)
+        (profile.gamePoints ?? 0) +
+        (profile.gemPoints ?? 0)
       : 0;
 
     const selectedLanguage = profile?.preferredLanguageCode ?? locale;
@@ -194,6 +226,8 @@ export function NativeEntryBridge() {
     const activeCards = selectedLanguageCards.filter(({ inventory: cardState }) => cardState.status !== "learned");
     const learnedCards = selectedLanguageCards.filter(({ inventory: cardState }) => cardState.status === "learned");
     const workedCards = activeCards.filter(({ inventory: cardState }) => cardState.correctCount > 0);
+    const isNativeEntryRoute = pathname === "/" || pathname === "/native-launch";
+    const nativeSurfaceAllowed = isNativeEntryRoute && !Boolean(dayStreakOverlay?.isOpen);
 
     bridge.setEntryContext(JSON.stringify({
       authenticated: Boolean(user),
@@ -202,6 +236,8 @@ export function NativeEntryBridge() {
       points,
       uiLocale: profile?.preferredUiLocale ?? locale,
       learningLanguage: profile?.preferredLanguageCode ?? locale,
+      themeId: profile?.theme ?? "default-dark",
+      profilePictureIndex: profile?.profilePictureIndex ?? 0,
       onboardingCompleted: profile?.onboardingCompleted ?? false,
       mobileTutorial: new URLSearchParams(window.location.search).get("mobileTutorial") === "1",
       cards: cardSummary,
@@ -224,9 +260,17 @@ export function NativeEntryBridge() {
         : null,
       leaderboardLoading: Boolean(user) && leaderboardLoading,
       waitingMissionCount,
+      nativeSurfaceAllowed,
     }));
-    bridge.setEntryReady();
-  }, [dayStreakOverlay?.snapshot?.currentStreak, inventoryHydrated, isSessionReady, joinedCards, leaderboardData, leaderboardLoading, locale, stats.rank.icon, stats.rank.id, user, waitingMissionCount]);
+    if (isNativeEntryRoute) bridge.setEntryReady();
+    if (pathname === "/" && user && isSessionReady && inventoryHydrated) {
+      try {
+        bridge.reportWebLandingReady?.();
+      } catch {
+        // The native shell may be an older build without the handoff callback.
+      }
+    }
+  }, [dayStreakOverlay?.isOpen, dayStreakOverlay?.snapshot?.currentStreak, inventoryHydrated, isSessionReady, joinedCards, leaderboardData, leaderboardLoading, locale, pathname, stats.rank.icon, stats.rank.id, user, waitingMissionCount]);
 
   return null;
 }

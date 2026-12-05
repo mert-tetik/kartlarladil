@@ -176,6 +176,12 @@ export function AppNavigation({ user }: { user: AuthShellUser | null }) {
     };
   }, []);
 
+  useEffect(() => {
+    const openFromNativeEntry = () => setThemeOpen(true);
+    window.addEventListener("foxiesdeck:native-open-theme", openFromNativeEntry);
+    return () => window.removeEventListener("foxiesdeck:native-open-theme", openFromNativeEntry);
+  }, []);
+
   return (
     <>
       {!isGamesRoute && !isMessagingChatRoute ? (

@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Image from "next/image";
 import { ChevronDown, FolderPlus } from "lucide-react";
 import { createPortal } from "react-dom";
@@ -29,6 +29,7 @@ interface MobileCardGroupSheetProps {
   onClose: () => void;
   language: LanguageCode;
   onSubscriptionLimitReached?: (errorCode: LimitErrorCode, details?: ActiveCardLimitDetails) => void;
+  initialExpandedGroup?: string | null;
 }
 
 export function MobileCardGroupSheet({
@@ -36,6 +37,7 @@ export function MobileCardGroupSheet({
   onClose,
   language,
   onSubscriptionLimitReached,
+  initialExpandedGroup,
 }: MobileCardGroupSheetProps) {
   const { locale } = useLocale();
   const t = useT();
@@ -58,6 +60,16 @@ export function MobileCardGroupSheet({
     cardIds: string[];
     sourceRect: DOMRect | null;
   } | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const nextGroup = typeof initialExpandedGroup === "string"
+      && CARD_GROUPS.some((group) => group.id === initialExpandedGroup)
+      ? initialExpandedGroup as CardGroupIcon
+      : null;
+    const frame = window.requestAnimationFrame(() => setExpandedGroupId(nextGroup));
+    return () => window.cancelAnimationFrame(frame);
+  }, [initialExpandedGroup, open]);
 
   const inventoryIds = useMemo(() => new Set(cards.map((card) => card.cardId)), [cards]);
   const groups = useMemo(

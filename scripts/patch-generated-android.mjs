@@ -145,16 +145,17 @@ function patchRootBuildGradle(contents) {
   );
 }
 
-function buildAppGradle({ packageName, host, versionCode, versionName, minSdkVersion, meta }) {
+function buildAppGradle({ packageName, host, versionCode, versionName, minSdkVersion, meta, launchUrl, vitePocMode }) {
+  const googleServicesPlugin = "    id 'com.google.gms.google-services'\n";
   const metaResValues = meta.enabled
     ? `        resValue "string", "meta_analytics_enabled", "true"
         resValue "string", "facebook_app_id", "${quoteGroovy(meta.appId)}"
         resValue "string", "facebook_client_token", "${quoteGroovy(meta.clientToken)}"`
     : `        resValue "string", "meta_analytics_enabled", "false"`;
 
-  return `plugins {
+return `plugins {
     id 'com.android.application'
-    id 'com.google.gms.google-services'
+${googleServicesPlugin.trimEnd()}
 }
 
 android {
@@ -170,9 +171,11 @@ android {
 
         resValue "string", "appName", "FoxiesDeck"
         resValue "string", "launcherName", "FoxiesDeck"
-        resValue "string", "launchUrl", "https://${quoteGroovy(host)}/native-launch"
+        resValue "string", "launchUrl", "${quoteGroovy(launchUrl)}"
         resValue "string", "hostName", "${quoteGroovy(host)}"
         resValue "bool", "native_entry_enabled", "${NATIVE_ENTRY_ENABLED}"
+        resValue "bool", "vite_poc_mode", "${vitePocMode}"
+        resValue "bool", "vite_poc_skip_webview_preload", "${process.env.FOXIESDECK_VITE_POC_SKIP_WEBVIEW_PRELOAD === "1"}"
 ${metaResValues}
     }
 
@@ -238,7 +241,7 @@ dependencies {
 `;
 }
 
-const HYBRID_MANIFEST = ({ packageName, meta }) => {
+const HYBRID_MANIFEST = ({ packageName, meta, vitePocMode }) => {
   const advertiserIdPermission = meta.enabled
     ? `    <uses-permission android:name="com.google.android.gms.permission.AD_ID" />`
     : `    <uses-permission android:name="com.google.android.gms.permission.AD_ID" tools:node="remove" />
@@ -270,15 +273,17 @@ const HYBRID_MANIFEST = ({ packageName, meta }) => {
             android:name="com.facebook.sdk.AdvertiserIDCollectionEnabled"
             android:value="true" />`
     : "";
-  const disabledMetaProvider = meta.enabled
-    ? ""
-    : `
-        <!-- facebook-core is compiled into every shell, but must not auto-initialize
-             without the paired Meta credentials. -->
+  // facebook-core contributes a ContentProvider that initializes the SDK while
+  // Android is still binding the Application. That work is synchronous on the
+  // launch thread and can extend (or even trip) the system startup ANR window.
+  // We initialize Meta explicitly after the WebView/native launch surface is
+  // ready, so remove the provider in both enabled and disabled builds.
+  const disabledMetaProvider = `
         <provider
             android:name="com.facebook.internal.FacebookInitProvider"
             android:authorities="${packageName}.FacebookInitProvider"
             tools:node="remove" />`;
+  const disabledFirebaseProvider = "";
 
   return `<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
@@ -319,6 +324,7 @@ ${advertiserIdPermission}
             android:value="false" />
 ${metaMetadata}
 ${disabledMetaProvider}
+${disabledFirebaseProvider}
 
         <activity
             android:name="${packageName}.LauncherActivity"
@@ -382,10 +388,13 @@ const LAUNCHER_COLOR = "#FE6507";
 const NATIVE_SPLASH_SOURCE = path.join(ROOT, "public", "splash.png");
 const NATIVE_SUPER_WATER_SOURCE = path.join(ROOT, "public", "fonts", "super-water.ttf");
 const NATIVE_ENTRY_HTML_SOURCE = path.join(TEMPLATE_DIR, "native-entry.html");
-const NATIVE_MANROPE_LATIN_SOURCE = path.join(ROOT, ".next", "static", "media", "8760c4774489e4ba-s.woff2");
-const NATIVE_MANROPE_LATIN_EXT_SOURCE = path.join(ROOT, ".next", "static", "media", "f9e1dbe9676d9bb6-s.woff2");
-const NATIVE_FRAUNCES_LATIN_SOURCE = path.join(ROOT, ".next", "static", "media", "af4bf8399d1aacdf-s.woff2");
-const NATIVE_FRAUNCES_LATIN_EXT_SOURCE = path.join(ROOT, ".next", "static", "media", "4da3161b738b07dd-s.woff2");
+const NEXT_STATIC_MEDIA_DIR = process.env.FOXIESDECK_STATIC_MEDIA_DIR
+  ? path.resolve(process.env.FOXIESDECK_STATIC_MEDIA_DIR)
+  : path.join(ROOT, ".next", "static", "media");
+const NATIVE_MANROPE_LATIN_SOURCE = path.join(NEXT_STATIC_MEDIA_DIR, "8760c4774489e4ba-s.woff2");
+const NATIVE_MANROPE_LATIN_EXT_SOURCE = path.join(NEXT_STATIC_MEDIA_DIR, "f9e1dbe9676d9bb6-s.woff2");
+const NATIVE_FRAUNCES_LATIN_SOURCE = path.join(NEXT_STATIC_MEDIA_DIR, "af4bf8399d1aacdf-s.woff2");
+const NATIVE_FRAUNCES_LATIN_EXT_SOURCE = path.join(NEXT_STATIC_MEDIA_DIR, "4da3161b738b07dd-s.woff2");
 
 const APP_THEME = `<?xml version="1.0" encoding="utf-8"?>
 <resources>
@@ -563,10 +572,30 @@ async function copyNativeEntryAssets(projectDir) {
     [path.join(ROOT, "public", "splash.png"), "native_splash.png"],
     [path.join(ROOT, "public", "leaderboard-icon-v20261006-2.webp"), "native_leaderboard_icon.webp"],
     [path.join(ROOT, "public", "mission-icon-v20261006-2.webp"), "native_mission_icon.webp"],
-    [path.join(ROOT, "public", "day-streak", "day-streak-icon-v20261006.webp"), "native_day_streak_icon.webp"],
+     [path.join(ROOT, "public", "day-streak", "day-streak-icon-v20261006.webp"), "native_day_streak_icon.webp"],
+     [path.join(ROOT, "public", "day-streak", "day-streak-dark-v2-poster.webp"), "native_day_streak_poster.webp"],
     [path.join(ROOT, "public", "leaderboard", "series-leaderboard-icon-v20261006-4.webp"), "native_series_leaderboard_icon.webp"],
+    [path.join(ROOT, "public", "mobile-nav-icons", "color-palette.webp"), "native_color_palette.webp"],
+    [path.join(ROOT, "public", "mobile-nav-icons", "game.webp"), "native_nav_game.webp"],
+    [path.join(ROOT, "public", "mobile-nav-icons", "practice.webp"), "native_nav_practice.webp"],
+    [path.join(ROOT, "public", "mobile-nav-icons", "home.webp"), "native_nav_home.webp"],
+    [path.join(ROOT, "public", "mobile-nav-icons", "question-mark.webp"), "native_nav_ask.webp"],
+    [path.join(ROOT, "public", "mobile-nav-icons", "fire.webp"), "native_nav_premium.webp"],
+    [path.join(ROOT, "public", "card-icons", "draw_cards_button.webp"), "native_draw_cards_button.webp"],
+    [path.join(ROOT, "public", "card-icons", "add_custom_card_button.webp"), "native_add_custom_card_button.webp"],
+    [path.join(ROOT, "public", "card-icons", "add_cards_with_groups.webp"), "native_add_cards_with_groups.webp"],
+    [path.join(ROOT, "public", "card-icons", "card-in-deck-tick.webp"), "native_card_in_deck_tick.webp"],
+    [path.join(ROOT, "public", "pointer-icon.webp"), "native_pointer_icon.webp"],
+    [path.join(ROOT, "public", "mascots", "mascot5.webp"), "native_mascot5.webp"],
+    [path.join(ROOT, "public", "mascots", "tutorial-welcome", "arrow.webp"), "native_tutorial_arrow.webp"],
+    [path.join(ROOT, "public", "card-status", "kart_ogreniliyor_madalyasi.webp"), "native_card_status_active.webp"],
+    [path.join(ROOT, "public", "card-status", "kart_ogrenildi_madalyasi.webp"), "native_card_status_learned.webp"],
     [path.join(ROOT, "public", "score-icon.webp"), "native_score_icon.webp"],
     [path.join(ROOT, "public", "quiz", "result-cards", "star.webp"), "native_medal_icon.webp"],
+    ...["a1-green-v2", "a2-turquoise-v2", "b1-purple-v2", "b2-orange-v2", "c1-red-v2"].map((name) => [
+      path.join(ROOT, "public", "card-podiums", `${name}.webp`),
+      `native_podium_${name}.webp`,
+    ]),
     ...Array.from({ length: 10 }, (_, index) => [
       path.join(ROOT, "public", "ranks", `rank${index + 1}.webp`),
       `native_rank_${index + 1}.webp`,
@@ -574,6 +603,23 @@ async function copyNativeEntryAssets(projectDir) {
     [path.join(ROOT, "public", "gems", "blue-gem.webp"), "native_blue_gem.webp"],
     [path.join(ROOT, "public", "gems", "green-gem.webp"), "native_green_gem.webp"],
     [path.join(ROOT, "public", "gems", "purple-gem.webp"), "native_purple_gem.webp"],
+     [path.join(ROOT, "public", "subscription-restrictions", "subscription-restriction-en.webp"), "subscription-restrictions/subscription-restriction-en.webp"],
+     [path.join(ROOT, "public", "subscription-restrictions", "subscription-restriction-tr.webp"), "subscription-restrictions/subscription-restriction-tr.webp"],
+     [path.join(ROOT, "public", "subscriptions", "plan-premium-v1.webp"), "subscriptions/plan-premium-v1.webp"],
+     [path.join(ROOT, "public", "subscriptions", "plan-pro-v2.webp"), "subscriptions/plan-pro-v2.webp"],
+     [path.join(ROOT, "public", "pricing-buttons", "pricing-pro-basic-button-v2.webp"), "pricing-buttons/pricing-pro-basic-button-v2.webp"],
+     [path.join(ROOT, "public", "pricing-buttons", "pricing-pro-active-button-v2.webp"), "pricing-buttons/pricing-pro-active-button-v2.webp"],
+     [path.join(ROOT, "public", "pricing-buttons", "pricing-active-button-v2.webp"), "pricing-buttons/pricing-active-button-v2.webp"],
+    [path.join(ROOT, "public", "missions", "mission-lock-icon-v3.webp"), "native_mission_lock_icon.webp"],
+    [path.join(ROOT, "public", "missions", "mission-blue-gem-lock-v1.webp"), "native_mission_blue_gem_lock.webp"],
+    [path.join(ROOT, "public", "missions", "mission-green-gem-lock-v1.webp"), "native_mission_green_gem_lock.webp"],
+    [path.join(ROOT, "public", "missions", "mission-purple-gem-lock-v1.webp"), "native_mission_purple_gem_lock.webp"],
+    [path.join(ROOT, "public", "missions", "mission-points-lock-v1.webp"), "native_mission_points_lock.webp"],
+    [path.join(ROOT, "public", "missions", "mission-claim-bubble-check-v4.webp"), "native_mission_claim_bubble.webp"],
+    ...["wood", "iron", "gold", "diamond", "emerald", "ruby"].map((tier) => [
+      path.join(ROOT, "public", "chests", `${tier === "wood" ? "wooden" : tier}_chest.webp`),
+      `native_chest_${tier}.webp`,
+    ]),
     ...["ar", "de", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "ru", "tr"]
       .map((code) => [path.join(ROOT, "public", "flags", "language", `${code}.webp`), `native_flag_${code}.webp`]),
     [path.join(ROOT, "public", "flags", "language", "zh-CN.webp"), "native_flag_zh_cn.webp"],
@@ -582,8 +628,110 @@ async function copyNativeEntryAssets(projectDir) {
       `native_profile_${index + 1}.webp`,
     ]),
   ]) {
+    await fs.mkdir(path.dirname(path.join(assetsDirectory, target)), { recursive: true });
     await fs.copyFile(source, path.join(assetsDirectory, target));
   }
+
+  const nativeGroupSourceDirectory = path.join(ROOT, "public", "card-groups");
+  const nativeGroupTargetDirectory = path.join(assetsDirectory, "card-groups");
+  await fs.mkdir(nativeGroupTargetDirectory, { recursive: true });
+  for (const fileName of await fs.readdir(nativeGroupSourceDirectory)) {
+    if (!fileName.endsWith(".webp")) continue;
+    await fs.copyFile(
+      path.join(nativeGroupSourceDirectory, fileName),
+      path.join(nativeGroupTargetDirectory, fileName),
+    );
+  }
+  const protrusionSource = path.join(ROOT, "public", "missions", "cikinti-v2.webp");
+  const protrusionTargetDirectory = path.join(assetsDirectory, "missions");
+  await fs.mkdir(protrusionTargetDirectory, { recursive: true });
+  await fs.copyFile(protrusionSource, path.join(protrusionTargetDirectory, "cikinti-v2.webp"));
+  for (const tone of ["brand", "learn", "learned", "lime", "purple", "mission"]) {
+    await fs.copyFile(
+      path.join(ROOT, "public", "missions", `cikinti-v2-${tone}.webp`),
+      path.join(protrusionTargetDirectory, `cikinti-v2-${tone}.webp`),
+    );
+  }
+
+  const chestFramesSourceDirectory = path.join(ROOT, "public", "chests", "opening-frames");
+  const chestFramesTargetDirectory = path.join(assetsDirectory, "chests", "opening-frames");
+  for (const tier of ["wood", "iron", "gold", "diamond", "emerald", "ruby"]) {
+    const sourceDirectory = path.join(chestFramesSourceDirectory, `${tier}-frames`);
+    const targetDirectory = path.join(chestFramesTargetDirectory, `${tier}-frames`);
+    await fs.mkdir(targetDirectory, { recursive: true });
+    for (const fileName of await fs.readdir(sourceDirectory)) {
+      if (!fileName.endsWith(".webp")) continue;
+      await fs.copyFile(path.join(sourceDirectory, fileName), path.join(targetDirectory, fileName));
+    }
+  }
+  const chestOpeningsSourceDirectory = path.join(ROOT, "public", "chests", "openings");
+  const chestOpeningsTargetDirectory = path.join(assetsDirectory, "chests", "openings");
+  await fs.mkdir(chestOpeningsTargetDirectory, { recursive: true });
+  for (const fileName of await fs.readdir(chestOpeningsSourceDirectory)) {
+    if (!fileName.endsWith(".m4a")) continue;
+    await fs.copyFile(path.join(chestOpeningsSourceDirectory, fileName), path.join(chestOpeningsTargetDirectory, fileName));
+  }
+
+  const tutorialFramesSourceDirectory = path.join(ROOT, "public", "mascots", "tutorial-welcome", "frames");
+  const tutorialFramesTargetDirectory = path.join(assetsDirectory, "tutorial-welcome", "frames");
+  await fs.mkdir(tutorialFramesTargetDirectory, { recursive: true });
+  for (const fileName of await fs.readdir(tutorialFramesSourceDirectory)) {
+    if (!fileName.endsWith(".webp")) continue;
+    await fs.copyFile(
+      path.join(tutorialFramesSourceDirectory, fileName),
+      path.join(tutorialFramesTargetDirectory, fileName),
+    );
+  }
+  await fs.copyFile(
+    path.join(ROOT, "public", "mascots", "tutorial-welcome", "mascot-audio.m4a"),
+    path.join(assetsDirectory, "tutorial-welcome", "mascot-audio.m4a"),
+  );
+
+  const tutorialSpeechKeys = [
+    "welcome",
+    "welcome-add-cards",
+    "card-collection-prompt",
+    "landing-cards-action",
+    "landing-cards-message",
+    "landing-start-learning-action",
+  ];
+  for (const locale of ["tr", "en", "de", "ru", "fr", "es", "it", "pt", "nl", "pl", "ar", "ja", "ko", "zh-CN"]) {
+    const sourceDirectory = path.join(ROOT, "public", "tutorial-speech", locale);
+    const targetDirectory = path.join(assetsDirectory, "tutorial-speech", locale);
+    await fs.mkdir(targetDirectory, { recursive: true });
+    for (const key of tutorialSpeechKeys) {
+      await fs.copyFile(
+        path.join(sourceDirectory, `${key}.mp3`),
+        path.join(targetDirectory, `${key}.mp3`),
+      );
+    }
+  }
+
+  const dayStreakFramesSourceDirectory = path.join(ROOT, "public", "day-streak", "opening-frames", "dark");
+  const dayStreakFramesTargetDirectory = path.join(assetsDirectory, "day-streak", "opening-frames", "dark");
+  await fs.mkdir(dayStreakFramesTargetDirectory, { recursive: true });
+  for (const fileName of await fs.readdir(dayStreakFramesSourceDirectory)) {
+    if (!fileName.endsWith(".webp")) continue;
+    await fs.copyFile(
+      path.join(dayStreakFramesSourceDirectory, fileName),
+      path.join(dayStreakFramesTargetDirectory, fileName),
+    );
+  }
+  await fs.copyFile(
+    path.join(ROOT, "public", "day-streak", "daily_streak_sfx.mp3"),
+    path.join(assetsDirectory, "day-streak", "daily_streak_sfx.mp3"),
+  );
+
+  const nativeCardStatusDirectory = path.join(assetsDirectory, "native-entry-card-status");
+  await fs.mkdir(nativeCardStatusDirectory, { recursive: true });
+  await fs.copyFile(
+    path.join(ROOT, "public", "card-status", "kart_ogreniliyor_madalyasi.webp"),
+    path.join(nativeCardStatusDirectory, "kart_ogreniliyor_madalyasi.webp"),
+  );
+  await fs.copyFile(
+    path.join(ROOT, "public", "card-status", "kart_ogrenildi_madalyasi.webp"),
+    path.join(nativeCardStatusDirectory, "kart_ogrenildi_madalyasi.webp"),
+  );
 
   for (const [source, target] of [
     [NATIVE_MANROPE_LATIN_SOURCE, "native-manrope-latin.woff2"],
@@ -792,7 +940,7 @@ export async function patchGeneratedAndroidProject(
 ) {
   const appGradlePath = path.join(projectDir, "app", "build.gradle");
   const existingGradle = await readText(appGradlePath);
-  const packageName = matchValue(
+  const packageName = process.env.FOXIESDECK_ANDROID_PACKAGE_NAME || matchValue(
     existingGradle,
     /applicationId\s+["']([^"']+)["']/,
     matchValue(existingGradle, /namespace\s+["']([^"']+)["']/, "com.foxiesdeck"),
@@ -802,8 +950,13 @@ export async function patchGeneratedAndroidProject(
     /hostName:\s*["']([^"']+)["']/,
     matchValue(existingGradle, /resValue\s+["']string["']\s*,\s*["']hostName["']\s*,\s*["']([^"']+)["']/, "www.foxiesdeck.com"),
   );
-  const versionCode = matchValue(existingGradle, /versionCode\s+(\d+)/, "1");
-  const versionName = matchValue(existingGradle, /versionName\s+["']([^"']+)["']/, "1.0.0");
+  const versionCode = process.env.FOXIESDECK_ANDROID_VERSION_CODE
+    || matchValue(existingGradle, /versionCode\s+(\d+)/, "1");
+  const versionName = process.env.FOXIESDECK_ANDROID_VERSION_NAME
+    || matchValue(existingGradle, /versionName\s+["']([^"']+)["']/, "1.0.0");
+  const vitePocMode = process.env.FOXIESDECK_VITE_POC_MODE === "1";
+  const launchUrl = process.env.FOXIESDECK_ANDROID_START_URL
+    || `https://${matchValue(existingGradle, /hostName:\s*["']([^"']+)["']/, matchValue(existingGradle, /resValue\s+["']string["']\s*,\s*["']hostName["']\s*,\s*["']([^"']+)["']/, "www.foxiesdeck.com"))}/native-launch`;
   // Google Play automatic protection requires minSdkVersion 24 or higher.
   // Never preserve a lower value from Bubblewrap's generated project.
   const minSdkVersion = ANDROID_MIN_SDK;
@@ -812,7 +965,8 @@ export async function patchGeneratedAndroidProject(
   const metaEnvFilePath = process.env.META_ANDROID_ENV_FILE
     ? path.resolve(process.env.META_ANDROID_ENV_FILE)
     : path.join(ROOT, ".env.local");
-  const meta = getMetaAndroidConfig({ envFilePath: metaEnvFilePath });
+  const configuredMeta = getMetaAndroidConfig({ envFilePath: metaEnvFilePath });
+  const meta = configuredMeta;
 
   // The Google Services plugin can build a Firebase-enabled shell even when
   // the JSON belongs to a different Android package, so check the identity
@@ -821,14 +975,14 @@ export async function patchGeneratedAndroidProject(
 
   await writeText(
     appGradlePath,
-    buildAppGradle({ packageName, host, versionCode, versionName, minSdkVersion, meta }),
+    buildAppGradle({ packageName, host, versionCode, versionName, minSdkVersion, meta, launchUrl, vitePocMode }),
   );
   await writeText(rootGradlePath, patchRootBuildGradle(existingRootGradle));
   await writeText(path.join(projectDir, "settings.gradle"), "include ':app', ':ui-media'\n");
   await writeText(path.join(projectDir, "ui-media", "build.gradle"), ASSET_PACK_GRADLE);
   await writeText(
     path.join(projectDir, "app", "src", "main", "AndroidManifest.xml"),
-    HYBRID_MANIFEST({ packageName, meta }),
+    HYBRID_MANIFEST({ packageName, meta, vitePocMode }),
   );
   await writeText(
     path.join(projectDir, "app", "src", "main", "res", "mipmap-anydpi-v26", "ic_launcher.xml"),
@@ -850,7 +1004,9 @@ export async function patchGeneratedAndroidProject(
     FILE_PROVIDER_PATHS,
   );
   await patchJavaTemplates(projectDir, packageName);
-  await copyNativeEntryAssets(projectDir);
+  if (!vitePocMode) {
+    await copyNativeEntryAssets(projectDir);
+  }
   await writeText(
     path.join(
       projectDir,
@@ -885,6 +1041,8 @@ export async function patchGeneratedAndroidProject(
     projectDir,
     packageName,
     host,
+    launchUrl,
+    vitePocMode,
     versionCode: Number.parseInt(versionCode, 10),
     versionName,
     minSdkVersion,

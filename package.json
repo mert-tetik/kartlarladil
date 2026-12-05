@@ -6,6 +6,8 @@
     "prebuild": "node scripts/prepare-frontend-assets.mjs",
     "predev": "node scripts/prepare-frontend-assets.mjs",
     "dev": "next dev --turbopack",
+    "dev:vite:poc": "vite --config vite.poc.config.ts",
+    "build:vite:poc": "vite build --config vite.poc.config.ts",
     "build": "node --max-old-space-size=8192 node_modules/next/dist/bin/next build --webpack",
     "start": "next start",
     "lint": "eslint .",
@@ -69,6 +71,7 @@
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "@types/web-push": "^3.6.4",
+    "@vitejs/plugin-react": "5.2.0",
     "electron": "^39.8.10",
     "electron-builder": "^26.15.3",
     "esbuild": "^0.28.2",
@@ -77,6 +80,7 @@
     "jsdom": "^29.1.1",
     "tailwindcss": "^4",
     "typescript": "^5",
+    "vite": "7.3.8",
     "vitest": "^4.1.8"
   }
 }
