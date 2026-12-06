@@ -114,7 +114,7 @@ describe("reproducible Android Firebase bootstrap", () => {
     expect(applicationTemplate).toContain("FirebaseAnalytics.getInstance(this)");
     expect(applicationTemplate).toContain("FirebaseAnalytics.Event.APP_OPEN");
     expect(applicationTemplate).toContain("ProcessLifecycleOwner.get().getLifecycle().addObserver");
-    expect(applicationTemplate).toContain("NativeWebViewStartup.initializeAtProcessStart(this);");
+    expect(applicationTemplate).toContain("NativeWebViewStartup.initializeAtProcessStart(this, shouldPreloadWebViewProvider());");
     expect(applicationTemplate).not.toContain("NativeMetaAnalytics.initialize(this);");
 
     const metaTemplate = fs.readFileSync(
@@ -123,7 +123,7 @@ describe("reproducible Android Firebase bootstrap", () => {
     );
     expect(metaTemplate).toContain("fb_mobile_purchase");
     expect(metaTemplate).toContain('case "fd_login":');
-    expect(metaTemplate).toContain('case "fd_login":\n                return sourceEvent;');
+    expect(metaTemplate).toMatch(/case "fd_login":\s+return sourceEvent;/u);
     expect(metaTemplate).toContain('case "fd_card_added":');
     expect(metaTemplate).toContain('return sourceEvent;');
     expect(metaTemplate).toContain('"fd_play_review_requested"');
@@ -177,6 +177,9 @@ describe("reproducible Android Firebase bootstrap", () => {
     expect(webViewClientSource).toContain("window.__foxiesDeckNativeMediaDiagnostics");
     expect(webViewClientSource).toContain("createServiceWorkerClient()");
     expect(webViewClientSource).toContain("return intercept(");
+    expect(webViewClientSource).toContain("isViteServerAuthCallback(uri)");
+    expect(webViewClientSource).toContain("OAuth/email verification must execute the existing server-side");
+    expect(webViewClientSource).toContain("if (isViteServerAuthCallback(uri)) return false;");
 
     const mediaStoreSource = fs.readFileSync(
       path.join(PROJECT_ROOT, "scripts", "android-template", "NativeMediaStore.java"),
@@ -367,7 +370,8 @@ describe("reproducible Android Firebase bootstrap", () => {
       expect(patchedManifest).toContain('android:name="com.facebook.sdk.AutoInitEnabled"');
       expect(patchedManifest).toContain('android:value="false"');
       expect(patchedManifest).toContain('android:name="com.google.android.gms.permission.AD_ID" />');
-      expect(patchedManifest).not.toContain('android:name="com.facebook.internal.FacebookInitProvider"');
+      expect(patchedManifest).toContain('android:name="com.facebook.internal.FacebookInitProvider"');
+      expect(patchedManifest).toContain('tools:node="remove"');
       expect(patcherOutput).toContain('"metaAnalyticsConfigured": true');
       expect(patcherOutput).not.toContain(appId);
       expect(patcherOutput).not.toContain(clientToken);

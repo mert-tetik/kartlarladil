@@ -1,5 +1,7 @@
 import {
   deleteImageTextTranslationAction,
+  getImageTextTranslationCountAction,
+  getImageTextTranslationUsageAction,
   listImageTextTranslationsAction,
   saveImageTextTranslationAction,
 } from "@/features/cards/image-text-translate-actions";
@@ -20,13 +22,25 @@ export async function POST(request: Request) {
 
   if (body?.action === "list") {
     return Response.json(await listImageTextTranslationsAction(), {
-      headers: { "Cache-Control": "no-store" },
+      headers: { "Cache-Control": "no-store, private" },
+    });
+  }
+
+  if (body?.action === "count") {
+    return Response.json(await getImageTextTranslationCountAction(), {
+      headers: { "Cache-Control": "no-store, private" },
+    });
+  }
+
+  if (body?.action === "usage") {
+    return Response.json(await getImageTextTranslationUsageAction(), {
+      headers: { "Cache-Control": "no-store, private" },
     });
   }
 
   if (body?.action === "delete" && typeof body.id === "string") {
     return Response.json(await deleteImageTextTranslationAction(body.id), {
-      headers: { "Cache-Control": "no-store" },
+      headers: { "Cache-Control": "no-store, private" },
     });
   }
 
@@ -41,12 +55,12 @@ export async function POST(request: Request) {
       nativeLocale: body.nativeLocale as LocaleCode,
       sentences: body.sentences as ImageTextSentencePair[],
     }), {
-      headers: { "Cache-Control": "no-store" },
+      headers: { "Cache-Control": "no-store, private" },
     });
   }
 
   return Response.json({ success: false, error: "invalid_input" }, {
     status: 400,
-    headers: { "Cache-Control": "no-store" },
+    headers: { "Cache-Control": "no-store, private" },
   });
 }

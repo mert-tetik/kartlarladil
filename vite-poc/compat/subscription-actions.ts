@@ -1,36 +1,71 @@
-import { getNativeBootstrap } from "./http";
+import type { UserEntitlements } from "@/types/domain";
+import { requestNativeApi } from "./http";
 
-export async function getUserEntitlementsAction() {
+interface EntitlementsActionResult {
+  status: "success" | "error" | "inactive";
+  message: string;
+  data?: UserEntitlements;
+}
+
+interface CustomerPortalActionResult {
+  status: "idle" | "success" | "error";
+  message: string;
+  customerPortalUrl?: string;
+}
+
+export async function getUserEntitlementsAction(): Promise<EntitlementsActionResult> {
   try {
-    const { response, data } = await getNativeBootstrap();
-    if (!response.ok || data.authenticated !== true) {
-      return { status: "error", message: "Unable to load subscription details." };
-    }
-    const subscription = data.subscription as Record<string, unknown> | undefined;
-    return {
-      status: "success",
-      message: "",
-      data: {
-        effectivePlan: subscription?.plan ?? "free",
-        status: subscription?.status ?? "inactive",
-        endsAt: subscription?.endsAt ?? null,
-        provider: null,
-        limits: { activeCards: 50, learnedCards: 50, aiPracticeDaily: 10, aiPracticeMonthly: 200 },
-      },
-    };
+    const { response, data } = await requestNativeApi<EntitlementsActionResult>("/api/native-entry/subscription");
+    return response.ok ? data : { status: "error", message: data.message ?? "Unable to load subscription details." };
   } catch {
     return { status: "error", message: "Unable to load subscription details." };
   }
 }
 
-export async function createCustomerPortalAction() {
-  return { status: "error", message: "Customer portal is disabled in the local Vite PoC." };
+export async function createCustomerPortalAction(
+  _state: CustomerPortalActionResult,
+  _formData?: FormData,
+): Promise<CustomerPortalActionResult> {
+  void _state;
+  void _formData;
+  try {
+    const { response, data } = await requestNativeApi<CustomerPortalActionResult>("/api/native-entry/subscription", {
+      method: "POST",
+      body: JSON.stringify({ operation: "portal" }),
+    });
+    return response.ok ? data : { status: "error", message: data.message ?? "Subscription management is unavailable." };
+  } catch {
+    return { status: "error", message: "Subscription management is unavailable." };
+  }
 }
 
-export async function verifyGooglePlayPurchaseAction() {
-  return { status: "error", message: "Purchases are disabled in the local Vite PoC." };
+export async function verifyGooglePlayPurchaseAction(
+  purchaseToken: string,
+  productId: string,
+): Promise<EntitlementsActionResult> {
+  try {
+    const { data } = await requestNativeApi<EntitlementsActionResult>("/api/native-entry/purchase", {
+      method: "POST",
+      body: JSON.stringify({ purchaseToken, productId }),
+    });
+    return data;
+  } catch {
+    return { status: "error", message: "Unable to verify the Google Play purchase." };
+  }
 }
 
-export async function syncGooglePlayPurchasesAction() {
-  return { status: "error", message: "Purchase sync is disabled in the local Vite PoC." };
+export async function syncGooglePlayPurchasesAction(
+  purchases: Array<{ purchaseToken: string; productId: string }>,
+): Promise<EntitlementsActionResult> {
+  try {
+    const { response, data } = await requestNativeApi<EntitlementsActionResult>("/api/native-entry/subscription", {
+      method: "POST",
+      body: JSON.stringify({ operation: "sync", purchases }),
+    });
+    return response.ok || data.status === "inactive"
+      ? data
+      : { status: "error", message: data.message ?? "Unable to restore purchases." };
+  } catch {
+    return { status: "error", message: "Unable to restore purchases." };
+  }
 }

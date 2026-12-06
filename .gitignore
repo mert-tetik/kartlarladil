@@ -22,6 +22,7 @@
 
 # production
 /build
+/.android-migration-artifacts/
 
 # misc
 .DS_Store

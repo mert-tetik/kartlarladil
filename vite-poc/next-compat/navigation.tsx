@@ -1,99 +1,76 @@
-import { useMemo, useSyncExternalStore } from "react";
+import { useMemo } from "react";
+import {
+  useLocation,
+  useNavigate,
+  useParams as useReactRouterParams,
+  useRevalidator,
+  useSearchParams as useReactRouterSearchParams,
+} from "react-router";
+import { navigateWithinPoc } from "../compat/http";
+import { resolveViteRouterDestination } from "./router-path";
 
-const VITE_APP_BASE = "/_vite-poc";
-const LOCAL_APP_ROUTES = new Set([
-  "/",
-  "/native-launch",
-  "/login",
-  "/register",
-  "/register/preferences",
-  "/reset-password",
-  "/account/update-password",
-  "/auth/callback",
-  "/auth/recovery",
-]);
-const NAVIGATION_EVENT = "foxiesdeck:vite-poc-navigation";
-
-function getLocationSnapshot() {
-  return `${window.location.pathname}${window.location.search}${window.location.hash}`;
-}
-
-function subscribeToLocation(onChange: () => void) {
-  window.addEventListener("popstate", onChange);
-  window.addEventListener(NAVIGATION_EVENT, onChange);
-  return () => {
-    window.removeEventListener("popstate", onChange);
-    window.removeEventListener(NAVIGATION_EVENT, onChange);
-  };
-}
-
-function getVirtualPathname(pathname: string) {
-  if (pathname === VITE_APP_BASE || pathname === `${VITE_APP_BASE}/`) return "/";
-  if (pathname.startsWith(`${VITE_APP_BASE}/`)) return pathname.slice(VITE_APP_BASE.length) || "/";
-  return pathname;
-}
-
-function getLocalPath(pathname: string) {
-  return pathname === "/" ? `${VITE_APP_BASE}/` : `${VITE_APP_BASE}${pathname}`;
-}
-
-function navigate(href: string, replace: boolean) {
-  const destination = new URL(href, window.location.href);
-  if (destination.origin !== window.location.origin) {
-    window.location.assign(destination.href);
-    return;
-  }
-
-  const virtualPath = getVirtualPathname(destination.pathname);
-  if (LOCAL_APP_ROUTES.has(destination.pathname) || LOCAL_APP_ROUTES.has(virtualPath)) {
-    destination.pathname = getLocalPath(virtualPath);
-    const localHref = `${destination.pathname}${destination.search}${destination.hash}`;
-    if (replace) window.history.replaceState(window.history.state, "", localHref);
-    else window.history.pushState(window.history.state, "", localHref);
-    window.dispatchEvent(new Event(NAVIGATION_EVENT));
-    return;
-  }
-
-  window.location.assign(`${destination.pathname}${destination.search}${destination.hash}`);
-}
+const REFRESH_EVENT = "foxiesdeck:router-refresh";
 
 export function usePathname() {
-  const snapshot = useSyncExternalStore(subscribeToLocation, getLocationSnapshot, () => "/");
-  const pathname = snapshot.split(/[?#]/, 1)[0] || "/";
-  return getVirtualPathname(pathname);
+  return useLocation().pathname;
 }
 
 export function useSearchParams() {
-  const snapshot = useSyncExternalStore(subscribeToLocation, getLocationSnapshot, () => "/");
-  const query = snapshot.includes("?") ? snapshot.slice(snapshot.indexOf("?") + 1).split("#", 1)[0] : "";
-  return useMemo(() => new URLSearchParams(query), [query]);
+  const [searchParams] = useReactRouterSearchParams();
+  return searchParams;
 }
 
 export function useParams<RecordType extends Record<string, string | string[]>>(): RecordType {
-  return {} as RecordType;
+  return useReactRouterParams() as RecordType;
 }
 
 export function useSelectedLayoutSegment() {
-  return null;
+  return useLocation().pathname.split("/").filter(Boolean)[0] ?? null;
 }
 
 export function useSelectedLayoutSegments() {
-  return [] as string[];
+  return useLocation().pathname.split("/").filter(Boolean);
 }
 
 export function useRouter() {
-  return useMemo(() => ({
-    push: (href: string) => navigate(href, false),
-    replace: (href: string) => navigate(href, true),
-    back: () => window.history.back(),
-    forward: () => window.history.forward(),
-    refresh: () => window.dispatchEvent(new Event(NAVIGATION_EVENT)),
-    prefetch: () => undefined,
-  }), []);
+  const navigate = useNavigate();
+  const { revalidate } = useRevalidator();
+
+  return useMemo(() => {
+    function navigateTo(href: string, replace = false) {
+      const destination = resolveViteRouterDestination(href, window.location.href);
+      if (destination.kind === "external") {
+        window.location.assign(destination.href);
+        return;
+      }
+      navigate(destination.to, { replace });
+    }
+
+    return {
+      push: (href: string) => navigateTo(href),
+      replace: (href: string) => navigateTo(href, true),
+      back: () => navigate(-1),
+      forward: () => navigate(1),
+      refresh: () => {
+        revalidate();
+        window.dispatchEvent(new Event(REFRESH_EVENT));
+      },
+      prefetch: () => undefined,
+    };
+  }, [navigate, revalidate]);
 }
 
 export function redirect(href: string): never {
-  navigate(href, true);
+  const destination = new URL(href, window.location.href);
+  if (destination.origin !== window.location.origin) {
+    if (destination.protocol !== "https:") {
+      throw new Error("External local-app redirects must use HTTPS.");
+    }
+    window.location.assign(destination.href);
+    throw new Error("VitePocNavigationRedirect");
+  }
+
+  navigateWithinPoc(`${destination.pathname}${destination.search}${destination.hash}`, { replace: true });
   throw new Error("VitePocNavigationRedirect");
 }
 

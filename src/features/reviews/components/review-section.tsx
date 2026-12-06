@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import Image from "next/image";
 import { Send } from "lucide-react";
@@ -44,6 +44,11 @@ export function ReviewSection({ user, existingReview, t, variant = "desktop" }: 
   const { showMessage } = useAppMessage();
   const isSubmitDisabled = status === "loading" || rating < 1;
   const useSuperWater = canUseSuperWater(locale);
+
+  useEffect(() => {
+    setRating(existingReview?.rating ?? 0);
+    setComment(existingReview?.comment ?? "");
+  }, [existingReview]);
 
   const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();

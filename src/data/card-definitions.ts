@@ -1,4 +1,4 @@
-import { createCardSourceKey } from "@/data/cards";
+import { createCardSourceKey } from "@/data/card-source-key";
 import { CARD_DEFINITIONS } from "@/data/card-definitions.generated";
 import type { LocaleCode, VocabularyCard } from "@/types/domain";
 

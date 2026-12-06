@@ -9,10 +9,11 @@ import { ThemeProvider } from "@/components/theme-provider";
 import { AuthSessionProvider } from "@/features/auth/auth-client";
 import { MobileAuthGateway } from "@/features/auth/components/mobile-auth-gateway";
 import { NativeGoogleAuthCallback } from "@/features/auth/components/native-google-auth-callback";
+import { OfflineRouteOverlay } from "@/app/offline/offline-route-overlay";
 import { SubscriptionProvider } from "@/features/subscriptions/subscription-client";
 import { LocaleProvider } from "@/i18n/locale-provider";
 import type { LocaleCode } from "@/types/domain";
-import { recordVitePocReactProfile } from "./readiness-probe";
+import { recordVitePocReactProfile, VitePocReadinessProbe } from "./readiness-probe";
 
 export function VitePocAppShell({
   children,
@@ -20,12 +21,14 @@ export function VitePocAppShell({
   onboardingCountryCode,
   initialTheme,
   initialSessionReady,
+  showAuthGateway = true,
 }: {
   children: ReactNode;
   locale: LocaleCode;
   onboardingCountryCode: string | null;
   initialTheme: string;
   initialSessionReady: boolean;
+  showAuthGateway?: boolean;
 }) {
   return (
     <LocaleProvider initialLocale={locale}>
@@ -43,9 +46,11 @@ export function VitePocAppShell({
                     <Profiler id="RouteTransitionProvider.subtree" onRender={recordVitePocReactProfile}>
                       <RouteTransitionProvider>
                         <Profiler id="MobileAuthGateway" onRender={recordVitePocReactProfile}>
-                          <MobileAuthGateway countryCode={onboardingCountryCode} />
+                        {showAuthGateway ? <MobileAuthGateway countryCode={onboardingCountryCode} /> : null}
                         </Profiler>
                         <NativeGoogleAuthCallback />
+                        <OfflineRouteOverlay />
+                        <VitePocReadinessProbe />
                         {children}
                       </RouteTransitionProvider>
                     </Profiler>

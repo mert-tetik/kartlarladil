@@ -1,5 +1,7 @@
 import type { AuthActionState } from "@/features/auth/auth-types";
-import { requestNativeApi } from "./http";
+import { createSupabaseBrowserClient } from "@/lib/supabase/client";
+import { hasSupabaseBrowserConfig } from "@/lib/supabase/config";
+import { navigateWithinPoc, requestNativeApi } from "./http";
 
 function field(formData: FormData, name: string) {
   const value = formData.get(name);
@@ -34,9 +36,7 @@ async function submitCredentials(mode: "login" | "register", formData: FormData)
     }
 
     if (data.nextPath) {
-      window.setTimeout(() => {
-        window.location.assign(data.nextPath === "/native-launch" ? "/_vite-poc/" : data.nextPath!);
-      }, 0);
+      navigateWithinPoc(data.nextPath);
     }
     return { status: "success", message: "" };
   } catch {
@@ -73,23 +73,17 @@ export async function updateMobileLoginLanguagePreferencesAction(_state: AuthAct
 }
 
 export async function updateLanguagePreferenceAction(input: {
-  preferredLanguageCode?: string;
-  preferredUiLocale?: string;
+  field: "preferred_language_code" | "preferred_ui_locale";
+  value: string;
 }) {
-  const changes = [
-    ...(input.preferredLanguageCode ? [["preferred_language_code", input.preferredLanguageCode] as const] : []),
-    ...(input.preferredUiLocale ? [["preferred_ui_locale", input.preferredUiLocale] as const] : []),
-  ];
   try {
-    const results = await Promise.all(changes.map(([fieldName, value]) => requestNativeApi("/api/native-entry/profile", {
+    const { response } = await requestNativeApi("/api/native-entry/profile", {
       method: "POST",
-      body: JSON.stringify({ field: fieldName, value }),
-    })));
-    return results.every(({ response }) => response.ok)
-      ? { status: "success", message: "" }
-      : failure("Unable to save language preferences.");
+      body: JSON.stringify(input),
+    });
+    if (!response.ok) throw new Error("Unable to save language preferences.");
   } catch {
-    return failure("Unable to reach the FoxiesDeck service.");
+    throw new Error("Unable to save language preferences.");
   }
 }
 
@@ -105,26 +99,81 @@ export async function updateThemeAction(themeId: string) {
   }
 }
 
-export async function signInWithGoogleAction() {
-  return failure("Google sign-in is unavailable in this local Vite PoC build.");
+async function postAuthAction<T>(body: Record<string, unknown>, fallback: T): Promise<T> {
+  try {
+    const { response, data } = await requestNativeApi<T>("/api/native-entry/auth-actions", {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+    return response.ok ? data : fallback;
+  } catch {
+    return fallback;
+  }
 }
 
-export async function logoutAction() {
-  return failure("Sign-out is unavailable in this local Vite PoC build.");
+export async function logoutAction(formData: FormData): Promise<AuthActionState> {
+  const mobileLogout = field(formData, "mobileLogout") === "1" ? "1" : "0";
+  const result = await postAuthAction<AuthActionState>(
+    { operation: "logout", mobileLogout },
+    failure("Unable to sign out."),
+  );
+  if (result.status !== "success") return result;
+
+  try {
+    if (hasSupabaseBrowserConfig()) await createSupabaseBrowserClient().auth.signOut({ scope: "local" });
+  } catch {
+    // The server action has already cleared the HttpOnly session cookies.
+  }
+
+  navigateWithinPoc(mobileLogout === "1" ? "/login" : "/");
+  return result;
 }
 
-export async function updateProfilePictureAction() {
-  return failure("Profile picture updates are unavailable in this local Vite PoC build.");
+export async function updateProfilePictureAction(profilePictureIndex: number): Promise<AuthActionState> {
+  return postAuthAction(
+    { operation: "update_profile_picture", profilePictureIndex },
+    failure("Unable to save the profile picture."),
+  );
 }
 
-export async function updateProfileAction() {
-  return failure("Profile updates are unavailable in this local Vite PoC build.");
+export async function updateProfileAction(_state: AuthActionState, formData: FormData): Promise<AuthActionState> {
+  return postAuthAction({
+    operation: "update_profile",
+    displayName: field(formData, "displayName"),
+    preferredLanguageCode: field(formData, "preferredLanguageCode"),
+    preferredUiLocale: field(formData, "preferredUiLocale"),
+    preferredTier: field(formData, "preferredTier"),
+    leaderboardVisible: field(formData, "leaderboardVisible") === "on",
+  }, failure("Unable to save your profile."));
 }
 
-export async function resetPasswordAction() {
-  return failure("Password recovery is unavailable in this local Vite PoC build.");
+export async function resetPasswordAction(_state: AuthActionState, formData: FormData): Promise<AuthActionState> {
+  return postAuthAction(
+    { operation: "reset_password", email: field(formData, "email") },
+    failure("Unable to send the password reset email."),
+  );
 }
 
-export async function updatePasswordAction() {
-  return failure("Password updates are unavailable in this local Vite PoC build.");
+export async function updatePasswordAction(_state: AuthActionState, formData: FormData): Promise<AuthActionState> {
+  return postAuthAction({
+    operation: "update_password",
+    password: field(formData, "password"),
+    confirmPassword: field(formData, "confirmPassword"),
+  }, failure("Unable to update the password."));
+}
+
+export async function deleteAccountAction(_state: AuthActionState, formData: FormData): Promise<AuthActionState> {
+  const result = await postAuthAction<AuthActionState>(
+    { operation: "delete_account", confirmation: field(formData, "confirmation") },
+    failure("Unable to delete this account."),
+  );
+  if (result.status === "success") {
+    try {
+      if (hasSupabaseBrowserConfig()) await createSupabaseBrowserClient().auth.signOut({ scope: "local" });
+    } catch {
+      // Server-side account deletion already invalidated the account session.
+    }
+    navigateWithinPoc("/login");
+  }
+  return result;
 }

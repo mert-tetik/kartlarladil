@@ -17,6 +17,7 @@ import type { VocabularyCard } from "@/types/domain";
 
 vi.mock("@/lib/twa-analytics", () => ({
   sendTwaAnalyticsEvent: vi.fn(),
+  trackTwaQualityActivation: vi.fn(),
 }));
 
 vi.mock("@/features/missions/mission-sync", () => ({

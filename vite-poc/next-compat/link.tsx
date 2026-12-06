@@ -1,5 +1,5 @@
-import { forwardRef, type AnchorHTMLAttributes, type MouseEvent, type ReactNode } from "react";
-import { useRouter } from "./navigation";
+import { forwardRef, type AnchorHTMLAttributes, type ReactNode } from "react";
+import { Link as ReactRouterLink } from "react-router";
 
 type LinkProps = Omit<AnchorHTMLAttributes<HTMLAnchorElement>, "href"> & {
   href: string | URL;
@@ -10,27 +10,22 @@ type LinkProps = Omit<AnchorHTMLAttributes<HTMLAnchorElement>, "href"> & {
 };
 
 const Link = forwardRef<HTMLAnchorElement, LinkProps>(function Link(
-  { href, replace = false, scroll: _scroll, prefetch: _prefetch, onClick, ...props },
+  { href, replace = false, scroll, prefetch: _prefetch, ...props },
   ref,
 ) {
-  const router = useRouter();
   const target = href instanceof URL ? href.toString() : href;
+  const url = new URL(target, window.location.href);
+  if (url.origin !== window.location.origin) return <a {...props} ref={ref} href={target} />;
 
-  function handleClick(event: MouseEvent<HTMLAnchorElement>) {
-    onClick?.(event);
-    if (
-      event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey ||
-      event.shiftKey || event.altKey || props.target === "_blank"
-    ) return;
-
-    const url = new URL(target, window.location.href);
-    if (url.origin !== window.location.origin) return;
-    event.preventDefault();
-    if (replace) router.replace(`${url.pathname}${url.search}${url.hash}`);
-    else router.push(`${url.pathname}${url.search}${url.hash}`);
-  }
-
-  return <a {...props} ref={ref} href={target} onClick={handleClick} />;
+  return (
+    <ReactRouterLink
+      {...props}
+      ref={ref}
+      to={`${url.pathname}${url.search}${url.hash}`}
+      replace={replace}
+      preventScrollReset={scroll === false}
+    />
+  );
 });
 
 export default Link;

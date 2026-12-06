@@ -1,4 +1,4 @@
-import { CARD_GROUPS } from "@/features/cards/card-groups";
+import { CARD_GROUPS } from "@/features/cards/card-group-definitions";
 import { VOCABULARY_CARDS } from "@/data/cards";
 import { getCardDefinition } from "@/data/card-definitions";
 import { getCurrentAuthUser } from "@/features/auth/auth-session";

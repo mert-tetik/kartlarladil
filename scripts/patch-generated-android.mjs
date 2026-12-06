@@ -175,6 +175,7 @@ android {
         resValue "string", "hostName", "${quoteGroovy(host)}"
         resValue "bool", "native_entry_enabled", "${NATIVE_ENTRY_ENABLED}"
         resValue "bool", "vite_poc_mode", "${vitePocMode}"
+        resValue "bool", "native_analytics_enabled", "${process.env.FOXIESDECK_ANDROID_NATIVE_ANALYTICS_ENABLED !== "0"}"
         resValue "bool", "vite_poc_skip_webview_preload", "${process.env.FOXIESDECK_VITE_POC_SKIP_WEBVIEW_PRELOAD === "1"}"
 ${metaResValues}
     }
@@ -284,6 +285,15 @@ const HYBRID_MANIFEST = ({ packageName, meta, vitePocMode }) => {
             android:authorities="${packageName}.FacebookInitProvider"
             tools:node="remove" />`;
   const disabledFirebaseProvider = "";
+  const analyticsCollectionMetadata = process.env.FOXIESDECK_ANDROID_NATIVE_ANALYTICS_ENABLED === "0"
+    ? `
+        <meta-data
+            android:name="firebase_analytics_collection_deactivated"
+            android:value="true" />
+        <meta-data
+            android:name="firebase_analytics_collection_enabled"
+            android:value="false" />`
+    : "";
 
   return `<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
@@ -323,6 +333,7 @@ ${advertiserIdPermission}
             android:name="google_analytics_adid_collection_enabled"
             android:value="false" />
 ${metaMetadata}
+${analyticsCollectionMetadata}
 ${disabledMetaProvider}
 ${disabledFirebaseProvider}
 
@@ -388,13 +399,11 @@ const LAUNCHER_COLOR = "#FE6507";
 const NATIVE_SPLASH_SOURCE = path.join(ROOT, "public", "splash.png");
 const NATIVE_SUPER_WATER_SOURCE = path.join(ROOT, "public", "fonts", "super-water.ttf");
 const NATIVE_ENTRY_HTML_SOURCE = path.join(TEMPLATE_DIR, "native-entry.html");
-const NEXT_STATIC_MEDIA_DIR = process.env.FOXIESDECK_STATIC_MEDIA_DIR
-  ? path.resolve(process.env.FOXIESDECK_STATIC_MEDIA_DIR)
-  : path.join(ROOT, ".next", "static", "media");
-const NATIVE_MANROPE_LATIN_SOURCE = path.join(NEXT_STATIC_MEDIA_DIR, "8760c4774489e4ba-s.woff2");
-const NATIVE_MANROPE_LATIN_EXT_SOURCE = path.join(NEXT_STATIC_MEDIA_DIR, "f9e1dbe9676d9bb6-s.woff2");
-const NATIVE_FRAUNCES_LATIN_SOURCE = path.join(NEXT_STATIC_MEDIA_DIR, "af4bf8399d1aacdf-s.woff2");
-const NATIVE_FRAUNCES_LATIN_EXT_SOURCE = path.join(NEXT_STATIC_MEDIA_DIR, "4da3161b738b07dd-s.woff2");
+const VITE_FONT_SOURCE_DIR = path.join(ROOT, "vite-poc", "fonts");
+const NATIVE_MANROPE_LATIN_SOURCE = path.join(VITE_FONT_SOURCE_DIR, "8760c4774489e4ba-s.woff2");
+const NATIVE_MANROPE_LATIN_EXT_SOURCE = path.join(VITE_FONT_SOURCE_DIR, "f9e1dbe9676d9bb6-s.woff2");
+const NATIVE_FRAUNCES_LATIN_SOURCE = path.join(VITE_FONT_SOURCE_DIR, "af4bf8399d1aacdf-s.woff2");
+const NATIVE_FRAUNCES_LATIN_EXT_SOURCE = path.join(VITE_FONT_SOURCE_DIR, "4da3161b738b07dd-s.woff2");
 
 const APP_THEME = `<?xml version="1.0" encoding="utf-8"?>
 <resources>

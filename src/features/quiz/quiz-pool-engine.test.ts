@@ -31,6 +31,76 @@ describe("buildQuizPool", () => {
     expect(() => JSON.stringify(pool)).not.toThrow();
   });
 
+  it("reports candidate diagnostics from the same catalog and filters used by quiz preparation", async () => {
+    const card = VOCABULARY_CARDS.find((item) => item.language === "de")!;
+    let diagnostics: Parameters<NonNullable<Parameters<typeof buildQuizPool>[3]>>[0] | undefined;
+
+    const pool = await buildQuizPool({
+      key: "candidate-diagnostics",
+      seed: "candidate-diagnostics",
+      cards: [{ cardId: card.id, status: "active", correctCount: 0, addedAt: "2026-01-01T00:00:00.000Z" }],
+      customCards: [],
+      language: "de",
+      mode: "active",
+      locale: "en",
+      normalQuestionType: "text",
+      bonusAfterEachNormalQuestion: false,
+    }, undefined, undefined, (value) => {
+      diagnostics = value;
+    });
+
+    expect(diagnostics).toMatchObject({
+      inventoryCount: 1,
+      catalogCardCount: VOCABULARY_CARDS.length,
+      joinedCatalogMatches: 1,
+      targetLanguageMatches: 1,
+      modeStatusMatches: 1,
+      afterReviewFilterCount: 1,
+      eligibleSourceCount: 1,
+      candidateInventoryMatches: 1,
+      inputLanguage: "de",
+      mode: "active",
+    });
+    expect(pool.regularItems).toHaveLength(1);
+  });
+
+  it("uses the explicitly supplied worker catalog instead of another module catalog instance", async () => {
+    const sourceCard = VOCABULARY_CARDS.find((item) => item.language === "de")!;
+    const workerCard = {
+      ...sourceCard,
+      id: "de:A1:word:worker-catalog-test:noun",
+      sourceKey: "de:A1:word:worker-catalog-test:noun",
+      term: "Worker-Katalogtest",
+    };
+    let diagnostics: Parameters<NonNullable<Parameters<typeof buildQuizPool>[3]>>[0] | undefined;
+
+    const pool = await buildQuizPool({
+      key: "explicit-worker-catalog",
+      seed: "explicit-worker-catalog",
+      cards: [{ cardId: workerCard.sourceKey, status: "active", correctCount: 0, addedAt: "2026-01-01T00:00:00.000Z" }],
+      customCards: [],
+      language: "de",
+      mode: "active",
+      locale: "en",
+      normalQuestionType: "text",
+      bonusAfterEachNormalQuestion: false,
+    }, undefined, undefined, (value) => {
+      diagnostics = value;
+    }, [workerCard]);
+
+    expect(diagnostics).toMatchObject({
+      catalogCardCount: 1,
+      joinedCatalogMatches: 1,
+      targetLanguageMatches: 1,
+      modeStatusMatches: 1,
+      candidateInventoryMatches: 1,
+    });
+    expect(pool.regularItems[0]?.card).toMatchObject({
+      id: workerCard.id,
+      term: "Worker-Katalogtest",
+    });
+  });
+
   it("does not force a first active card to become learned for a new learner", async () => {
     const card = VOCABULARY_CARDS.find((item) => item.tier === "A1")!;
     const pool = await buildQuizPool({

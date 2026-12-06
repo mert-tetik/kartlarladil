@@ -1,4 +1,7 @@
 import { requestNativeApi } from "./http";
+import type { AwardProgressGemRewardInput, AwardProgressGemRewardResult } from "@/features/gems/gem-actions";
+import type { ChestTier } from "@/features/quiz/chest-rewards";
+import type { ChestRewardOutcome, GemBalances, GemType } from "@/features/gems/gem-types";
 
 async function mutateCard(sourceKey: string, action: "learn" | "remove") {
   try {
@@ -40,6 +43,26 @@ export async function convertGemToPointsAction(type: "blue" | "green" | "purple"
   }
 }
 
-export const awardProgressGemRewardAction = async () => ({ success: false, error: "poc_read_only" });
-export const awardChestGemRewardAction = async () => ({ success: false, error: "poc_read_only" });
-export const spendGemAction = async () => ({ success: false, error: "poc_read_only" });
+async function postGemAction<T>(body: Record<string, unknown>, fallback: T): Promise<T> {
+  try {
+    const { response, data } = await requestNativeApi<T>("/api/native-entry/rewards", {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+    return response.ok ? data : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+export function awardProgressGemRewardAction(input: AwardProgressGemRewardInput): Promise<AwardProgressGemRewardResult> {
+  return postGemAction({ operation: "progress_gem", input }, { success: false, error: "gem_reward_unavailable" });
+}
+
+export function awardChestGemRewardAction(tier: ChestTier, claimKey: string): Promise<{ success: boolean; outcome?: ChestRewardOutcome; awarded?: boolean; error?: string }> {
+  return postGemAction({ operation: "chest_gem", tier, claimKey }, { success: false, error: "chest_gem_reward_unavailable" });
+}
+
+export function spendGemAction(type: GemType, amount: number, reason: string): Promise<{ success: boolean; balances?: GemBalances; error?: string }> {
+  return postGemAction({ operation: "spend_gem", type, amount, reason }, { success: false, error: "gem_spend_unavailable" });
+}

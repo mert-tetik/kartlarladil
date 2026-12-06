@@ -93,8 +93,13 @@ public class LauncherActivity extends Activity {
     private boolean nativeLoadingTestMode;
     private boolean nativeLoadingDiagnosticsEnabled;
     private boolean vitePocMode;
+    private boolean vitePocServiceWorkerPreflightInProgress;
+    private boolean vitePocReinitializingWebViewAfterServiceWorkerPreflight;
     private boolean vitePocDetailedProfileEnabled;
     private boolean vitePocCdpEnabled;
+    private Uri vitePocPendingLaunchAfterServiceWorkerPreflight;
+    private volatile String vitePocServiceWorkerPreflightScript;
+    private volatile String vitePocServiceWorkerPreflightHtml;
     private String vitePocBaseline = "full";
     private int nativeLoadingTestStep;
     private boolean nativeLoadingPageCommitted;
@@ -161,6 +166,8 @@ public class LauncherActivity extends Activity {
     private static final String NATIVE_LOADING_TEST_PARAMETER = "native-loading-test";
     private static final String NATIVE_LOADING_DIAGNOSTICS_PARAMETER = "native-loading-diagnostics";
     private static final String NATIVE_LOADING_PREFERENCES = "native_loading_preferences";
+    private static final String VITE_LEGACY_SW_PREFLIGHT_VERSION_KEY = "vite_legacy_sw_preflight_version";
+    private static final int VITE_LEGACY_SW_PREFLIGHT_VERSION = 1;
     private static final String NATIVE_PERFORMANCE_PREFERENCES = "native_performance_diagnostics";
     private static final String NATIVE_PERFORMANCE_ENABLED = "enabled";
     private static final String NATIVE_PERFORMANCE_OWNER_HASH = "owner_hash";
@@ -462,7 +469,10 @@ public class LauncherActivity extends Activity {
     }
 
     private void showNativeEntrySurface(WebView sharedWebView) {
-        if (nativeLoadingTestMode || contentRoot == null
+        // The Vite migration APK renders the real shared React entry flow
+        // directly. Its bundle intentionally does not include the legacy
+        // native-entry.html asset, so never create that parallel surface here.
+        if (vitePocMode || nativeLoadingTestMode || contentRoot == null
                 || !isNativeEntryEnabled() || sharedWebView == null) return;
 
         try {
@@ -1920,26 +1930,33 @@ public class LauncherActivity extends Activity {
     private void initializeWebView(boolean asyncStartupReady) {
         if (webView != null || isFinishing()) return;
 
+        boolean isServiceWorkerCleanupRestart = vitePocReinitializingWebViewAfterServiceWorkerPreflight;
+
         Trace.beginSection("FD:LauncherActivity.initializeWebView");
-        nativeWebViewInitStartedAtMs = SystemClock.elapsedRealtime();
-        logNativeStartupStage(asyncStartupReady
-                ? "webview_startup_ready"
-                : "webview_startup_direct_fallback");
-        setNativeLoadingState("Waking up the card cave...", 24);
-        logNativeStartupStage("webview_init_started");
-        logNativeStartupStage("webview_instance_preheat_started");
+        if (!isServiceWorkerCleanupRestart) {
+            nativeWebViewInitStartedAtMs = SystemClock.elapsedRealtime();
+            logNativeStartupStage(asyncStartupReady
+                    ? "webview_startup_ready"
+                    : "webview_startup_direct_fallback");
+            setNativeLoadingState("Waking up the card cave...", 24);
+            logNativeStartupStage("webview_init_started");
+            logNativeStartupStage("webview_instance_preheat_started");
+        } else {
+            logNativeStartupStage("vite_webview_recreated_after_service_worker_cleanup");
+        }
 
         Trace.beginSection("FD:WebView.preconnectAndClient");
-        NativeWebViewStartup.preconnectAfterStartup(this, getString(R.string.launchUrl));
-
-        NativeMediaStore mediaStore = new NativeMediaStore(this);
-        mediaWebViewClient = new LocalMediaWebViewClient(
-                this,
-                mediaStore,
-                this::handleNativePageStarted,
-                this::handleNativePageCommitVisible,
-                this::handleNativePageFinished
-        );
+        if (!isServiceWorkerCleanupRestart) {
+            NativeWebViewStartup.preconnectAfterStartup(this, getString(R.string.launchUrl));
+            NativeMediaStore mediaStore = new NativeMediaStore(this);
+            mediaWebViewClient = new LocalMediaWebViewClient(
+                    this,
+                    mediaStore,
+                    this::handleNativePageStarted,
+                    this::handleNativePageCommitVisible,
+                    this::handleNativePageFinished
+            );
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             // Workbox requests run through WebView's ServiceWorkerController,
             // not only the page's WebViewClient. Install this before creating
@@ -2062,8 +2079,10 @@ public class LauncherActivity extends Activity {
                         FrameLayout.LayoutParams.MATCH_PARENT
                 )
         );
-        nativeWebViewSetupFinishedAtMs = SystemClock.elapsedRealtime();
-        logNativeStartupStage("webview_setup_finished");
+        if (!isServiceWorkerCleanupRestart) {
+            nativeWebViewSetupFinishedAtMs = SystemClock.elapsedRealtime();
+            logNativeStartupStage("webview_setup_finished");
+        }
         Trace.endSection();
 
         // The native entry surface owns a small local WebView while this
@@ -2074,13 +2093,26 @@ public class LauncherActivity extends Activity {
 
         // The app must never wait for Play Core. The native loader can remain
         // visible while the update check runs independently in the background.
-        setNativeLoadingState("Shuffling the word deck...", 48);
-        continueLaunch();
-        // Meta is deliberately initialized after WebView setup and after the
-        // first navigation has been scheduled. Its events remain explicit and
-        // allowlisted; a slow analytics SDK cannot extend the loader window.
-        contentRoot.post(() -> NativeMetaAnalytics.initialize(getApplication()));
-        contentRoot.post(this::checkForImmediateUpdate);
+        if (isServiceWorkerCleanupRestart) {
+            vitePocReinitializingWebViewAfterServiceWorkerPreflight = false;
+            Uri localLaunch = vitePocPendingLaunchAfterServiceWorkerPreflight;
+            vitePocPendingLaunchAfterServiceWorkerPreflight = null;
+            if (localLaunch == null) {
+                logNativeStartupStage("legacy_sw_preflight_restart_missing_launch");
+                setNativeLoadingState("The local app could not be reopened safely.", 48);
+            } else {
+                logNativeStartupStage("legacy_sw_preflight_fresh_webview_navigation");
+                webView.loadUrl(localLaunch.toString());
+            }
+        } else {
+            setNativeLoadingState("Shuffling the word deck...", 48);
+            continueLaunch();
+            // Meta is deliberately initialized after WebView setup and after the
+            // first navigation has been scheduled. Its events remain explicit and
+            // allowlisted; a slow analytics SDK cannot extend the loader window.
+            contentRoot.post(() -> NativeMetaAnalytics.initialize(getApplication()));
+            contentRoot.post(this::checkForImmediateUpdate);
+        }
         Trace.endSection();
     }
 
@@ -2161,6 +2193,13 @@ public class LauncherActivity extends Activity {
 
     private void handleNativePageCommitVisible(String url, long callbackElapsedRealtimeMs) {
         logNativeWebViewCallback("on_page_commit_visible", url, callbackElapsedRealtimeMs);
+        if (vitePocServiceWorkerPreflightInProgress
+                && url != null
+                && url.startsWith("https://www.foxiesdeck.com/_vite-poc/__native_preflight__.html")) {
+            logNativeStartupStage("legacy_sw_preflight_document_committed");
+            runVitePocServiceWorkerPreflight();
+            return;
+        }
         // A history back navigation can commit a cached root document without
         // producing a useful page-finished callback. Check here as well so the
         // native landing is restored before the remote root can remain visible.
@@ -2618,6 +2657,19 @@ public class LauncherActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void completeVitePocServiceWorkerPreflight() {
+            if (!vitePocMode) return;
+            boolean saved = getSharedPreferences(NATIVE_LOADING_PREFERENCES, MODE_PRIVATE)
+                    .edit()
+                    .putInt(VITE_LEGACY_SW_PREFLIGHT_VERSION_KEY, VITE_LEGACY_SW_PREFLIGHT_VERSION)
+                    .commit();
+            logNativeStartupStage(saved
+                    ? "legacy_sw_preflight_success_persisted"
+                    : "legacy_sw_preflight_success_not_persisted");
+            runOnUiThread(LauncherActivity.this::restartWebViewAfterViteServiceWorkerCleanup);
+        }
+
+        @JavascriptInterface
         public void reportVitePocMilestone(String name, int javascriptElapsedMs) {
             if (!vitePocMode || name == null || !name.matches("[a-z0-9_.-]{1,64}")) return;
             long elapsed = Math.max(0L, SystemClock.elapsedRealtime() - nativeLaunchStartedAtMs);
@@ -2883,6 +2935,66 @@ public class LauncherActivity extends Activity {
             if (eventId != null && eventId.matches("[a-f0-9-]{36}")) {
                 acknowledgeNativePerformanceSnapshot(eventId);
             }
+        }
+    }
+
+    private void restartWebViewAfterViteServiceWorkerCleanup() {
+        if (!vitePocMode || !vitePocServiceWorkerPreflightInProgress || webView == null || isFinishing()) return;
+
+        Uri currentUrl = webView.getUrl() == null ? null : Uri.parse(webView.getUrl());
+        if (currentUrl == null
+                || !isAppUrl(currentUrl)
+                || !"/_vite-poc/__native_preflight__.html".equals(currentUrl.getPath())) {
+            logNativeStartupStage("legacy_sw_preflight_callback_rejected");
+            return;
+        }
+
+        Uri launch = vitePocPendingLaunchAfterServiceWorkerPreflight;
+        if (launch == null || !isAppUrl(launch) || launch.getPath() == null
+                || !launch.getPath().startsWith("/_vite-poc/")) {
+            vitePocServiceWorkerPreflightInProgress = false;
+            vitePocPendingLaunchAfterServiceWorkerPreflight = null;
+            logNativeStartupStage("legacy_sw_preflight_invalid_local_launch");
+            return;
+        }
+
+        logNativeStartupStage("legacy_sw_preflight_fresh_webview_requested");
+        vitePocServiceWorkerPreflightInProgress = false;
+        vitePocReinitializingWebViewAfterServiceWorkerPreflight = true;
+        releaseCurrentWebViewAndBridges();
+        initializeWebView(false);
+    }
+
+    private void releaseCurrentWebViewAndBridges() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            ServiceWorkerController.getInstance().setServiceWorkerClient(null);
+        }
+
+        WebView current = webView;
+        if (current != null) {
+            current.removeJavascriptInterface("FoxiesDeckNativeBilling");
+            current.removeJavascriptInterface("FoxiesDeckNativeSpeech");
+            current.removeJavascriptInterface("FoxiesDeckNativeVibration");
+            current.removeJavascriptInterface("FoxiesDeckNativeLoading");
+            current.removeJavascriptInterface("FoxiesDeckNativeEntry");
+            current.stopLoading();
+            android.view.ViewParent parent = current.getParent();
+            if (parent instanceof ViewGroup) ((ViewGroup) parent).removeView(current);
+            current.destroy();
+            webView = null;
+        }
+
+        if (billingBridge != null) {
+            billingBridge.close();
+            billingBridge = null;
+        }
+        if (textToSpeechBridge != null) {
+            textToSpeechBridge.close();
+            textToSpeechBridge = null;
+        }
+        if (vibrationBridge != null) {
+            vibrationBridge.close();
+            vibrationBridge = null;
         }
     }
 
@@ -3484,6 +3596,15 @@ public class LauncherActivity extends Activity {
                 : requested != null && isAppUrl(requested)
                 ? requested
                 : Uri.parse(getString(R.string.launchUrl));
+        if (vitePocMode && base != null && isAppUrl(base)) {
+            String path = base.getPath();
+            if (path == null || path.isEmpty() || "/".equals(path)) {
+                path = "/_vite-poc/";
+            } else if (!path.startsWith("/_vite-poc/")) {
+                path = "/_vite-poc" + path;
+            }
+            base = base.buildUpon().path(path).build();
+        }
         Uri launch = base.buildUpon()
                 .appendQueryParameter("twa", "1")
                 .appendQueryParameter("native", "1")
@@ -3537,8 +3658,90 @@ public class LauncherActivity extends Activity {
 
         nativeEntryOffline = false;
         Trace.beginSection("FD:WebView.loadUrl");
-        webView.loadUrl(launch.toString());
+        if (vitePocMode) {
+            loadViteBundleAfterServiceWorkerPreflight(launch);
+        } else {
+            webView.loadUrl(launch.toString());
+        }
         Trace.endSection();
+    }
+
+    /**
+     * A previously installed root-scope Workbox worker can intercept the first
+     * Vite navigation before local JavaScript gets a chance to unregister it.
+     * This packaged inline bootstrap has the app's HTTPS origin but is not a
+     * network navigation, so it can retire old registrations before loading
+     * the local bundle. It never clears user storage or Cache Storage.
+     */
+    private void loadViteBundleAfterServiceWorkerPreflight(Uri launch) {
+        if (webView == null || launch == null) return;
+        if (getSharedPreferences(NATIVE_LOADING_PREFERENCES, MODE_PRIVATE)
+                .getInt(VITE_LEGACY_SW_PREFLIGHT_VERSION_KEY, 0) >= VITE_LEGACY_SW_PREFLIGHT_VERSION) {
+            logNativeStartupStage("legacy_sw_preflight_skipped_after_verified_cleanup");
+            webView.loadUrl(launch.toString());
+            return;
+        }
+
+        String appOrigin = "https://www.foxiesdeck.com";
+        String localScope = JSONObject.quote(appOrigin + "/_vite-poc/");
+        String script = "(function(){"
+                + "var localScope=" + localScope + ";"
+                + "var log=function(value){try{window.FoxiesDeckNativeLoading.logStage(value);}catch(_){}};"
+                + "var fail=function(){log('legacy_sw_preflight_failed');"
+                + "document.body.innerHTML='<main style=\"font:16px sans-serif;padding:24px;color:#222\">"
+                + "<h2>FoxiesDeck could not safely start</h2>"
+                + "<p>The packaged app could not retire an old offline worker. Your saved data was not changed.</p>"
+                + "<button id=\"retry\" style=\"padding:12px 18px\">Retry</button></main>';"
+                + "document.getElementById('retry').onclick=function(){location.reload();};};"
+                + "var complete=function(){log('legacy_sw_preflight_complete');"
+                + "try{var bridge=window.FoxiesDeckNativeLoading;"
+                + "if(!bridge||typeof bridge.completeVitePocServiceWorkerPreflight!=='function')throw Error('native_bridge_missing');"
+                + "bridge.completeVitePocServiceWorkerPreflight();}catch(_){fail();}};"
+                + "var workers=navigator.serviceWorker;"
+                + "if(!workers||typeof workers.getRegistrations!=='function'){complete();return;}"
+                + "log('legacy_sw_preflight_started');"
+                + "workers.getRegistrations().then(function(registrations){"
+                + "return Promise.all(registrations.filter(function(registration){return registration.scope!==localScope;})"
+                + ".map(function(registration){return registration.unregister();}));"
+                + "}).then(function(){return workers.getRegistrations();})"
+                + ".then(function(remaining){if(remaining.some(function(registration){return registration.scope!==localScope;})){throw Error('legacy_worker_remains');}complete();})"
+                + ".catch(fail);"
+                + "})();";
+        String html = "<!doctype html><html><head><meta charset=\"utf-8\">"
+                + "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'none'; base-uri 'none'; form-action 'none'\">"
+                + "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"></head><body></body></html>";
+        vitePocServiceWorkerPreflightScript = script;
+        vitePocServiceWorkerPreflightHtml = html;
+        vitePocPendingLaunchAfterServiceWorkerPreflight = launch;
+        vitePocServiceWorkerPreflightInProgress = true;
+        // loadDataWithBaseURL gives the page an HTTPS-looking URL, but
+        // Android WebView treats its ServiceWorkerContainer as invalid.
+        // Serve the bootstrap from an actual same-origin URL instead.
+        webView.loadUrl(appOrigin + "/_vite-poc/__native_preflight__.html");
+    }
+
+    String getVitePocServiceWorkerPreflightHtml() {
+        return vitePocServiceWorkerPreflightHtml;
+    }
+
+    String getVitePocServiceWorkerPreflightScript() {
+        return vitePocServiceWorkerPreflightScript;
+    }
+
+    boolean isVitePocCdpEnabled() {
+        return vitePocMode && vitePocCdpEnabled;
+    }
+
+    private void runVitePocServiceWorkerPreflight() {
+        if (!vitePocServiceWorkerPreflightInProgress || webView == null) return;
+        String script = vitePocServiceWorkerPreflightScript;
+        if (script == null || script.isEmpty()) {
+            setNativeLoadingState("The local app could not verify its saved data safely.", 48);
+            logNativeStartupStage("legacy_sw_preflight_script_missing");
+            return;
+        }
+        logNativeStartupStage("legacy_sw_preflight_script_injected");
+        webView.evaluateJavascript(script, null);
     }
 
     private boolean hasValidatedInternet() {
@@ -3828,31 +4031,7 @@ public class LauncherActivity extends Activity {
         if (nativeLoadingView != null) {
             nativeLoadingView.stopAnimating();
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            ServiceWorkerController.getInstance().setServiceWorkerClient(null);
-        }
-        if (webView != null) {
-            webView.removeJavascriptInterface("FoxiesDeckNativeBilling");
-            webView.removeJavascriptInterface("FoxiesDeckNativeSpeech");
-            webView.removeJavascriptInterface("FoxiesDeckNativeVibration");
-            webView.removeJavascriptInterface("FoxiesDeckNativeLoading");
-            webView.removeJavascriptInterface("FoxiesDeckNativeEntry");
-            webView.stopLoading();
-            webView.destroy();
-            webView = null;
-        }
-        if (billingBridge != null) {
-            billingBridge.close();
-            billingBridge = null;
-        }
-        if (textToSpeechBridge != null) {
-            textToSpeechBridge.close();
-            textToSpeechBridge = null;
-        }
-        if (vibrationBridge != null) {
-            vibrationBridge.close();
-            vibrationBridge = null;
-        }
+        releaseCurrentWebViewAndBridges();
         super.onDestroy();
     }
 

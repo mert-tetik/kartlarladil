@@ -34,6 +34,7 @@ public class Application extends android.app.Application {
     }
 
     private void initializeAnalytics() {
+        if (!isNativeAnalyticsEnabled()) return;
         Trace.beginSection("FD:FirebaseAnalytics.initialize");
         try {
             FirebaseApp.initializeApp(this);
@@ -49,6 +50,20 @@ public class Application extends android.app.Application {
         }
         Trace.endSection();
 
+    }
+
+    private boolean isNativeAnalyticsEnabled() {
+        int resourceId = getResources().getIdentifier(
+                "native_analytics_enabled",
+                "bool",
+                getPackageName()
+        );
+        if (resourceId == 0) return true;
+        try {
+            return getResources().getBoolean(resourceId);
+        } catch (RuntimeException ignored) {
+            return true;
+        }
     }
 
     private boolean shouldPreloadWebViewProvider() {

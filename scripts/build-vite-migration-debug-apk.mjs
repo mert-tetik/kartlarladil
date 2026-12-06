@@ -1,0 +1,193 @@
+#!/usr/bin/env node
+import crypto from "node:crypto";
+import { execFileSync, spawn } from "node:child_process";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const SOURCE_REPO = path.resolve(process.env.FOXIESDECK_SOURCE_REPO ?? path.join(ROOT, "..", "kartlarladil"));
+const SOURCE_ANDROID_PROJECT = path.join(SOURCE_REPO, "com.foxiesdeck");
+const PACKAGE_SUFFIX = ".vitefull";
+const VERSION_CODE = process.env.FOXIESDECK_MIGRATION_DEBUG_VERSION_CODE ?? "1";
+const VERSION_NAME = process.env.FOXIESDECK_MIGRATION_DEBUG_VERSION_NAME ?? "4.4.0-vite-migration-debug";
+const OUTPUT_DIRECTORY = path.join(ROOT, ".android-migration-artifacts");
+const ignoredDirectories = new Set([".git", ".gradle", "build", "artifacts", "release-backup-before-v179"]);
+
+function shouldCopy(sourcePath, sourceJavaPackagePath) {
+  const relativePath = path.relative(SOURCE_ANDROID_PROJECT, sourcePath);
+  if (!relativePath || relativePath.startsWith("..")) return true;
+  const segments = relativePath.split(path.sep);
+  if (segments.some((segment) => ignoredDirectories.has(segment))) return false;
+  if (relativePath === sourceJavaPackagePath || relativePath.startsWith(`${sourceJavaPackagePath}${path.sep}`)) return false;
+  const generatedMainAssets = path.join("app", "src", "main", "assets");
+  if (relativePath === generatedMainAssets || relativePath.startsWith(`${generatedMainAssets}${path.sep}`)) return false;
+  const uiMediaAssets = path.join("ui-media", "src", "main", "assets");
+  if (relativePath === uiMediaAssets || relativePath.startsWith(`${uiMediaAssets}${path.sep}`)) return false;
+  if (relativePath.startsWith(`${path.join("app", "src", "debug", "assets", "ui-media")}${path.sep}`)) return false;
+  if (segments.some((segment) => segment === ".keystore-passwords" || segment.startsWith(".recovered-"))) return false;
+  if (/\.(?:keystore|jks|apk|aab|idsig)$/i.test(relativePath)) return false;
+  return true;
+}
+
+async function requiredFile(filePath, description) {
+  try {
+    await fs.access(filePath);
+  } catch {
+    throw new Error(`${description} is missing at the configured Android project.`);
+  }
+}
+
+async function remapFirebasePackageName(projectDirectory, sourcePackageName, targetPackageName) {
+  const configPath = path.join(projectDirectory, "app", "google-services.json");
+  const config = JSON.parse(await fs.readFile(configPath, "utf8"));
+  const client = config.client?.find((entry) =>
+    entry?.client_info?.android_client_info?.package_name === sourcePackageName);
+  if (!client) throw new Error("Firebase config does not contain the canonical Android package to remap.");
+  client.client_info.android_client_info.package_name = targetPackageName;
+  await fs.writeFile(configPath, `${JSON.stringify(config, null, 2)}\n`, "utf8");
+}
+
+function buildGradle(projectDirectory, environment) {
+  return new Promise((resolve, reject) => {
+    const command = process.platform === "win32" ? "cmd.exe" : "./gradlew";
+    const args = process.platform === "win32"
+      ? ["/d", "/s", "/c", "gradlew.bat assembleDebug --stacktrace"]
+      : ["assembleDebug", "--stacktrace"];
+    const child = spawn(command, args, { cwd: projectDirectory, env: environment, stdio: "inherit" });
+    child.on("error", reject);
+    child.on("close", (code) => code === 0
+      ? resolve()
+      : reject(new Error(`Isolated debug APK build failed with exit code ${code ?? "unknown"}.`)));
+  });
+}
+
+async function main() {
+  if (!/^\d+$/.test(VERSION_CODE) || Number(VERSION_CODE) < 1 || !Number.isSafeInteger(Number(VERSION_CODE))) {
+    throw new Error("FOXIESDECK_MIGRATION_DEBUG_VERSION_CODE must be a positive safe integer.");
+  }
+  if (!VERSION_NAME.trim() || VERSION_NAME.length > 100) {
+    throw new Error("FOXIESDECK_MIGRATION_DEBUG_VERSION_NAME must contain 1–100 characters.");
+  }
+
+  const sourceManifestPath = path.join(SOURCE_ANDROID_PROJECT, "twa-manifest.json");
+  const sourceManifest = JSON.parse(await fs.readFile(sourceManifestPath, "utf8"));
+  const sourcePackageName = String(sourceManifest.packageId ?? "");
+  if (!/^[a-zA-Z][\w]*(?:\.[a-zA-Z][\w]*)+$/.test(sourcePackageName)) {
+    throw new Error("The source Android application ID is invalid.");
+  }
+  const targetPackageName = `${sourcePackageName}${PACKAGE_SUFFIX}`;
+  const sourceJavaPackagePath = path.join("app", "src", "main", "java", ...sourcePackageName.split("."));
+  await Promise.all([
+    requiredFile(sourceManifestPath, "Generated Android manifest"),
+    requiredFile(path.join(SOURCE_ANDROID_PROJECT, "app", "google-services.json"), "Firebase package configuration"),
+    requiredFile(path.join(ROOT, "public", "AppLogo2.png"), "Canonical Android launcher icon"),
+  ]);
+
+  const temporaryRoot = await fs.mkdtemp(path.join(os.tmpdir(), "foxiesdeck-vite-migration-debug-"));
+  const projectDirectory = path.join(temporaryRoot, "com.foxiesdeck");
+  const viteOutput = path.join(ROOT, `.vite-migration-debug-${process.pid}-${Date.now()}`);
+  const outputPath = path.join(OUTPUT_DIRECTORY, `FoxiesDeck-Vite-Migration-Debug-${new Date().toISOString().replace(/[:.]/g, "-")}.apk`);
+  let succeeded = false;
+
+  try {
+    await fs.cp(SOURCE_ANDROID_PROJECT, projectDirectory, {
+      recursive: true,
+      filter: (sourcePath) => shouldCopy(sourcePath, sourceJavaPackagePath),
+    });
+    await remapFirebasePackageName(projectDirectory, sourcePackageName, targetPackageName);
+
+    const viteEnvironment = {
+      ...process.env,
+      FOXIESDECK_ENV_DIR: SOURCE_REPO,
+      FOXIESDECK_VITE_OUT_DIR: path.relative(ROOT, viteOutput),
+      FOXIESDECK_VITE_SOURCE_MAP: "0",
+      FOXIESDECK_VITE_REACT_PROFILER: "0",
+      FOXIESDECK_VITE_REPORT_BUNDLE: "1",
+    };
+    console.log("Building the optimized local Vite/React UI for the isolated Android debug package...");
+    execFileSync(process.execPath, [
+      path.join(ROOT, "node_modules", "vite", "bin", "vite.js"),
+      "build",
+      "--config",
+      "vite.poc.config.ts",
+    ], { cwd: ROOT, env: viteEnvironment, stdio: "inherit" });
+
+    const androidViteAssets = path.join(projectDirectory, "app", "src", "main", "assets", "foxiesdeck-vite");
+    await fs.mkdir(path.dirname(androidViteAssets), { recursive: true });
+    await fs.cp(viteOutput, androidViteAssets, { recursive: true });
+
+    const buildEnvironment = {
+      ...process.env,
+      TWA_PROJECT_DIR: projectDirectory,
+      FOXIESDECK_ANDROID_PACKAGE_NAME: targetPackageName,
+      FOXIESDECK_ANDROID_VERSION_CODE: VERSION_CODE,
+      FOXIESDECK_ANDROID_VERSION_NAME: VERSION_NAME,
+      FOXIESDECK_ANDROID_START_URL: "https://www.foxiesdeck.com/_vite-poc/",
+      FOXIESDECK_NATIVE_ENTRY_ENABLED: "0",
+      FOXIESDECK_VITE_POC_MODE: "1",
+      FOXIESDECK_ANDROID_NATIVE_ANALYTICS_ENABLED: "0",
+      FOXIESDECK_BUILD_ID: "android-vite-migration-debug",
+      META_ANDROID_ENV_FILE: path.join(temporaryRoot, "meta-disabled.env"),
+      META_APP_ID: "",
+      META_CLIENT_TOKEN: "",
+    };
+
+    const { patchGeneratedAndroidProject } = await import("./patch-generated-android.mjs");
+    const { generateLauncherIcons } = await import("./generate-launcher-icons.mjs");
+    const { prepareHybridMedia } = await import("./prepare-hybrid-android.mjs");
+    const savedEnvironment = new Map(Object.keys(buildEnvironment).map((key) => [key, process.env[key]]));
+    try {
+      for (const [key, value] of Object.entries(buildEnvironment)) process.env[key] = value;
+      await patchGeneratedAndroidProject(projectDirectory);
+      await generateLauncherIcons(projectDirectory);
+      await prepareHybridMedia(projectDirectory);
+    } finally {
+      for (const [key, value] of savedEnvironment) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+
+    console.log("Building an isolated Gradle debug APK (no production keystore or real analytics enabled)...");
+    await buildGradle(projectDirectory, buildEnvironment);
+    const builtApk = path.join(projectDirectory, "app", "build", "outputs", "apk", "debug", "app-debug.apk");
+    await requiredFile(builtApk, "Gradle debug APK");
+    await fs.mkdir(OUTPUT_DIRECTORY, { recursive: true });
+    await fs.copyFile(builtApk, outputPath, fs.constants.COPYFILE_EXCL);
+    const apkBytes = await fs.readFile(outputPath);
+    console.log(JSON.stringify({
+      apkPath: outputPath,
+      apkBytes: apkBytes.byteLength,
+      apkSha256: crypto.createHash("sha256").update(apkBytes).digest("hex"),
+      applicationId: targetPackageName,
+      versionCode: Number(VERSION_CODE),
+      versionName: VERSION_NAME,
+      launchPath: "/_vite-poc/",
+      signing: "isolated Gradle debug key; production keystore not accessed",
+      nativeAnalytics: "disabled for the isolated migration build",
+    }, null, 2));
+    succeeded = true;
+  } finally {
+    try {
+      await fs.rm(viteOutput, { recursive: true, force: true });
+    } catch {
+      // Preserve a diagnostic output if the filesystem prevents cleanup.
+    }
+    if (succeeded) {
+      try {
+        await fs.rm(temporaryRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 1_000 });
+      } catch {
+        console.warn(`The APK is valid; isolated build files remain at ${temporaryRoot}`);
+      }
+    } else {
+      console.error(`Debug build failed; isolated diagnostics remain at ${temporaryRoot}`);
+    }
+  }
+}
+
+main().catch((error) => {
+  console.error(error instanceof Error ? error.message : "Isolated Android Vite build failed.");
+  process.exitCode = 1;
+});

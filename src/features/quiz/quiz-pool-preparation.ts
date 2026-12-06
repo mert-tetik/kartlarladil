@@ -6,6 +6,8 @@ import type {
 } from "@/features/quiz/quiz-pool-types";
 import type { QuizPoolWorkerRequest, QuizPoolWorkerResponse } from "@/features/quiz/quiz-pool-worker-protocol";
 import type { LocalCardStudyMap } from "@/features/inventory/local-card-study";
+import { getRegisteredVocabularyCard } from "@/features/cards/card-catalog-runtime";
+import { hydrateQuizWorkerCards } from "@/features/quiz/quiz-pool-worker-card-hydration";
 
 export interface QuizPoolRequest {
   ownerScope: string;
@@ -74,7 +76,7 @@ export function getQuizPoolKey(request: QuizPoolRequest) {
     request.normalQuestionType ?? "default",
     request.bonusAfterEachNormalQuestion ? "bonus-each" : "bonus-default",
     stableStudyState(request.studyByCardId),
-    Math.floor((request.reviewNow ?? 0) / 1000),
+    request.mode === "learned" ? Math.floor((request.reviewNow ?? 0) / 1000) : 0,
     stableCardState(request.cards),
     customCardState(request.customCards),
   ]);
@@ -177,6 +179,13 @@ function notifyError(active: ActivePreparation, error: Error) {
       // A detached UI subscriber must not break preparation cleanup.
     }
   }
+}
+
+function hydrateWorkerProgress(update: QuizPoolProgressUpdate, customCards: VocabularyCard[]) {
+  const customById = new Map(customCards.map((card) => [card.id, card]));
+  return hydrateQuizWorkerCards(update, (cardId) =>
+    customById.get(cardId) ?? getRegisteredVocabularyCard(cardId),
+  );
 }
 
 function appendProgress(active: ActivePreparation, update: QuizPoolProgressUpdate) {
@@ -355,7 +364,7 @@ export function prepareQuizPool(
       if ("error" in response) {
         fail(new Error(response.error || "Quiz preparation failed"));
       } else if ("update" in response) {
-        emitUpdate(response.update);
+        emitUpdate(hydrateWorkerProgress(response.update, input.customCards));
       } else if (response.complete === true) {
         finish();
       } else {

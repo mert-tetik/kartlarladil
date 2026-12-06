@@ -1,0 +1,914 @@
+#!/usr/bin/env node
+import crypto from "node:crypto";
+import fs from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { chromium } from "playwright";
+import { loadEnv } from "vite";
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const cdpUrl = process.env.FOXIESDECK_ANDROID_CDP_URL ?? "http://127.0.0.1:9223";
+const reportPath = path.resolve(process.env.FOXIESDECK_ANDROID_QUIZ_REPORT
+  ?? path.join(root, ".android-migration-artifacts", "vite-android-returning-user-quiz-smoke.json"));
+const screenshotPath = path.resolve(process.env.FOXIESDECK_ANDROID_QUIZ_SCREENSHOT
+  ?? path.join(root, ".android-migration-artifacts", "emulator-returning-user-quiz-smoke.png"));
+const appOrigin = new URL(process.env.FOXIESDECK_ANDROID_TEST_ORIGIN ?? "https://www.foxiesdeck.com").origin;
+const appHost = new URL(appOrigin).host;
+const appUrl = `${appOrigin}/_vite-poc/`;
+const isViteAppUrl = (value) => {
+  try {
+    const url = new URL(value);
+    return url.origin === appOrigin
+      && (url.pathname === "/_vite-poc" || url.pathname.startsWith("/_vite-poc/"));
+  } catch {
+    return false;
+  }
+};
+const envDirectory = path.resolve(process.env.FOXIESDECK_ENV_DIR ?? path.resolve(root, "..", "kartlarladil"));
+const publicEnv = loadEnv("production", envDirectory, "NEXT_PUBLIC_");
+const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL ?? publicEnv.NEXT_PUBLIC_SUPABASE_URL;
+if (!supabaseUrl) throw new Error("The emulator test requires the configured public Supabase URL.");
+const supabaseHost = new URL(supabaseUrl).host;
+
+const userId = crypto.randomUUID();
+const email = "android-returning-user@example.invalid";
+const nowSeconds = Math.floor(Date.now() / 1000);
+const profile = {
+  displayName: "Foxy Android Test",
+  preferredLanguageCode: "de",
+  preferredUiLocale: "en",
+  preferredTier: "A1",
+  onboardingCompleted: true,
+  aiPracticePoints: 0,
+  chestPoints: 0,
+  streakPoints: 0,
+  missionPoints: 0,
+  quizResultPoints: 0,
+  quizResultMedals: 0,
+  gamePoints: 0,
+  gemPoints: 0,
+  blueGems: 0,
+  greenGems: 0,
+  purpleGems: 0,
+  pushMarketingEnabled: false,
+  leaderboardVisible: false,
+  theme: "default",
+  profilePictureIndex: 0,
+};
+const authUser = {
+  id: userId,
+  aud: "authenticated",
+  role: "authenticated",
+  email,
+  email_confirmed_at: new Date().toISOString(),
+  phone: "",
+  app_metadata: { provider: "email", providers: ["email"] },
+  user_metadata: {},
+  identities: [{ provider: "email", identity_id: userId }],
+  created_at: new Date(Date.now() - 86_400_000).toISOString(),
+  updated_at: new Date().toISOString(),
+};
+const base64urlJson = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
+const accessToken = `${base64urlJson({ alg: "HS256", typ: "JWT" })}.${base64urlJson({
+  iss: "https://synthetic.supabase.invalid/auth/v1",
+  sub: userId,
+  aud: "authenticated",
+  role: "authenticated",
+  email,
+  iat: nowSeconds,
+  exp: nowSeconds + 3_600,
+})}.synthetic-signature`;
+const cookieName = `sb-${new URL(supabaseUrl).hostname.split(".")[0]}-auth-token`;
+const cookieValue = `base64-${base64urlJson({
+  access_token: accessToken,
+  token_type: "bearer",
+  expires_in: 3_600,
+  expires_at: nowSeconds + 3_600,
+  refresh_token: "synthetic-refresh-token",
+  user: authUser,
+})}`;
+const syntheticAuthorization = `Bearer ${accessToken}`;
+const profileCacheKey = `foxiesdeck:auth-profile:v1:${encodeURIComponent(userId)}`;
+const profileCache = JSON.stringify({ version: 1, userId, savedAt: Date.now(), profile });
+const profileRow = {
+  display_name: profile.displayName,
+  preferred_language_code: profile.preferredLanguageCode,
+  preferred_ui_locale: profile.preferredUiLocale,
+  preferred_tier: profile.preferredTier,
+  onboarding_completed: true,
+  ai_practice_points: 0,
+  chest_points: 0,
+  streak_points: 0,
+  mission_points: 0,
+  quiz_result_points: 0,
+  quiz_result_medals: 0,
+  game_points: 0,
+  gem_points: 0,
+  blue_gems: 0,
+  green_gems: 0,
+  purple_gems: 0,
+  push_marketing_enabled: false,
+  leaderboard_visible: false,
+  theme: "default",
+  profile_picture_index: 0,
+};
+
+const discovery = await fetch(`${cdpUrl}/json/list`).then((response) => response.json());
+const target = discovery.find((item) => item.type === "page" && isViteAppUrl(item.url));
+if (!target?.webSocketDebuggerUrl) throw new Error("The isolated Vite app WebView is not available through the configured Android CDP port.");
+
+let browser;
+let testContext;
+let testPage;
+let storageSnapshot;
+let previousCookie;
+let originalViewport;
+let report;
+try {
+  browser = await chromium.connectOverCDP(cdpUrl);
+  const context = browser.contexts()[0];
+  const page = context?.pages().find((item) => isViteAppUrl(item.url()));
+  if (!context || !page) throw new Error("Could not attach to the Android Vite WebView page.");
+  testContext = context;
+  testPage = page;
+
+  const cookies = await context.cookies(appUrl);
+  previousCookie = cookies.find((item) => item.name === cookieName) ?? null;
+  storageSnapshot = await page.evaluate(() => Object.fromEntries(
+    Array.from({ length: localStorage.length }, (_, index) => localStorage.key(index))
+      .filter((key) => key !== null)
+      .map((key) => [key, localStorage.getItem(key)]),
+  ));
+
+  const pageErrors = [];
+  const apiPaths = [];
+  const routeTransitions = [`${new URL(page.url()).pathname}${new URL(page.url()).search}`];
+  let profileRequestMocked = false;
+  let syntheticInventory = [];
+  let syntheticAttempts = [];
+  let inventoryAddMutation = null;
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  page.on("framenavigated", (frame) => {
+    if (frame !== page.mainFrame()) return;
+    const url = new URL(frame.url());
+    routeTransitions.push(`${url.pathname}${url.search}`);
+  });
+  await page.route("**/*", async (route) => {
+    const url = new URL(route.request().url());
+    if (url.hostname === supabaseHost) {
+      if (route.request().method() === "OPTIONS") {
+        return route.fulfill({
+          status: 204,
+          headers: {
+            "access-control-allow-origin": appOrigin,
+            "access-control-allow-credentials": "true",
+            "access-control-allow-headers": "apikey,authorization,content-type,x-client-info,prefer,accept-profile,content-profile",
+            "access-control-allow-methods": "GET,POST,OPTIONS",
+          },
+        });
+      }
+      if (url.pathname === "/rest/v1/user_profiles") {
+        if (route.request().headers().authorization !== syntheticAuthorization) {
+          return route.fulfill({
+            status: 401,
+            contentType: "application/json",
+            headers: { "access-control-allow-origin": appOrigin },
+            body: JSON.stringify({ message: "synthetic_session_required" }),
+          });
+        }
+        profileRequestMocked = true;
+        return route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          headers: {
+            "access-control-allow-origin": appOrigin,
+            "access-control-allow-credentials": "true",
+          },
+          body: JSON.stringify(profileRow),
+        });
+      }
+      if (url.pathname === "/auth/v1/user") {
+        if (route.request().headers().authorization !== syntheticAuthorization) {
+          return route.fulfill({
+            status: 401,
+            contentType: "application/json",
+            headers: { "access-control-allow-origin": appOrigin },
+            body: JSON.stringify({ message: "synthetic_session_required" }),
+          });
+        }
+        return route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          headers: { "access-control-allow-origin": appOrigin },
+          body: JSON.stringify(authUser),
+        });
+      }
+      return route.abort("blockedbyclient");
+    }
+
+    if (url.host === appHost && url.pathname.startsWith("/api/")) {
+      apiPaths.push(url.pathname);
+      let body = { status: "error", message: "isolated_test_mock" };
+      if (url.pathname.endsWith("/inventory")) {
+        body = { status: "success", message: "", data: { cards: syntheticInventory, attempts: syntheticAttempts } };
+      } else if (url.pathname.endsWith("/mutate") && route.request().method() === "POST") {
+        const mutation = route.request().postDataJSON();
+        if (mutation.operation === "add_card" && typeof mutation.sourceKey === "string") {
+          inventoryAddMutation = { operation: mutation.operation, sourceKey: mutation.sourceKey };
+          syntheticInventory = [{
+            cardId: mutation.sourceKey,
+            status: "active",
+            correctCount: 0,
+            addedAt: new Date().toISOString(),
+          }];
+          syntheticAttempts = [];
+        } else if (mutation.operation === "practice" && typeof mutation.cardId === "string") {
+          const card = syntheticInventory.find((item) => item.cardId === mutation.cardId);
+          if (card && mutation.isCorrect === true) card.correctCount += 1;
+          syntheticAttempts = [{
+            id: `synthetic-attempt-${Date.now()}`,
+            cardId: mutation.cardId,
+            selectedAnswer: typeof mutation.selectedAnswer === "string" ? mutation.selectedAnswer : "",
+            correctAnswer: typeof mutation.correctAnswer === "string" ? mutation.correctAnswer : "",
+            isCorrect: mutation.isCorrect === true,
+            mode: mutation.mode === "learned" ? "learned" : "active",
+            createdAt: new Date().toISOString(),
+          }, ...syntheticAttempts].slice(0, 100);
+        }
+        body = { status: "success", message: "", data: { cards: syntheticInventory, attempts: syntheticAttempts } };
+      } else if (url.pathname.endsWith("/rewards") && route.request().method() === "POST") {
+        body = {
+          success: true,
+          awarded: false,
+          points: 0,
+          balances: { blue: 0, green: 0, purple: 0 },
+        };
+      } else if (url.pathname.endsWith("/custom-cards")) {
+        body = { status: "success", message: "", data: [] };
+      } else if (url.pathname.endsWith("/subscription")) {
+        body = {
+          status: "success",
+          message: "",
+          data: {
+            plan: "free",
+            effectivePlan: "free",
+            status: "inactive",
+            provider: "google_play",
+            limits: { activeCards: 50, learnedCards: 50, aiDaily: 10, aiMonthly: 200 },
+            customerPortalUrl: null,
+            endsAt: null,
+          },
+        };
+      } else if (url.pathname.endsWith("/leaderboard")) {
+        body = {
+          mode: "points",
+          viewer: {
+            userId,
+            position: 1,
+            pointsPosition: 1,
+            streakPosition: 1,
+            medalsPosition: 1,
+            displayName: profile.displayName,
+            totalPoints: 0,
+            streak: 0,
+            medals: 0,
+            leaderboardVisible: false,
+          },
+          entries: [],
+          canViewLeaderboard: false,
+        };
+      }
+      return route.fulfill({
+        status: body.status === "error" ? 503 : 200,
+        contentType: "application/json",
+        body: JSON.stringify(body),
+      });
+    }
+
+    if (url.origin !== appOrigin) return route.abort("blockedbyclient");
+    return route.continue();
+  });
+  await page.addInitScript(() => {
+    const records = [];
+    Object.defineProperty(window, "__foxiesDeckAndroidQuizLongTasks", {
+      configurable: false,
+      value: records,
+    });
+    try {
+      new PerformanceObserver((list) => {
+        for (const entry of list.getEntries()) {
+          records.push({ startTime: entry.startTime, duration: entry.duration });
+        }
+      }).observe({ type: "longtask", buffered: true });
+    } catch {}
+
+    const workers = [];
+    Object.defineProperty(window, "__foxiesDeckAndroidQuizWorkers", {
+      configurable: false,
+      value: workers,
+    });
+    const NativeWorker = window.Worker;
+    if (NativeWorker) {
+      window.Worker = new Proxy(NativeWorker, {
+        construct(target, argumentsList, newTarget) {
+          const worker = Reflect.construct(target, argumentsList, newTarget);
+          const startedAt = performance.now();
+          const record = {
+            script: String(argumentsList[0] ?? ""),
+            createdAt: startedAt,
+            messages: [],
+            errors: [],
+          };
+          workers.push(record);
+          worker.addEventListener("message", (event) => {
+            const data = event.data;
+        record.messages.push({
+          elapsedMs: Math.round(performance.now() - startedAt),
+          ready: data?.ready === true,
+          readyAtMs: Number.isFinite(data?.readyAt) ? Math.round(data.readyAt) : null,
+          catalogReady: data?.catalogReady === true,
+          catalogLoadMs: Number.isFinite(data?.catalogLoadMs) ? Math.round(data.catalogLoadMs) : null,
+          catalogCardCount: Number.isSafeInteger(data?.catalogCardCount) ? data.catalogCardCount : null,
+          catalogContentLength: data?.catalogContentLength ?? null,
+          catalogManifestContentLength: data?.catalogManifestContentLength ?? null,
+          catalogAssets: Array.isArray(data?.catalogAssets) ? data.catalogAssets : null,
+          candidateDiagnostics: data?.candidateDiagnostics ?? null,
+          poolComplete: data?.poolComplete === true,
+          poolBuildMs: Number.isFinite(data?.poolBuildMs) ? Math.round(data.poolBuildMs) : null,
+          firstQuestionBuildMs: Number.isFinite(data?.firstQuestionBuildMs)
+            ? Math.round(data.firstQuestionBuildMs)
+            : null,
+          firstQuestionType: typeof data?.firstQuestionType === "string" ? data.firstQuestionType : null,
+          complete: data?.complete === true,
+              error: typeof data?.error === "string",
+              hasUpdate: Boolean(data?.update),
+              regularItems: Array.isArray(data?.update?.regularItems) ? data.update.regularItems.length : null,
+              totalCandidates: Number.isSafeInteger(data?.totalCandidateCount)
+                ? data.totalCandidateCount
+                : data?.update?.totalCandidateCount ?? null,
+              metadataReady: Boolean(data?.update?.metadata),
+            });
+          });
+          worker.addEventListener("error", (event) => {
+            record.errors.push({ elapsedMs: Math.round(performance.now() - startedAt), message: event.message });
+          });
+          return worker;
+        },
+      });
+    }
+  });
+
+  await context.addCookies([{
+    name: cookieName,
+    value: cookieValue,
+    url: appUrl,
+    httpOnly: false,
+    secure: true,
+    sameSite: "Lax",
+  }]);
+  await page.evaluate(({ cacheKey, cacheValue }) => {
+    localStorage.setItem(cacheKey, cacheValue);
+    localStorage.setItem("foxiesdeck:locale", "en");
+    // The emulator may retain a guest's previous landing-language selection.
+    // This synthetic profile owns a German card, so align the test selection.
+    localStorage.setItem("foxiesdeck:landing-card-language", "de");
+  }, {
+    cacheKey: profileCacheKey,
+    cacheValue: profileCache,
+  });
+  await page.goto(appUrl, { waitUntil: "domcontentloaded", timeout: 25_000 });
+  await page.locator("[data-mobile-landing-dashboard]").waitFor({ state: "visible", timeout: 30_000 });
+  const accountButton = page.locator('button[aria-haspopup="menu"]');
+  await accountButton.first().waitFor({ state: "visible", timeout: 10_000 });
+  await accountButton.first().click();
+  await page.getByText(email, { exact: true }).waitFor({ state: "visible", timeout: 10_000 });
+  await page.screenshot({ path: screenshotPath, fullPage: false });
+  const landingVisible = await page.locator("[data-mobile-landing-dashboard]").isVisible();
+  const authenticatedAccountMenuVisible = await page.getByText(email, { exact: true }).isVisible();
+  originalViewport = await page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight }));
+  await page.keyboard.press("Escape");
+  await page.getByText(email, { exact: true }).waitFor({ state: "hidden", timeout: 5_000 }).catch(() => undefined);
+  await page.setViewportSize({ width: 1280, height: 900 });
+
+  const inventoryAdd = {
+    cardTerm: null,
+    mutationPath: null,
+    mutationSourceKey: null,
+    mutationObserved: false,
+    localInventoryPersisted: false,
+    routeAfterNavigation: null,
+    visibleMatchingCardCount: 0,
+    cardVisibleAfterNavigation: false,
+  };
+  await page.locator('a[href$="/card-draw"]:visible').first().click();
+  await page.locator("[data-card-draw-workbench]").waitFor({ state: "visible", timeout: 20_000 });
+  await page.waitForFunction(() => {
+    const button = document.querySelector("[data-card-draw-draw-actions] button");
+    return Boolean(button && !button.disabled);
+  }, undefined, { timeout: 20_000 });
+  await page.locator("[data-card-draw-draw-actions] button").first().click();
+  const firstCardBack = page.locator('[data-card-deal-index="0"] article[data-card-face="back"]');
+  await firstCardBack.waitFor({ state: "visible", timeout: 20_000 });
+  inventoryAdd.cardTerm = await firstCardBack.getAttribute("aria-label");
+  await firstCardBack.click();
+  const addResponse = page.waitForResponse((response) => {
+    const url = new URL(response.url());
+    return url.origin === appOrigin
+      && url.pathname === "/api/mobile/v1/mutate"
+      && response.request().method() === "POST";
+  }, { timeout: 15_000 });
+  await page.locator('[data-card-deal-index="0"] [data-tutorial-target="card-add"]').click();
+  const mutationResponse = await addResponse;
+  inventoryAdd.mutationPath = new URL(mutationResponse.url()).pathname;
+  inventoryAdd.mutationSourceKey = mutationResponse.request().postDataJSON().sourceKey ?? null;
+  await page.waitForFunction((sourceKey) => {
+    try {
+      const persisted = JSON.parse(localStorage.getItem("foxiesdeck:v3") ?? "null");
+      return Array.isArray(persisted?.state?.cards)
+        && persisted.state.cards.some((card) => card.cardId === sourceKey);
+    } catch {
+      return false;
+    }
+  }, inventoryAdd.mutationSourceKey, { timeout: 10_000 });
+  inventoryAdd.localInventoryPersisted = true;
+  await page.locator('a[href$="/my-cards"]:visible').first().click();
+  await page.locator("[data-my-cards-page]").waitFor({ state: "visible", timeout: 20_000 });
+  inventoryAdd.routeAfterNavigation = await page.evaluate(() => `${location.pathname}${location.search}`);
+  const visibleCardTerm = inventoryAdd.cardTerm?.replace(/:\s*Click to flip$/, "") ?? "";
+  inventoryAdd.visibleMatchingCardCount = visibleCardTerm
+    ? await page.locator('article[data-card-learning-status="active"]').evaluateAll((articles, term) =>
+      articles.filter((article) => {
+        const ariaLabel = article.getAttribute("aria-label") ?? "";
+        return (ariaLabel === term || ariaLabel.startsWith(`${term}: `))
+          && article.getClientRects().length > 0;
+      }).length,
+    visibleCardTerm)
+    : 0;
+  inventoryAdd.cardVisibleAfterNavigation = inventoryAdd.visibleMatchingCardCount > 0;
+  inventoryAdd.mutationObserved = inventoryAddMutation?.operation === "add_card"
+    && inventoryAdd.mutationPath === "/api/mobile/v1/mutate"
+    && inventoryAddMutation.sourceKey === inventoryAdd.mutationSourceKey;
+
+  const learnFlow = {
+    landingLanguage: null,
+    matchingActiveCardPresent: false,
+    startLearningEnabled: false,
+    route: null,
+    presentationSelectionVisible: false,
+    countSelectionVisible: false,
+    countOptionsReady: false,
+    countOptionsWaitMs: null,
+    countOptionButtons: [],
+    countSelectionState: null,
+    quizQuestionVisible: false,
+    questionType: null,
+    questionReadyMs: null,
+    answeredQuestionCount: 0,
+    repetitionIntroSeen: false,
+    repetitionCardCompleted: false,
+    completionProgressVisible: false,
+    quizCompletionVisible: false,
+    quizResultStage: null,
+    quizPreparationResources: [],
+    longTasksDuringQuizPrep: [],
+    quizWorkerTimings: [],
+  };
+  await page.setViewportSize({ width: 412, height: 915 });
+  const cookieNoticeAccept = page.locator('[data-cookie-notice] button:visible');
+  if (await cookieNoticeAccept.count()) await cookieNoticeAccept.click();
+  await page.locator('[data-mobile-main-nav] a:visible').nth(2).click({ timeout: 10_000 });
+  await page.locator("[data-mobile-landing-dashboard]").waitFor({ state: "visible", timeout: 20_000 });
+  const landingState = await page.evaluate((sourceKey) => {
+    let matchingActiveCardPresent = false;
+    try {
+      const persisted = JSON.parse(localStorage.getItem("foxiesdeck:v3") ?? "null");
+      matchingActiveCardPresent = Array.isArray(persisted?.state?.cards)
+        && persisted.state.cards.some((card) => card.cardId === sourceKey && card.status === "active");
+    } catch {}
+    return {
+      landingLanguage: localStorage.getItem("foxiesdeck:landing-card-language"),
+      matchingActiveCardPresent,
+    };
+  }, inventoryAdd.mutationSourceKey);
+  learnFlow.landingLanguage = landingState.landingLanguage;
+  learnFlow.matchingActiveCardPresent = landingState.matchingActiveCardPresent;
+  await page.waitForFunction(() => {
+    const button = document.querySelector('[data-tutorial-target="start-learning"]');
+    return Boolean(button && !button.hasAttribute("disabled"));
+  }, undefined, { timeout: 20_000 }).catch(() => undefined);
+  const startLearningButton = page.locator('[data-tutorial-target="start-learning"]');
+  learnFlow.startLearningEnabled = await startLearningButton.count() > 0
+    && await startLearningButton.isEnabled().catch(() => false);
+  if (learnFlow.startLearningEnabled) await startLearningButton.click();
+  const quizPrepStartedAt = await page.evaluate(() => performance.now());
+  learnFlow.presentationSelectionVisible = await page.locator("[data-quiz-presentation-selection]")
+    .waitFor({ state: "visible", timeout: 30_000 })
+    .then(() => true)
+    .catch(() => false);
+  if (learnFlow.presentationSelectionVisible) {
+    await page.locator('[data-quiz-presentation="classic"]').click();
+    learnFlow.countSelectionVisible = await page.locator("[data-quiz-count-selection]")
+      .waitFor({ state: "visible", timeout: 15_000 })
+      .then(() => true)
+      .catch(() => false);
+  }
+  if (learnFlow.countSelectionVisible) {
+    const countOptionsStartedAt = Date.now();
+    const firstCountOption = page.locator("[data-quiz-count-selection] button").first();
+    const countOptionsDeadline = countOptionsStartedAt + 30_000;
+    while (Date.now() < countOptionsDeadline) {
+      const visible = await firstCountOption.isVisible().catch(() => false);
+      const enabled = visible && await firstCountOption.isEnabled().catch(() => false);
+      if (enabled) {
+        learnFlow.countOptionsReady = true;
+        break;
+      }
+      await page.waitForTimeout(250);
+    }
+    learnFlow.countOptionsWaitMs = Date.now() - countOptionsStartedAt;
+    learnFlow.countSelectionState = await page.locator("[data-quiz-count-selection]").evaluate((section) => ({
+      ready: section.getAttribute("data-quiz-count-ready"),
+      launching: section.getAttribute("data-quiz-count-launching"),
+      introVisible: Boolean(section.querySelector("[data-quiz-count-intro]")),
+      introPhase: section.querySelector("[data-quiz-count-intro]")?.getAttribute("data-phase") ?? null,
+    })).catch(() => null);
+    learnFlow.countOptionButtons = await page.locator("[data-quiz-count-selection] button").evaluateAll((buttons) =>
+      buttons.map((button) => ({
+        label: button.getAttribute("aria-label"),
+        disabled: button.disabled,
+        busy: button.getAttribute("aria-busy"),
+      })),
+    ).catch(() => []);
+    if (learnFlow.countOptionsReady) {
+      const questionStartedAt = Date.now();
+      await firstCountOption.click({ timeout: 5_000 });
+      learnFlow.quizQuestionVisible = await page.locator("[data-quiz-question-content]:visible")
+        .first()
+        .waitFor({ state: "visible", timeout: 60_000 })
+        .then(() => true)
+        .catch(() => false);
+      if (learnFlow.quizQuestionVisible) {
+        learnFlow.questionReadyMs = Date.now() - questionStartedAt;
+        learnFlow.questionType = await page.locator("[data-quiz-question-content]:visible")
+          .first()
+          .getAttribute("data-quiz-question-content");
+
+        const resultView = page.locator('[data-quiz-result-view][data-transition-state="visible"]');
+        const answerSelectors = {
+          "true-false": "[data-quiz-true-false-option]",
+          choice: "[data-quiz-option]",
+          listening: "[data-quiz-listening-option]",
+          definition: "[data-quiz-definition-option]",
+          group: "[data-quiz-group-option]",
+          "sentence-completion": "[data-quiz-sentence-option]",
+        };
+        for (let attempt = 0; attempt < 10; attempt += 1) {
+          if (await resultView.isVisible().catch(() => false)) break;
+          const activeBonusQuestion = page.locator("[data-bonus-question]:visible").first();
+          if (await activeBonusQuestion.isVisible().catch(() => false)) {
+            const skipBonus = page.locator("[data-quiz-skip]:visible").first();
+            if (!await skipBonus.isVisible().catch(() => false)) break;
+            await skipBonus.click({ timeout: 5_000 });
+            learnFlow.answeredQuestionCount += 1;
+            const bonusContinue = page.locator("[data-quiz-mobile-feedback-next]:visible").first();
+            const bonusNext = page.locator("[data-bonus-next]:visible").first();
+            const bonusFeedbackReady = await Promise.race([
+              bonusContinue.waitFor({ state: "visible", timeout: 12_000 }).then(() => "feedback").catch(() => null),
+              bonusNext.waitFor({ state: "visible", timeout: 12_000 }).then(() => "bonus-next").catch(() => null),
+            ]);
+            if (bonusFeedbackReady === "feedback") await bonusContinue.click({ timeout: 5_000 });
+            else if (bonusFeedbackReady === "bonus-next") await bonusNext.click({ timeout: 5_000 });
+            else break;
+            await resultView.waitFor({ state: "visible", timeout: 12_000 }).catch(() => undefined);
+            continue;
+          }
+          const progressReveal = page.locator("[data-quiz-card-progress-reveal]:visible").first();
+          if (await progressReveal.isVisible().catch(() => false)) {
+            await progressReveal.click({ timeout: 5_000 });
+            const startedReveal = page.locator('[data-quiz-card-progress-reveal][data-quiz-card-progress-started="true"]:visible').first();
+            await startedReveal.waitFor({ state: "visible", timeout: 3_000 }).catch(() => undefined);
+            const revealFinished = await startedReveal.waitFor({ state: "hidden", timeout: 12_000 })
+              .then(() => true)
+              .catch(() => false);
+            if (!revealFinished && await startedReveal.isVisible().catch(() => false)) {
+              await startedReveal.click({ timeout: 5_000 });
+              await startedReveal.waitFor({ state: "hidden", timeout: 5_000 }).catch(() => undefined);
+            }
+            continue;
+          }
+          const activeQuestion = page.locator("[data-quiz-question-content]:visible").first();
+          const questionType = await activeQuestion.getAttribute("data-quiz-question-content").catch(() => null);
+          const selector = questionType ? answerSelectors[questionType] : null;
+          if (selector && await page.locator(selector).first().isVisible().catch(() => false)) {
+            await page.locator(selector).first().click({ timeout: 5_000 });
+          } else if (questionType === "text") {
+            const answerInput = page.locator('[data-quiz-question-content="text"] input[type="text"]');
+            if (!await answerInput.isVisible().catch(() => false)) break;
+            await answerInput.fill("synthetic quiz answer");
+            await page.locator('[data-quiz-question-content="text"] button').first().click({ timeout: 5_000 });
+          } else {
+            break;
+          }
+
+          learnFlow.answeredQuestionCount += 1;
+          const mobileContinue = page.locator("[data-quiz-mobile-feedback-next]");
+          const desktopContinue = page.locator("[data-quiz-next-button]:visible").first();
+          const feedbackReady = await Promise.race([
+            mobileContinue.waitFor({ state: "visible", timeout: 12_000 }).then(() => "mobile").catch(() => null),
+            desktopContinue.waitFor({ state: "visible", timeout: 12_000 }).then(() => "desktop").catch(() => null),
+          ]);
+          if (feedbackReady === "mobile") await mobileContinue.click({ timeout: 5_000 });
+          else if (feedbackReady === "desktop") await desktopContinue.click({ timeout: 5_000 });
+          else break;
+
+          await resultView.waitFor({ state: "visible", timeout: 12_000 }).catch(() => undefined);
+        }
+
+        const repetitionIntro = page.locator("[data-quiz-word-repetition-intro]");
+        learnFlow.repetitionIntroSeen = await repetitionIntro.isVisible().catch(() => false);
+        const repetitionScreen = page.locator("[data-quiz-word-repetition]");
+        const repetitionScreenVisible = await repetitionScreen.isVisible().catch(() => false)
+          || await repetitionScreen.waitFor({ state: "visible", timeout: 20_000 })
+            .then(() => true)
+            .catch(() => false);
+        if (repetitionScreenVisible) {
+          const repetitionComplete = page.locator("[data-quiz-word-repetition-complete]");
+          if (await repetitionComplete.isVisible().catch(() => false)) {
+            await repetitionComplete.click({ timeout: 5_000 });
+            learnFlow.repetitionCardCompleted = true;
+          }
+        }
+
+        const completionProgress = page.locator("[data-quiz-completion-progress]");
+        learnFlow.completionProgressVisible = await completionProgress.waitFor({ state: "visible", timeout: 20_000 })
+          .then(() => true)
+          .catch(() => false);
+        if (learnFlow.completionProgressVisible) {
+          await resultView.waitFor({ state: "visible", timeout: 20_000 }).catch(() => undefined);
+        }
+        learnFlow.quizCompletionVisible = await resultView.isVisible().catch(() => false);
+        learnFlow.quizResultStage = learnFlow.quizCompletionVisible
+          ? await resultView.getAttribute("data-quiz-result-stage").catch(() => null)
+          : null;
+      }
+    }
+  }
+  learnFlow.route = await page.evaluate(() => `${location.pathname}${location.search}`);
+  const quizPerformance = await page.evaluate((startedAt) => ({
+    resources: performance.getEntriesByType("resource")
+      .map((entry) => {
+        const url = new URL(entry.name, location.href);
+        return {
+          path: url.pathname,
+          durationMs: Math.round(entry.duration),
+          responseStartMs: Math.round(entry.responseStart),
+          responseEndMs: Math.round(entry.responseEnd),
+          transferSize: entry.transferSize,
+        };
+      })
+      .filter((entry) => entry.path.includes("/_vite-poc/assets/")
+        && /quiz|worker|catalog|card-definitions/i.test(entry.path)),
+    longTasks: (window.__foxiesDeckAndroidQuizLongTasks ?? [])
+      .filter((entry) => entry.startTime >= startedAt)
+      .map((entry) => ({ startOffsetMs: Math.round(entry.startTime - startedAt), durationMs: Math.round(entry.duration) })),
+    workers: window.__foxiesDeckAndroidQuizWorkers ?? [],
+  }), quizPrepStartedAt);
+  learnFlow.quizPreparationResources = quizPerformance.resources;
+  learnFlow.longTasksDuringQuizPrep = quizPerformance.longTasks;
+  learnFlow.quizWorkerTimings = quizPerformance.workers;
+  await page.screenshot({ path: screenshotPath, fullPage: false });
+
+  report = {
+    mode: appOrigin === "https://www.foxiesdeck.com"
+      ? "android-webview-local-vite-with-synthetic-auth-and-mocked-backend"
+      : "local-vite-browser-with-synthetic-auth-and-mocked-backend",
+    appPath: "/_vite-poc/",
+    routeTestViewport: { width: 1280, height: 900 },
+    landingVisible,
+    authenticatedAccountMenuVisible,
+    viteEntryScriptUrl: await page.evaluate(() => Array.from(document.scripts)
+      .map((script) => script.src)
+      .find((src) => new URL(src, location.href).pathname.startsWith("/_vite-poc/assets/index-")) ?? null),
+    mockedProfileRequest: profileRequestMocked,
+    inventoryAdd,
+    learnFlow,
+    routeTransitions: [...new Set(routeTransitions)],
+    apiPaths: [...new Set(apiPaths)].sort(),
+    pageErrors,
+    screenshotPath: path.relative(root, screenshotPath),
+    pass: pageErrors.length === 0
+      && profileRequestMocked
+      && landingVisible
+      && authenticatedAccountMenuVisible
+      && inventoryAdd.mutationObserved
+      && inventoryAdd.localInventoryPersisted
+      && inventoryAdd.routeAfterNavigation === "/_vite-poc/my-cards"
+      && inventoryAdd.cardVisibleAfterNavigation
+      && learnFlow.startLearningEnabled
+      && learnFlow.route?.startsWith("/_vite-poc/learn")
+      && learnFlow.presentationSelectionVisible
+      && learnFlow.countSelectionVisible
+      && learnFlow.quizQuestionVisible
+      && learnFlow.answeredQuestionCount > 0
+      && learnFlow.completionProgressVisible
+      && learnFlow.quizCompletionVisible
+      && learnFlow.quizResultStage === "summary"
+      && Boolean(learnFlow.questionType)
+      && await page.locator('[data-quiz-result-view][data-quiz-result-stage="summary"]:visible').isVisible()
+      && Boolean(await page.evaluate(() => Array.from(document.scripts)
+        .map((script) => script.src)
+        .some((src) => new URL(src, location.href).pathname.startsWith("/_vite-poc/assets/index-")))),
+  };
+} catch (error) {
+  const failureDiagnostics = await testPage?.evaluate(() => {
+    const profileCaches = Object.keys(localStorage)
+      .filter((key) => key.startsWith("foxiesdeck:auth-profile:v1:"))
+      .map((key) => {
+        try {
+          return {
+            displayName: JSON.parse(localStorage.getItem(key) ?? "null")?.profile?.displayName ?? null,
+            syntheticProfile: JSON.parse(localStorage.getItem(key) ?? "null")?.profile?.displayName === "Foxy Android Test",
+          };
+        } catch {
+          return { displayName: null, syntheticProfile: false };
+        }
+      });
+    return {
+      route: `${location.pathname}${location.search}`,
+      landingVisible: Boolean(document.querySelector("[data-mobile-landing-dashboard]")),
+      authGatewayVisible: Boolean(document.querySelector("[data-mobile-auth-gateway]")),
+      accountButtonCount: document.querySelectorAll('button[aria-haspopup="menu"]').length,
+      syntheticEmailVisible: document.body.innerText.includes("android-returning-user@example.invalid"),
+      syntheticDisplayNameVisible: document.body.innerText.includes("Foxy Android Test"),
+      authCookiePresent: document.cookie.split(";").some((part) => part.trim().startsWith("sb-")),
+      profileCaches,
+      entryScripts: Array.from(document.scripts)
+        .map((script) => script.src)
+        .filter((src) => new URL(src, location.href).pathname.startsWith("/_vite-poc/assets/index-")),
+      apiRequestPaths: performance.getEntriesByType("resource")
+        .map((entry) => new URL(entry.name, location.href).pathname)
+        .filter((pathname) => pathname.startsWith("/api/") || pathname.includes("/auth/v1/") || pathname.includes("/rest/v1/")),
+      bodyTextSample: document.body.innerText.replace(/\s+/g, " ").trim().slice(0, 500),
+    };
+  }).catch(() => null);
+  await testPage?.screenshot({ path: screenshotPath, fullPage: false }).catch(() => undefined);
+  report = {
+    mode: appOrigin === "https://www.foxiesdeck.com"
+      ? "android-webview-local-vite-with-synthetic-auth-and-mocked-backend"
+      : "local-vite-browser-with-synthetic-auth-and-mocked-backend",
+    pass: false,
+    error: error instanceof Error ? error.message : String(error),
+    failureDiagnostics,
+  };
+} finally {
+  if (browser) {
+    try {
+      const page = browser.contexts()[0]?.pages().find((item) => isViteAppUrl(item.url()));
+      const context = testContext ?? browser.contexts()[0];
+      const cleanupPage = testPage ?? page ?? context?.pages().find((item) => {
+        try { return new URL(item.url()).origin === appOrigin; } catch { return false; }
+      });
+      if (cleanupPage && context) {
+        if (originalViewport) {
+          await cleanupPage.setViewportSize(originalViewport).catch(() => undefined);
+        }
+        const cleanupResult = await cleanupPage.evaluate(async ({ priorStorage, profileId }) => {
+          const priorKeys = new Set(Object.keys(priorStorage));
+          for (let index = localStorage.length - 1; index >= 0; index -= 1) {
+            const key = localStorage.key(index);
+            if (key && !priorKeys.has(key)) localStorage.removeItem(key);
+          }
+          for (const [key, value] of Object.entries(priorStorage)) {
+            if (value === null) localStorage.removeItem(key);
+            else localStorage.setItem(key, value);
+          }
+          const sortedEntries = (value) => Object.entries(value).sort(([left], [right]) => left.localeCompare(right));
+          let syntheticRowsRemoved = true;
+          const databaseNames = await indexedDB.databases().catch(() => []);
+          if (databaseNames.some((database) => database.name === "foxiesdeck-offline-v1")) {
+            const database = await new Promise((resolve, reject) => {
+              const request = indexedDB.open("foxiesdeck-offline-v1");
+              request.onsuccess = () => resolve(request.result);
+              request.onerror = () => reject(request.error);
+            });
+            try {
+              const stores = ["profiles", "cards", "notes", "drafts"].filter((name) => database.objectStoreNames.contains(name));
+              if (stores.length) {
+                const transaction = database.transaction(stores, "readwrite");
+                if (database.objectStoreNames.contains("profiles")) {
+                  transaction.objectStore("profiles").delete(profileId);
+                }
+                for (const name of ["cards", "notes", "drafts"]) {
+                  if (!database.objectStoreNames.contains(name)) continue;
+                  const store = transaction.objectStore(name);
+                  const index = store.indexNames.contains("profileId") ? store.index("profileId") : null;
+                  if (!index) continue;
+                  const request = index.openKeyCursor(IDBKeyRange.only(profileId));
+                  request.onsuccess = () => {
+                    const cursor = request.result;
+                    if (!cursor) return;
+                    store.delete(cursor.primaryKey);
+                    cursor.continue();
+                  };
+                }
+                await new Promise((resolve, reject) => {
+                  transaction.oncomplete = () => resolve(undefined);
+                  transaction.onerror = () => reject(transaction.error);
+                  transaction.onabort = () => reject(transaction.error);
+                });
+                const verification = database.transaction(stores, "readonly");
+                const checks = [];
+                if (database.objectStoreNames.contains("profiles")) {
+                  checks.push(new Promise((resolve) => {
+                    const request = verification.objectStore("profiles").get(profileId);
+                    request.onsuccess = () => resolve(request.result === undefined);
+                    request.onerror = () => resolve(false);
+                  }));
+                }
+                for (const name of ["cards", "notes", "drafts"]) {
+                  if (!database.objectStoreNames.contains(name)) continue;
+                  const store = verification.objectStore(name);
+                  if (!store.indexNames.contains("profileId")) {
+                    checks.push(Promise.resolve(false));
+                    continue;
+                  }
+                  checks.push(new Promise((resolve) => {
+                    const request = store.index("profileId").count(profileId);
+                    request.onsuccess = () => resolve(request.result === 0);
+                    request.onerror = () => resolve(false);
+                  }));
+                }
+                syntheticRowsRemoved = (await Promise.all(checks)).every(Boolean);
+              }
+            } finally {
+              database.close();
+            }
+          }
+          for (let index = localStorage.length - 1; index >= 0; index -= 1) {
+            const key = localStorage.key(index);
+            if (key && !priorKeys.has(key)) localStorage.removeItem(key);
+          }
+          for (const [key, value] of Object.entries(priorStorage)) {
+            if (value === null) localStorage.removeItem(key);
+            else localStorage.setItem(key, value);
+          }
+          const finalStorage = Object.fromEntries(
+            Array.from({ length: localStorage.length }, (_, index) => localStorage.key(index))
+              .filter((key) => key !== null)
+              .map((key) => [key, localStorage.getItem(key)]),
+          );
+          const storageRestored = JSON.stringify(sortedEntries(finalStorage))
+            === JSON.stringify(sortedEntries(priorStorage));
+          return { storageRestored, syntheticRowsRemoved };
+        }, { priorStorage: storageSnapshot ?? {}, profileId: userId }).catch(() => null);
+
+        if (previousCookie) await context.addCookies([previousCookie]);
+        else await context.clearCookies({ name: cookieName, domain: new URL(appUrl).hostname });
+        await cleanupPage.goto(appUrl, { waitUntil: "domcontentloaded", timeout: 25_000 }).catch(() => undefined);
+        await cleanupPage.waitForFunction(() => Boolean(document.querySelector("#root")?.childElementCount), undefined, {
+          timeout: 15_000,
+        }).catch(() => undefined);
+        const finalStorageRestored = await cleanupPage.evaluate((priorStorage) => {
+          const priorKeys = new Set(Object.keys(priorStorage));
+          for (let index = localStorage.length - 1; index >= 0; index -= 1) {
+            const key = localStorage.key(index);
+            if (key && !priorKeys.has(key)) localStorage.removeItem(key);
+          }
+          for (const [key, value] of Object.entries(priorStorage)) {
+            if (value === null) localStorage.removeItem(key);
+            else localStorage.setItem(key, value);
+          }
+          const sortedEntries = (value) => Object.entries(value).sort(([left], [right]) => left.localeCompare(right));
+          const currentStorage = Object.fromEntries(
+            Array.from({ length: localStorage.length }, (_, index) => localStorage.key(index))
+              .filter((key) => key !== null)
+              .map((key) => [key, localStorage.getItem(key)]),
+          );
+          return JSON.stringify(sortedEntries(currentStorage)) === JSON.stringify(sortedEntries(priorStorage));
+        }, storageSnapshot ?? {}).catch(() => false);
+        await cleanupPage.unrouteAll({ behavior: "wait" }).catch(() => undefined);
+        const remainingCookie = (await context.cookies(appUrl)).find((cookie) => cookie.name === cookieName) ?? null;
+        const cookieRestored = previousCookie
+          ? remainingCookie?.value === previousCookie.value
+          : remainingCookie === null;
+        report = {
+          ...report,
+          cleanup: {
+            ...(cleanupResult ?? { storageRestored: false, syntheticRowsRemoved: false }),
+            storageRestoredAfterReload: finalStorageRestored,
+            cookieRestored,
+          },
+          pass: Boolean(report?.pass && cleanupResult?.storageRestored && cleanupResult?.syntheticRowsRemoved && finalStorageRestored && cookieRestored),
+        };
+      }
+    } finally {
+      await browser.close().catch(() => undefined);
+    }
+  }
+
+  await fs.mkdir(path.dirname(reportPath), { recursive: true });
+  await fs.writeFile(reportPath, `${JSON.stringify(report ?? { pass: false }, null, 2)}\n`, "utf8");
+  console.log(JSON.stringify(report ?? { pass: false }, null, 2));
+}
+
+if (!report?.pass) process.exitCode = 1;

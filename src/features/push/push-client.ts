@@ -27,12 +27,27 @@ export function getCurrentPushPermission(): PushPermissionState {
   return Notification.permission;
 }
 
+export function getLocalPushWorkerScope(pathname: string, origin: string) {
+  if (!pathname.startsWith("/_vite-poc/")) return null;
+  return new URL("/_vite-poc/", origin).toString();
+}
+
+async function getPushServiceWorkerRegistration() {
+  const localScope = getLocalPushWorkerScope(window.location.pathname, window.location.origin);
+  if (!localScope) return navigator.serviceWorker.ready;
+
+  const existing = await navigator.serviceWorker.getRegistration(localScope);
+  if (existing) return existing;
+
+  return navigator.serviceWorker.register(`${localScope}push-service-worker.js`, { scope: localScope });
+}
+
 export async function getCurrentBrowserPushSubscription() {
   if (!isPushSupported()) {
     return null;
   }
 
-  const registration = await navigator.serviceWorker.ready;
+  const registration = await getPushServiceWorkerRegistration();
   return registration.pushManager.getSubscription();
 }
 
@@ -43,7 +58,7 @@ export async function ensureBrowserPushSubscription(publicKey: string) {
     return existing;
   }
 
-  const registration = await navigator.serviceWorker.ready;
+  const registration = await getPushServiceWorkerRegistration();
 
   return registration.pushManager.subscribe({
     userVisibleOnly: true,

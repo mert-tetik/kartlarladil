@@ -1,10 +1,9 @@
+import { lazy, Suspense, type ReactNode } from "react";
 import { AppNavigation } from "@/components/app-navigation";
 import { CookieNotice } from "@/components/cookie-notice";
 import { RouteAwareShell } from "@/components/route-aware-shell";
 import { SiteFooter } from "@/components/site-footer";
 import { SlowConnectionMonitor } from "@/components/slow-connection-monitor";
-import { OfflineRouteOverlay } from "@/app/offline/offline-route-overlay";
-import { MobileLandingDashboard } from "@/app/components/mobile-landing-dashboard";
 import { MobileDayStreakOverlayProvider } from "@/app/components/mobile-day-streak-overlay-provider";
 import { AskOverlayProvider } from "@/features/ask/components/ask-overlay-provider";
 import { CardPronunciationQueue } from "@/features/cards/components/card-pronunciation-queue";
@@ -20,7 +19,13 @@ import { QuizPoolAuthBoundary } from "@/features/quiz/components/quiz-pool-auth-
 import { DailyStreakProvider } from "@/features/daily-streak/daily-streak-client";
 import { LandingTutorial } from "@/features/tutorial/landing-tutorial";
 
-export function VitePocAuthenticatedApp() {
+const MobileLandingDashboard = lazy(() =>
+  import("@/app/components/mobile-landing-dashboard").then((module) => ({
+    default: module.MobileLandingDashboard,
+  })),
+);
+
+export function VitePocAuthenticatedApp({ children }: { children?: ReactNode }) {
   const { user } = useAuthSession();
 
   return (
@@ -39,14 +44,15 @@ export function VitePocAuthenticatedApp() {
                     <AppNavigation user={user} />
                     <PostPracticeLeaderboardConsentGate />
                     <RouteAwareShell>
-                      <MobileLandingDashboard />
+                      <Suspense fallback={null}>
+                        {children ?? <MobileLandingDashboard />}
+                      </Suspense>
                     </RouteAwareShell>
                     <GameLaunchCover />
                     <SiteFooter className="max-lg:hidden" />
                     <CookieNotice />
                     <LandingTutorial />
                   </div>
-                  <OfflineRouteOverlay />
                   <SlowConnectionMonitor />
                 </AskOverlayProvider>
               </MobileDayStreakOverlayProvider>

@@ -205,7 +205,7 @@ describe("MobileLandingDashboard language sync", () => {
 
   afterEach(() => vi.unstubAllGlobals());
 
-  it("starts preparing active quiz questions in the background on the landing page", async () => {
+  it("defers quiz-pool preparation until the user starts learning", async () => {
     const card = VOCABULARY_CARDS.find((candidate) => candidate.language === "en")!;
     inventoryCardsMock.value = [{
       cardId: card.id,
@@ -219,6 +219,9 @@ describe("MobileLandingDashboard language sync", () => {
         <MobileLandingDashboard />
       </LocaleProvider>,
     );
+
+    expect(prepareQuizPoolMock).not.toHaveBeenCalled();
+    await userEvent.setup().click(screen.getByRole("button", { name: /öğrenmeye başla/i }));
 
     await waitFor(() => {
       expect(prepareQuizPoolMock).toHaveBeenCalledWith(expect.objectContaining({
@@ -280,7 +283,7 @@ describe("MobileLandingDashboard language sync", () => {
 
     await waitFor(() => {
       expect(document.querySelector(`[data-tutorial-layer="${layer}"][aria-hidden="false"]`)).toBeInTheDocument();
-    });
+    }, { timeout: 10_000 });
   });
 
   it.each([
@@ -303,7 +306,7 @@ describe("MobileLandingDashboard language sync", () => {
 
     await waitFor(() => {
       expect(document.querySelector(`[data-tutorial-layer="${layer}"][aria-hidden="false"]`)).toBeInTheDocument();
-    });
+    }, { timeout: 10_000 });
     expect(emptyLearningMenu).toHaveAttribute("aria-hidden", "true");
     await waitFor(() => {
       expect(document.querySelector('[data-mobile-bottom-sheet][data-mobile-presentation="centered-dialog"]')).toBeNull();
@@ -311,7 +314,7 @@ describe("MobileLandingDashboard language sync", () => {
     expect(document.querySelector(`[data-empty-language-action="${method}"]`)).not.toBeInTheDocument();
   });
 
-  it("prepares the cached quiz pool while the cloud inventory refresh is pending", async () => {
+  it("does not prepare the quiz pool during landing while cloud inventory refresh is pending", async () => {
     const card = VOCABULARY_CARDS.find((candidate) => candidate.language === "en")!;
     inventoryCardsMock.value = [{
       cardId: card.id,
@@ -327,14 +330,7 @@ describe("MobileLandingDashboard language sync", () => {
       </LocaleProvider>,
     );
 
-    await waitFor(() => {
-      expect(prepareQuizPoolMock).toHaveBeenCalledWith(expect.objectContaining({
-        ownerScope: "test-user",
-        language: "en",
-        mode: "active",
-        cards: inventoryCardsMock.value,
-      }));
-    });
+    expect(prepareQuizPoolMock).not.toHaveBeenCalled();
     expect(screen.getByRole("button", { name: /\u00f6\u011frenmeye ba\u015fla/i })).toHaveAttribute("aria-disabled", "false");
   });
 

@@ -26,6 +26,18 @@ public final class NativeAnalyticsReceiver extends BroadcastReceiver {
 
     @Override
     public void onReceive(Context context, Intent intent) {
+        int analyticsEnabledResource = context.getResources().getIdentifier(
+                "native_analytics_enabled",
+                "bool",
+                context.getPackageName()
+        );
+        if (analyticsEnabledResource != 0) {
+            try {
+                if (!context.getResources().getBoolean(analyticsEnabledResource)) return;
+            } catch (RuntimeException ignored) {
+                // Keep the existing analytics behavior if a resource is corrupt.
+            }
+        }
         Uri data = intent == null ? null : intent.getData();
         if (data == null
                 || !"foxiesdeck".equals(data.getScheme())

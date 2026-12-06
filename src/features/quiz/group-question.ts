@@ -36,6 +36,7 @@ export function shouldUseGroupQuestion(random: Random = Math.random) {
 export function buildGroupQuestion(
   sourceCard: VocabularyCard,
   random: Random = Math.random,
+  catalogCards: readonly VocabularyCard[] = VOCABULARY_CARDS,
 ): GroupQuestion | null {
   const sourceGroup = getCardGroupForCard(sourceCard);
   if (!sourceGroup || GROUP_QUESTION_EXCLUDED_GROUPS.has(sourceGroup.id)) return null;
@@ -44,7 +45,7 @@ export function buildGroupQuestion(
     (group) =>
       group.id !== sourceGroup.id &&
       !GROUP_QUESTION_EXCLUDED_GROUPS.has(group.id) &&
-      getCardsForGroup(group.id, sourceCard.language).length > 0,
+      getCardsForGroup(group.id, sourceCard.language, catalogCards).length > 0,
   );
   if (availableGroups.length < GROUP_QUESTION_OPTION_COUNT - 1) return null;
 
@@ -52,7 +53,7 @@ export function buildGroupQuestion(
   const impostorOptions = impostorGroups.flatMap((group) => {
     // Every imposter group contributes exactly one target-language card.
     // The group image identifies the group; the card term is the answer.
-    const representativeCard = getCardsForGroup(group.id, sourceCard.language)[0];
+    const representativeCard = getCardsForGroup(group.id, sourceCard.language, catalogCards)[0];
     return representativeCard
       ? [{ card: representativeCard, group, isCorrect: false }]
       : [];

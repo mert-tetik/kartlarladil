@@ -87,6 +87,7 @@ let restoreRecordAnswerAction: (() => void) | null = null;
 const mathRandomSpy = vi.spyOn(Math, "random");
 
 beforeEach(() => {
+  clearQuizPoolCache();
   window.localStorage.clear();
   useLocalCardStudyStore.setState({ cards: {}, learnedReviewIntroSeen: false });
   document.cookie = `${LOCALE_COOKIE_NAME}=; path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT`;
@@ -1761,7 +1762,7 @@ describe("QuizStation sound feedback", () => {
       cloudError: "",
     });
 
-    renderQuizStation("tr");
+    renderQuizStation("tr", "text");
     fireEvent.click(screen.getByRole("button", { name: /English|Ä°ngilizce/i }));
 
     await screen.findByRole("textbox");

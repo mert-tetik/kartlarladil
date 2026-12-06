@@ -88,14 +88,12 @@ async function main() {
   const signingPasswordsPath = path.join(SOURCE_ANDROID_PROJECT, ".keystore-passwords");
   const canonicalKeystore = "C:\\Users\\CASPER\\user.keystore";
   const canonicalAlias = "yeiexl";
-  const staticMediaDirectory = path.join(SOURCE_REPO, ".next", "static", "media");
   const environmentFile = path.join(SOURCE_REPO, ".env.local");
 
   await Promise.all([
     requiredFile(sourceManifestPath, "Generated Android TWA manifest"),
     requiredFile(signingPasswordsPath, "Ignored local signing credentials"),
     requiredFile(canonicalKeystore, "Canonical Android signing key"),
-    requiredFile(path.join(staticMediaDirectory, "8760c4774489e4ba-s.woff2"), "Next.js static font assets"),
     requiredFile(path.join(SOURCE_REPO, "public", "AppLogo2.png"), "Canonical Android launcher icon"),
   ]);
 
@@ -119,6 +117,13 @@ async function main() {
   const temporaryRoot = await fs.mkdtemp(path.join(os.tmpdir(), "foxiesdeck-vite-poc-android-"));
   const temporaryProject = path.join(temporaryRoot, "com.foxiesdeck");
   const temporaryManifestPath = path.join(temporaryProject, "twa-manifest.json");
+  const viteBundle = path.join(ROOT, `.vite-android-build-${process.pid}-${Date.now()}`);
+  try {
+    await fs.access(viteBundle);
+    throw new Error("Generated Vite output path already exists; refusing to overwrite it.");
+  } catch (error) {
+    if (!(error && typeof error === "object" && "code" in error && error.code === "ENOENT")) throw error;
+  }
   const outputPath = getPocOutputPath();
   let builtSuccessfully = false;
 
@@ -135,6 +140,7 @@ async function main() {
     const viteEnvironment = {
       ...process.env,
       FOXIESDECK_ENV_DIR: SOURCE_REPO,
+      FOXIESDECK_VITE_OUT_DIR: path.relative(ROOT, viteBundle),
       FOXIESDECK_VITE_SOURCE_MAP: process.env.FOXIESDECK_VITE_SOURCE_MAP ?? "1",
       FOXIESDECK_VITE_REACT_PROFILER: process.env.FOXIESDECK_VITE_REACT_PROFILER ?? "1",
     };
@@ -150,7 +156,6 @@ async function main() {
       stdio: "inherit",
     });
 
-    const viteBundle = path.join(ROOT, ".vite-poc-dist");
     const androidBundle = path.join(temporaryProject, "app", "src", "main", "assets", "foxiesdeck-vite");
     await fs.rm(androidBundle, { recursive: true, force: true });
     await fs.cp(viteBundle, androidBundle, { recursive: true });
@@ -166,7 +171,6 @@ async function main() {
       FOXIESDECK_ANDROID_START_URL: `https://${manifest.host}/_vite-poc/`,
       FOXIESDECK_NATIVE_ENTRY_ENABLED: "0",
       FOXIESDECK_VITE_POC_MODE: "1",
-      FOXIESDECK_STATIC_MEDIA_DIR: staticMediaDirectory,
       FOXIESDECK_BUILD_ID: `vite-poc-${VERSION_CODE}`,
       META_ANDROID_ENV_FILE: environmentFile,
     };
@@ -195,6 +199,7 @@ async function main() {
     builtSuccessfully = true;
   } finally {
     if (builtSuccessfully) {
+      await fs.rm(viteBundle, { recursive: true, force: true });
       try {
         await fs.rm(temporaryRoot, {
           recursive: true,

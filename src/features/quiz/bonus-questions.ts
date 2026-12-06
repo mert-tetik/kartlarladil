@@ -326,6 +326,7 @@ export function buildFallbackSentenceOrderQuestion(
   cards: VocabularyCard[],
   seed: string,
   uiLocale: LocaleCode = "en",
+  catalogCards: readonly VocabularyCard[] = VOCABULARY_CARDS,
 ): SentenceOrderBonusQuestion | null {
   const candidates = shuffle(cards).flatMap((card) =>
     card.examples
@@ -344,7 +345,7 @@ export function buildFallbackSentenceOrderQuestion(
   return {
     kind: "sentence-order",
     sentence: candidate.sentence,
-    nativeSentence: getFallbackNativeExampleSentence(candidate.card, candidate.example.id, uiLocale),
+    nativeSentence: getFallbackNativeExampleSentence(candidate.card, candidate.example.id, uiLocale, catalogCards),
     tokens,
     acceptedTokenOrders: [tokens.map((token) => token.id)],
     sourceCardId: candidate.card.id,
@@ -355,6 +356,7 @@ function getFallbackNativeExampleSentence(
   sourceCard: VocabularyCard,
   exampleId: string,
   uiLocale: LocaleCode,
+  catalogCards: readonly VocabularyCard[],
 ) {
   const directTranslation = sourceCard.examples
     .find((example) => example.id === exampleId)
@@ -365,7 +367,7 @@ function getFallbackNativeExampleSentence(
   const nativeLanguage = sourceCard.language === uiLocale
     ? getStudyLocale(sourceCard.language, uiLocale)
     : uiLocale;
-  const nativeCard = VOCABULARY_CARDS.find((card) =>
+  const nativeCard = catalogCards.find((card) =>
     card.language === nativeLanguage &&
     card.englishKey === sourceCard.englishKey &&
     card.tier === sourceCard.tier &&
@@ -382,6 +384,7 @@ export function buildFallbackCategoryBonusQuestion(
   language: LanguageCode,
   seed: string,
   preferredCards: VocabularyCard[] = [],
+  catalogCards: readonly VocabularyCard[] = VOCABULARY_CARDS,
 ): CategorySortBonusQuestion | null {
   const usedCardIds = new Set<string>();
   const categories: BonusCategory[] = [];
@@ -402,7 +405,7 @@ export function buildFallbackCategoryBonusQuestion(
     Number((preferredByGroup.get(left.id)?.length ?? 0) > 0),
   );
   for (const group of groupCandidates) {
-    const globalCards = getCardsForGroup(group.id, language);
+    const globalCards = getCardsForGroup(group.id, language, catalogCards);
     const preferredIds = new Set((preferredByGroup.get(group.id) ?? []).map((card) => card.id));
     const groupCards = [
       ...(preferredByGroup.get(group.id) ?? []),
@@ -441,15 +444,16 @@ export function buildImposterBonusQuestion(
   language: LanguageCode,
   seed: string,
   preferredCards: VocabularyCard[] = [],
+  catalogCards: readonly VocabularyCard[] = VOCABULARY_CARDS,
 ): ImposterBonusQuestion | null {
   const preferredIds = new Set(
     preferredCards.filter((card) => card.language === language).map((card) => card.id),
   );
   const relatedGroups = shuffle([...CARD_GROUPS]).filter(
-    (candidate) => getCardsForGroup(candidate.id, language).length >= 1,
+    (candidate) => getCardsForGroup(candidate.id, language, catalogCards).length >= 1,
   );
   const group = relatedGroups.find((candidate) =>
-    getCardsForGroup(candidate.id, language).some((card) => preferredIds.has(card.id)),
+    getCardsForGroup(candidate.id, language, catalogCards).some((card) => preferredIds.has(card.id)),
   ) ?? relatedGroups[0];
   if (!group) return null;
 
@@ -457,7 +461,7 @@ export function buildImposterBonusQuestion(
     ...(preferredCards.filter((card) =>
       card.language === language && getCardGroupForCard(card)?.id === group.id,
     )),
-    ...getCardsForGroup(group.id, language).filter((card) => !preferredIds.has(card.id)),
+    ...getCardsForGroup(group.id, language, catalogCards).filter((card) => !preferredIds.has(card.id)),
   ];
   const relatedCard = shuffle(relatedCards.filter((card) => preferredIds.has(card.id)))[0]
     ?? shuffle(relatedCards)[0];
@@ -465,16 +469,16 @@ export function buildImposterBonusQuestion(
     (candidate) =>
       candidate.id !== group.id &&
       !IMPOSTER_VERB_GROUPS.includes(candidate.id) &&
-      getCardsForGroup(candidate.id, language).length >= IMPOSTER_OUTSIDER_WORD_COUNT,
+      getCardsForGroup(candidate.id, language, catalogCards).length >= IMPOSTER_OUTSIDER_WORD_COUNT,
   );
   const outsiderGroup = outsiderGroups.find((candidate) =>
-    getCardsForGroup(candidate.id, language).some((card) => preferredIds.has(card.id)),
+    getCardsForGroup(candidate.id, language, catalogCards).some((card) => preferredIds.has(card.id)),
   ) ?? outsiderGroups[0];
   const outsiderCards = outsiderGroup ? [
     ...preferredCards.filter((card) =>
       card.language === language && getCardGroupForCard(card)?.id === outsiderGroup.id,
     ),
-    ...getCardsForGroup(outsiderGroup.id, language).filter((card) => !preferredIds.has(card.id)),
+    ...getCardsForGroup(outsiderGroup.id, language, catalogCards).filter((card) => !preferredIds.has(card.id)),
   ] : [];
   const outsiders = [
     ...shuffle(outsiderCards.filter((card) => preferredIds.has(card.id))),

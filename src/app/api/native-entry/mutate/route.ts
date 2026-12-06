@@ -91,6 +91,9 @@ export async function POST(request: Request) {
     if (!gemResult.success) {
       return responseJson({ status: "error", message: gemResult.error ?? "gem_action_failed", errorCode: gemResult.error ?? "gem_action_failed" }, 409);
     }
+    if (request.headers.get("X-FoxiesDeck-Client") === "android-vite") {
+      return responseJson({ status: "success", balances: gemResult.balances });
+    }
     try {
       return responseJson({ status: "success", balances: gemResult.balances, bootstrap: await buildNativeEntryBootstrap() });
     } catch {
@@ -101,6 +104,10 @@ export async function POST(request: Request) {
   const cloudResult = result as Awaited<ReturnType<typeof addCloudInventoryCardAction>>;
   if (cloudResult.status === "error") {
     return responseJson({ status: "error", message: cloudResult.message, errorCode: cloudResult.errorCode }, 409);
+  }
+
+  if (request.headers.get("X-FoxiesDeck-Client") === "android-vite") {
+    return responseJson({ status: "success", data: cloudResult.data });
   }
 
   try {

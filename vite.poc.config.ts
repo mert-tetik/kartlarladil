@@ -1,5 +1,9 @@
 import path from "node:path";
 import fs from "node:fs";
+import { Module } from "node:module";
+import { createHash } from "node:crypto";
+import { gzipSync } from "node:zlib";
+import ts from "typescript";
 import { fileURLToPath } from "node:url";
 import { defineConfig, loadEnv, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
@@ -7,51 +11,14 @@ import react from "@vitejs/plugin-react";
 const repositoryRoot = path.dirname(fileURLToPath(import.meta.url));
 const localAppRoot = path.join(repositoryRoot, "vite-poc");
 const publicRoot = path.join(repositoryRoot, "public");
-const nextBuildDirectory = process.env.FOXIESDECK_NEXT_BUILD_DIR
-  ? path.resolve(process.env.FOXIESDECK_NEXT_BUILD_DIR)
-  : path.resolve(repositoryRoot, "..", "kartlarladil", ".next");
-
-function nextFontStylesheet() {
-  const cssDirectory = path.join(nextBuildDirectory, "static", "css");
-  if (!fs.existsSync(cssDirectory)) {
-    throw new Error(`Vite PoC needs the existing Next.js font output at ${cssDirectory}.`);
-  }
-
-  const fontRules = new Set<string>();
-  for (const filename of fs.readdirSync(cssDirectory).filter((entry) => entry.endsWith(".css"))) {
-    const css = fs.readFileSync(path.join(cssDirectory, filename), "utf8");
-    for (const match of css.matchAll(/@font-face\s*\{[^}]+\}/g)) {
-      const rule = match[0];
-      if (/font-family:\s*["']?(?:Manrope|Fraunces)(?:\s|["';])/.test(rule)) {
-        fontRules.add(rule);
-      }
-    }
-  }
-
-  if (fontRules.size === 0) {
-    throw new Error(`No Manrope/Fraunces font faces were found in ${cssDirectory}.`);
-  }
-
-  return [
-    ":root{--font-manrope:\"Manrope\",\"Manrope Fallback\";--font-fraunces:\"Fraunces\",\"Fraunces Fallback\"}",
-    ...fontRules,
-  ].join("\n");
-}
-
-function sharedNextFontsPlugin() {
-  const virtualId = "virtual:foxiesdeck-next-fonts.css";
-  const resolvedId = `\0${virtualId}`;
-  const css = nextFontStylesheet();
-
-  return {
-    name: "vite-poc-shared-next-fonts",
-    resolveId(source: string) {
-      return source === virtualId ? resolvedId : null;
-    },
-    load(id: string) {
-      return id === resolvedId ? css : null;
-    },
-  };
+const viteBasePath = "/_vite-poc/";
+const quizWorkerCatalogDevelopmentUrl = `${viteBasePath}__foxiesdeck_quiz_worker_catalog__.json`;
+const viteOutputDirectory = process.env.FOXIESDECK_VITE_OUT_DIR
+  ? path.resolve(repositoryRoot, process.env.FOXIESDECK_VITE_OUT_DIR)
+  : path.join(repositoryRoot, ".vite-poc-dist");
+const viteOutputRelativePath = path.relative(repositoryRoot, viteOutputDirectory);
+if (!viteOutputRelativePath || viteOutputRelativePath.startsWith("..") || path.isAbsolute(viteOutputRelativePath)) {
+  throw new Error("Vite output must be a dedicated directory inside the repository.");
 }
 
 function bundledSuperWaterFontPlugin(): Plugin {
@@ -69,11 +36,27 @@ function bundledSuperWaterFontPlugin(): Plugin {
   };
 }
 
+function bundledPushServiceWorkerPlugin(): Plugin {
+  const workerPath = path.join(repositoryRoot, "worker", "index.js");
+
+  return {
+    name: "vite-poc-bundled-push-service-worker",
+    buildStart() {
+      this.emitFile({
+        type: "asset",
+        fileName: "push-service-worker.js",
+        source: fs.readFileSync(workerPath),
+      });
+    },
+  };
+}
+
 function repositoryPublicAssetMiddleware() {
   const mimeTypes: Record<string, string> = {
     ".avif": "image/avif",
     ".css": "text/css; charset=utf-8",
     ".gif": "image/gif",
+    ".html": "text/html; charset=utf-8",
     ".jpg": "image/jpeg",
     ".jpeg": "image/jpeg",
     ".js": "text/javascript; charset=utf-8",
@@ -106,14 +89,8 @@ function repositoryPublicAssetMiddleware() {
       return next();
     }
 
-    const staticMediaPrefix = "/_next/static/media/";
-    const staticMediaRoot = process.env.FOXIESDECK_STATIC_MEDIA_DIR
-      ? path.resolve(process.env.FOXIESDECK_STATIC_MEDIA_DIR)
-      : path.join(nextBuildDirectory, "static", "media");
-    const assetRoot = pathname.startsWith(staticMediaPrefix) ? staticMediaRoot : publicRoot;
-    const assetPath = pathname.startsWith(staticMediaPrefix)
-      ? pathname.slice(staticMediaPrefix.length)
-      : `.${pathname}`;
+    const assetRoot = publicRoot;
+    const assetPath = `.${pathname}`;
     const resolvedPath = path.resolve(assetRoot, assetPath);
     if (!resolvedPath.startsWith(`${assetRoot}${path.sep}`)) return next();
 
@@ -160,6 +137,289 @@ function preserveRootPublicStylesheetUrls() {
   };
 }
 
+function reportBundleComposition(): Plugin {
+  return {
+    name: "vite-poc-bundle-composition-report",
+    generateBundle(_options, bundle) {
+      if (process.env.FOXIESDECK_VITE_REPORT_BUNDLE !== "1") return;
+
+      for (const output of Object.values(bundle)) {
+        if (output.type !== "chunk") continue;
+        if (output.code.length < 64 * 1024 && !/inventory-store|card-definitions/.test(output.fileName)) continue;
+        const largestModules = Object.entries(output.modules)
+          .sort((first, second) => second[1].renderedLength - first[1].renderedLength)
+          .slice(0, 20)
+          .map(([id, details]) => ({
+            module: path.relative(repositoryRoot, id.replaceAll("/", path.sep)),
+            renderedBytes: details.renderedLength,
+            originalBytes: details.originalLength,
+          }));
+        console.info(`[vite-poc-bundle] ${output.fileName}`, JSON.stringify(largestModules));
+      }
+    },
+  };
+}
+
+function quizWorkerDataAliasPlugin(): Plugin {
+  const runtimeModule = path.join(repositoryRoot, "src", "features", "quiz", "quiz-pool-worker-catalog.ts");
+  const cardsModule = path.resolve(repositoryRoot, "src", "data", "cards.ts");
+  const definitionsModule = path.resolve(repositoryRoot, "src", "data", "card-definitions.generated.ts");
+  const cardsModuleWithoutExtension = cardsModule.slice(0, -path.extname(cardsModule).length);
+  const definitionsModuleWithoutExtension = definitionsModule.slice(0, -path.extname(definitionsModule).length);
+
+  return {
+    name: "vite-poc-quiz-worker-data-aliases",
+    enforce: "pre",
+    resolveId(source) {
+      const normalizedSource = path.resolve(source);
+      if (
+        source === "@/data/cards" ||
+        source === "@/data/card-definitions.generated" ||
+        normalizedSource === cardsModule ||
+        normalizedSource === definitionsModule ||
+        normalizedSource === cardsModuleWithoutExtension ||
+        normalizedSource === definitionsModuleWithoutExtension
+      ) {
+        return runtimeModule;
+      }
+      return null;
+    },
+  };
+}
+
+function enforceQuizWorkerBundleBudget(): Plugin {
+  const maximumBytes = 1024 * 1024;
+
+  return {
+    name: "vite-poc-quiz-worker-bundle-budget",
+    generateBundle(_options, bundle) {
+      const workerAssets = Object.values(bundle).filter(
+        (output) => output.type === "asset" && /^assets\/quiz-pool\.worker-[^/]+\.js$/u.test(output.fileName),
+      );
+      if (workerAssets.length !== 1) {
+        this.error(`Expected one packaged quiz worker, found ${workerAssets.length}.`);
+      }
+
+      const worker = workerAssets[0];
+      if (!worker || worker.type !== "asset") return;
+      const workerSource = worker.source;
+      const workerBytes = typeof workerSource === "string"
+        ? Buffer.byteLength(workerSource)
+        : workerSource.byteLength;
+      if (workerBytes > maximumBytes) {
+        this.error(`Quiz worker bundle is ${workerBytes} bytes; budget is ${maximumBytes} bytes.`);
+      }
+      console.info(`[vite-poc-quiz-worker] ${workerBytes} bytes (budget ${maximumBytes})`);
+    },
+  };
+}
+
+function loadTsModule(relativePath: string) {
+  const filename = path.resolve(repositoryRoot, relativePath);
+  type RuntimeNodeModule = NodeModule & {
+    _compile(code: string, filename: string): void;
+  };
+  type RuntimeNodeModuleConstructor = typeof Module & {
+    _nodeModulePaths(path: string): string[];
+  };
+  const cache = new Map<string, RuntimeNodeModule>();
+
+  function resolveTsFilename(moduleFilename: string) {
+    const candidates = [moduleFilename, `${moduleFilename}.ts`, `${moduleFilename}.tsx`, path.join(moduleFilename, "index.ts")];
+    const resolved = candidates.find((candidate) => fs.existsSync(candidate) && fs.statSync(candidate).isFile());
+    if (!resolved) throw new Error(`Quiz catalog build module was not found: ${moduleFilename}`);
+    return resolved;
+  }
+
+  function compileModule(moduleFilename: string): RuntimeNodeModule["exports"] {
+    const resolvedFilename = resolveTsFilename(moduleFilename);
+    const cached = cache.get(resolvedFilename);
+    if (cached) return cached.exports;
+
+    const source = fs.readFileSync(resolvedFilename, "utf8");
+    const output = ts.transpileModule(source, {
+      compilerOptions: {
+        esModuleInterop: true,
+        module: ts.ModuleKind.CommonJS,
+        moduleResolution: ts.ModuleResolutionKind.Node10,
+        target: ts.ScriptTarget.ES2022,
+        paths: { "@/*": ["src/*"] },
+        baseUrl: repositoryRoot,
+      },
+      fileName: resolvedFilename,
+    }).outputText;
+    const tsModule = new Module(resolvedFilename) as RuntimeNodeModule;
+    const originalRequire = tsModule.require.bind(tsModule);
+    cache.set(resolvedFilename, tsModule);
+    tsModule.filename = resolvedFilename;
+    tsModule.paths = (Module as RuntimeNodeModuleConstructor)._nodeModulePaths(path.dirname(resolvedFilename));
+    tsModule.require = (request: string) => {
+      if (request.startsWith("@/")) {
+        return compileModule(path.resolve(repositoryRoot, "src", request.slice(2)));
+      }
+      if (request.startsWith(".")) {
+        return compileModule(path.resolve(path.dirname(resolvedFilename), request));
+      }
+      return originalRequire(request);
+    };
+    tsModule._compile(output, resolvedFilename);
+    return tsModule.exports;
+  }
+
+  return compileModule(filename) as Record<string, unknown>;
+}
+
+function quizWorkerCatalogAssetPlugin(): Plugin {
+  let catalogManifestJson: string | undefined;
+  let catalogManifestAssetName: string | undefined;
+  let catalogAssets = new Map<string, string>();
+
+  function getCatalogAssets() {
+    if (catalogManifestJson !== undefined) return { manifest: catalogManifestJson, files: catalogAssets };
+    const { VOCABULARY_CARDS } = loadTsModule("src/data/cards.ts") as {
+      VOCABULARY_CARDS: import("./src/types/domain").VocabularyCard[];
+    };
+    const { CARD_DEFINITIONS } = loadTsModule("src/data/card-definitions.generated.ts") as {
+      CARD_DEFINITIONS: import("./src/data/card-definitions").CardDefinitionMap;
+    };
+    const { LOCALE_CODES, LANGUAGE_CODES } = loadTsModule("src/data/languages.ts") as {
+      LOCALE_CODES: import("./src/types/domain").LocaleCode[];
+      LANGUAGE_CODES: import("./src/types/domain").LanguageCode[];
+    };
+    const { createQuizWorkerCatalogAssets } = loadTsModule("src/features/quiz/quiz-pool-worker-catalog.ts") as {
+      createQuizWorkerCatalogAssets: (
+        cards: import("./src/types/domain").VocabularyCard[],
+        definitions: import("./src/data/card-definitions").CardDefinitionMap,
+        localeCodes: import("./src/types/domain").LocaleCode[],
+        languageCodes: import("./src/types/domain").LanguageCode[],
+      ) => {
+        core: unknown[];
+        translations: Record<string, unknown>;
+        definitions: Record<string, unknown>;
+        examples: Record<string, unknown>;
+      };
+    };
+    if (!Array.isArray(VOCABULARY_CARDS) || VOCABULARY_CARDS.length === 0 || !CARD_DEFINITIONS) {
+      throw new Error("Cannot package the authoritative vocabulary/definition catalog for the quiz worker.");
+    }
+
+    const payloads = createQuizWorkerCatalogAssets(VOCABULARY_CARDS, CARD_DEFINITIONS, LOCALE_CODES, LANGUAGE_CODES);
+    const files = new Map<string, string>();
+    const urls: Record<string, string> = {};
+    let totalRawBytes = 0;
+    let totalGzipBytes = 0;
+
+    function addAsset(kind: string, key: string, value: unknown) {
+      const body = JSON.stringify(value);
+      const rawBytes = Buffer.byteLength(body);
+      const compressedBytes = gzipSync(body).byteLength;
+      const contentHash = createHash("sha256").update(body).digest("hex").slice(0, 16);
+      const assetName = `assets/quiz-worker-catalog-${kind}-${key}-${contentHash}.json`;
+      const assetUrl = `${viteBasePath}${assetName}`;
+      files.set(assetName, body);
+      urls[`${kind}:${key}`] = assetUrl;
+      totalRawBytes += rawBytes;
+      totalGzipBytes += compressedBytes;
+      return { rawBytes, compressedBytes };
+    }
+
+    const coreStats = addAsset("core", "all", payloads.core);
+    const translationStats = Object.entries(payloads.translations).map(([locale, payload]) => ({
+      locale,
+      ...addAsset("translations", locale, payload),
+    }));
+    const definitionStats = Object.entries(payloads.definitions).map(([locale, payload]) => ({
+      locale,
+      ...addAsset("definitions", locale, payload),
+    }));
+    const exampleStats = Object.entries(payloads.examples).map(([language, payload]) => ({
+      language,
+      ...addAsset("examples", language, payload),
+    }));
+    const manifest = {
+      version: 1,
+      cardCount: payloads.core.length,
+      assets: {
+        core: urls["core:all"],
+        translations: Object.fromEntries(Object.keys(payloads.translations).map((locale) => [locale, urls[`translations:${locale}`]])),
+        definitions: Object.fromEntries(Object.keys(payloads.definitions).map((locale) => [locale, urls[`definitions:${locale}`]])),
+        examples: Object.fromEntries(Object.keys(payloads.examples).map((language) => [language, urls[`examples:${language}`]])),
+      },
+    };
+    catalogManifestJson = JSON.stringify(manifest);
+    const manifestHash = createHash("sha256").update(catalogManifestJson).digest("hex").slice(0, 16);
+    catalogManifestAssetName = `assets/quiz-worker-catalog-manifest-${manifestHash}.json`;
+    catalogAssets = files;
+    const manifestRawBytes = Buffer.byteLength(catalogManifestJson);
+    totalRawBytes += manifestRawBytes;
+    totalGzipBytes += gzipSync(catalogManifestJson).byteLength;
+    const maximumCatalogBytes = 64 * 1024 * 1024;
+    if (totalRawBytes > maximumCatalogBytes) {
+      throw new Error(`Split quiz catalog is ${totalRawBytes} bytes; total source asset budget is ${maximumCatalogBytes} bytes.`);
+    }
+    console.info(`[vite-poc-quiz-catalog] ${payloads.core.length} cards; ${totalRawBytes} aggregate raw / ${totalGzipBytes} gzip bytes`);
+    console.info(`[vite-poc-quiz-catalog:core] ${coreStats.rawBytes} raw / ${coreStats.compressedBytes} gzip bytes`);
+    console.info(`[vite-poc-quiz-catalog:translations] ${JSON.stringify(translationStats)}`);
+    console.info(`[vite-poc-quiz-catalog:definitions] ${JSON.stringify(definitionStats)}`);
+    console.info(`[vite-poc-quiz-catalog:examples] ${JSON.stringify(exampleStats)}`);
+    return { manifest: catalogManifestJson, files };
+  }
+
+  const middleware = (
+    request: import("vite").Connect.IncomingMessage,
+    response: import("node:http").ServerResponse,
+    next: (error?: unknown) => void,
+  ) => {
+    if (request.method !== "GET" || !request.url) return next();
+
+    let pathname: string;
+    try {
+      pathname = new URL(request.url, "http://localhost").pathname;
+    } catch {
+      return next();
+    }
+    const { manifest, files } = getCatalogAssets();
+    const body = pathname === quizWorkerCatalogDevelopmentUrl
+      ? manifest
+      : [...files.entries()].find(([assetName]) => `${viteBasePath}${assetName}` === pathname)?.[1];
+    if (body === undefined) return next();
+    response.statusCode = 200;
+    response.setHeader("Content-Type", "application/json; charset=utf-8");
+    response.setHeader("Content-Length", Buffer.byteLength(body));
+    response.setHeader("Cache-Control", "no-store");
+    response.end(body);
+  };
+
+  return {
+    name: "vite-poc-packaged-quiz-worker-catalog",
+    applyToEnvironment(environment) {
+      return !environment.config.isWorker;
+    },
+    buildStart() {
+      const { manifest, files } = getCatalogAssets();
+      for (const [fileName, source] of files) this.emitFile({ type: "asset", fileName, source });
+      this.emitFile({ type: "asset", fileName: catalogManifestAssetName!, source: manifest });
+    },
+    configureServer(server) {
+      server.middlewares.use(middleware);
+    },
+    generateBundle(_options, bundle) {
+      if (!catalogManifestAssetName) this.error("Quiz worker catalog manifest was not generated.");
+      const packagedUrl = `${viteBasePath}${catalogManifestAssetName}`;
+      const workerAssets = Object.values(bundle).filter(
+        (output) => output.type === "asset" && /^assets\/quiz-pool\.worker-[^/]+\.js$/u.test(output.fileName),
+      );
+      for (const worker of workerAssets) {
+        if (worker.type !== "asset" || typeof worker.source !== "string") continue;
+        if (!worker.source.includes(quizWorkerCatalogDevelopmentUrl)) {
+          this.error("Quiz worker catalog URL placeholder is missing from the packaged worker.");
+        }
+        worker.source = worker.source.replaceAll(quizWorkerCatalogDevelopmentUrl, packagedUrl);
+      }
+    },
+  };
+}
+
 export default defineConfig(({ mode }) => {
   const envDirectory = process.env.FOXIESDECK_ENV_DIR
     ? path.resolve(process.env.FOXIESDECK_ENV_DIR)
@@ -178,7 +438,7 @@ export default defineConfig(({ mode }) => {
   return {
     root: localAppRoot,
     publicDir: path.join(repositoryRoot, "public"),
-    base: "/_vite-poc/",
+    base: viteBasePath,
     plugins: [
       {
         name: "vite-poc-relative-server-action-aliases",
@@ -188,18 +448,27 @@ export default defineConfig(({ mode }) => {
           if (source === "./daily-streak-actions" && normalizedImporter.includes("/features/daily-streak/")) {
             return path.join(localAppRoot, "compat/daily-streak-actions.ts");
           }
+          if (source === "../game-actions" && normalizedImporter.includes("/features/games/components/")) {
+            return path.join(localAppRoot, "compat/game-actions.ts");
+          }
           if (source === "./mission-actions" && normalizedImporter.includes("/features/missions/")) {
             return path.join(localAppRoot, "compat/mission-actions.ts");
           }
           return null;
         },
       },
-      sharedNextFontsPlugin(),
       bundledSuperWaterFontPlugin(),
+      bundledPushServiceWorkerPlugin(),
       serveRepositoryPublicAssets(),
       preserveRootPublicStylesheetUrls(),
+      quizWorkerCatalogAssetPlugin(),
+      reportBundleComposition(),
+      enforceQuizWorkerBundleBudget(),
       react(),
     ],
+    worker: {
+      plugins: () => [quizWorkerDataAliasPlugin()],
+    },
     resolve: {
       alias: [
         ...(process.env.FOXIESDECK_VITE_REACT_PROFILER === "1"
@@ -233,6 +502,8 @@ export default defineConfig(({ mode }) => {
       ],
     },
     define: {
+      __FOXIESDECK_QUIZ_WORKER_PROFILE__: JSON.stringify(process.env.FOXIESDECK_QUIZ_WORKER_PROFILE === "1"),
+      __FOXIESDECK_VITE_QUIZ_WORKER_CATALOG_URL__: JSON.stringify(quizWorkerCatalogDevelopmentUrl),
       "process.env.NEXT_PUBLIC_SUPABASE_URL": JSON.stringify(supabaseUrl),
       "process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY": JSON.stringify(supabasePublishableKey),
       "process.env.NEXT_PUBLIC_SITE_URL": JSON.stringify(siteUrl),
@@ -244,7 +515,7 @@ export default defineConfig(({ mode }) => {
       strictPort: true,
     },
     build: {
-      outDir: path.join(repositoryRoot, ".vite-poc-dist"),
+      outDir: viteOutputDirectory,
       emptyOutDir: true,
       copyPublicDir: false,
       assetsDir: "assets",

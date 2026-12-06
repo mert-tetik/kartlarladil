@@ -11,5 +11,5 @@ declare module "*.webp" {
   const asset: StaticWebpAsset;
   export default asset;
 }
-
-declare module "virtual:foxiesdeck-next-fonts.css";
+declare const __FOXIESDECK_QUIZ_WORKER_PROFILE__: boolean;
+declare const __FOXIESDECK_VITE_QUIZ_WORKER_CATALOG_URL__: string;

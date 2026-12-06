@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { SuperWaterText } from "@/components/super-water-text";
 import { TIER_REQUIREMENTS } from "@/data/tiers";
 import { getCardTranslation, getCardTranslationMeanings } from "@/features/cards/card-localization";
-import { CARD_GROUP_IMAGE_PATHS, getCardGroupForCard } from "@/features/cards/card-groups";
+import { CARD_GROUP_IMAGE_PATHS, getCardGroupForCard } from "@/features/cards/card-group-definitions";
 import { speakCardTerm } from "@/features/cards/card-speech";
 import { VocabularyCardDesign } from "@/features/cards/components/card-design-reference-preview";
 import { useCardPronunciation } from "@/features/cards/card-pronunciation-client";

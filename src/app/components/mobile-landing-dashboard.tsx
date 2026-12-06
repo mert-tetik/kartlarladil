@@ -1,12 +1,11 @@
 "use client";
 
-import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import Image from "next/image";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 
 import { GraduationCap, Info, Loader2, RotateCcw, Trash2, X } from "lucide-react";
 import { LANGUAGES } from "@/data/languages";
-import { VOCABULARY_CARDS } from "@/data/cards";
 import { TIERS, TIER_STYLES } from "@/data/tiers";
 import { MissionIcon } from "@/components/mission-icon";
 import { ScoreIcon } from "@/components/score-icon";
@@ -15,16 +14,12 @@ import { MobileLanguageBottomSheet } from "@/app/components/mobile-language-bott
 import { MobileLandingInfoSheet } from "@/app/components/mobile-landing-info-sheet";
 import { MobileRankInfoSheet } from "@/app/components/mobile-rank-info-sheet";
 import { MobileLockedActionSheet } from "@/app/components/mobile-locked-action-sheet";
-import { MobileCardPodiumOverlay } from "@/app/components/mobile-card-podium-overlay";
 import { MobileLandingCardCenter } from "@/app/components/mobile-landing-card-center";
-import { MobileCardSwipeOverlay } from "@/app/components/mobile-card-swipe-overlay";
-import { MobileCustomCardSheet } from "@/app/components/mobile-custom-card-sheet";
-import { MobileImageTextTranslateOverlay } from "@/app/components/mobile-image-text-translate-overlay";
-import { MobileCardGroupSheet } from "@/app/components/mobile-card-group-sheet";
 import { MobileGemDetailsSheet } from "@/app/components/mobile-gem-details-sheet";
 import { MobileMedalDetailsSheet } from "@/app/components/mobile-medal-details-sheet";
 import { LearnedReviewIntroDialog } from "@/app/components/learned-review-intro-dialog";
 import { preloadDayStreakFrames } from "@/features/daily-streak/day-streak-opening-frames";
+import { runAfterMobileAuthGatewayDismissed } from "@/features/auth/mobile-auth-gateway-visibility";
 import { useOptionalMobileDayStreakOverlay } from "@/app/components/mobile-day-streak-overlay-provider";
 import { useTheme } from "@/components/theme-provider";
 import {
@@ -36,17 +31,18 @@ import { UpgradeDialog, type UpgradeDialogErrorCode } from "@/features/subscript
 import { updateLanguagePreferenceAction } from "@/features/auth/actions";
 import { useSubscription } from "@/features/subscriptions/subscription-client";
 import { useAuthSession, useRequireAuthAction } from "@/features/auth/auth-client";
-import { filterInventoryCards } from "@/features/inventory/inventory-selectors";
+import { countInventoryCards, filterInventoryCards } from "@/features/inventory/inventory-selectors";
 import { useInventoryStore } from "@/features/inventory/inventory-store";
 import { useLocalCardStudyStore } from "@/features/inventory/local-card-study";
 import { isInventorySnapshotSafeForSession } from "@/features/inventory/inventory-session-cache";
 import { customCardRegistry } from "@/features/cards/custom-card-registry";
-import { prepareQuizPool } from "@/features/quiz/quiz-pool-preparation";
+import { useVocabularyCatalogVersion } from "@/features/cards/use-vocabulary-catalog";
 import { useProgressStats } from "@/features/progress/progress-client";
 import { RANK_ICON_ASSETS } from "@/features/progress/rank-icons";
 import { formatNumber, getLanguageDisplayName, getRankLabel } from "@/i18n/labels";
 import { useLocale, useT } from "@/i18n/locale-provider";
 import { canUseSuperWater, formatSuperWaterText } from "@/lib/super-water";
+import { scheduleAfterStartupIdle } from "@/lib/startup-idle-work";
 import { useDetectedLocale } from "@/i18n/use-detected-locale";
 import { cn } from "@/lib/utils";
 import type { CreateCardDirection } from "@/features/cards/create-card-schema";
@@ -96,6 +92,17 @@ import {
   preloadQuizCountSelectionFrames,
   preloadQuizPresentationSelectionImages,
 } from "@/features/quiz/quiz-video-preload";
+
+const MobileCardPodiumOverlay = lazy(() =>
+  import("@/app/components/mobile-card-podium-overlay").then((module) => ({
+    default: module.MobileCardPodiumOverlay,
+  })),
+);
+
+const MobileCardSwipeOverlay = lazy(() => import("@/app/components/mobile-card-swipe-overlay").then((module) => ({ default: module.MobileCardSwipeOverlay })));
+const MobileCustomCardSheet = lazy(() => import("@/app/components/mobile-custom-card-sheet").then((module) => ({ default: module.MobileCustomCardSheet })));
+const MobileImageTextTranslateOverlay = lazy(() => import("@/app/components/mobile-image-text-translate-overlay").then((module) => ({ default: module.MobileImageTextTranslateOverlay })));
+const MobileCardGroupSheet = lazy(() => import("@/app/components/mobile-card-group-sheet").then((module) => ({ default: module.MobileCardGroupSheet })));
 
 function parseLandingLanguage(value: string | null): LanguageCode | null {
   return value && LANGUAGES.some((item) => item.code === value) ? (value as LanguageCode) : null;
@@ -147,6 +154,7 @@ type NativeCustomCardHandoff = {
 };
 
 export function MobileLandingDashboard() {
+  const vocabularyCatalogVersion = useVocabularyCatalogVersion();
   const { mode: themeMode } = useTheme();
   const isTutorialVisible = useTutorialStore(isTutorialVisibleState);
   const pathname = usePathname();
@@ -154,9 +162,19 @@ export function MobileLandingDashboard() {
   useEffect(() => {
     if (pathname === "/native-launch") return;
 
-    preloadDayStreakFrames(themeMode);
-    preloadQuizCountSelectionFrames();
-    preloadQuizPresentationSelectionImages();
+    let cancelIdleWork: () => void = () => {};
+    const cancelGatewayWait = runAfterMobileAuthGatewayDismissed(() => {
+      cancelIdleWork = scheduleAfterStartupIdle(() => {
+        preloadDayStreakFrames(themeMode);
+        preloadQuizCountSelectionFrames();
+        preloadQuizPresentationSelectionImages();
+      });
+    });
+
+    return () => {
+      cancelGatewayWait();
+      cancelIdleWork();
+    };
   }, [pathname, themeMode]);
 
   const router = useRouter();
@@ -187,6 +205,7 @@ export function MobileLandingDashboard() {
   const cloudLoadComplete = useInventoryStore((state) => state.cloudLoadComplete);
   const cloudError = useInventoryStore((state) => state.cloudError);
   const ownerUserId = useInventoryStore((state) => state.ownerUserId);
+  const localStudyByCardId = useLocalCardStudyStore((state) => state.cards);
   const learnedReviewIntroSeen = useLocalCardStudyStore((state) => state.learnedReviewIntroSeen);
   const markLearnedReviewIntroSeen = useLocalCardStudyStore((state) => state.markLearnedReviewIntroSeen);
   const inventorySnapshotSafe = isInventorySnapshotSafeForSession({
@@ -249,10 +268,14 @@ export function MobileLandingDashboard() {
   const [missionsPanelOpen, setMissionsPanelOpen] = useState(false);
   const [pendingMissionNavigation, setPendingMissionNavigation] = useState<MissionNavigationTarget | null>(null);
   const [swipeDeckOpen, setSwipeDeckOpen] = useState(false);
+  const [swipeDeckMounted, setSwipeDeckMounted] = useState(false);
   const [customCardOpen, setCustomCardOpen] = useState(false);
+  const [customCardMounted, setCustomCardMounted] = useState(false);
   const [customCardHandoff, setCustomCardHandoff] = useState<NativeCustomCardHandoff | null>(null);
   const [imageTextTranslateOpen, setImageTextTranslateOpen] = useState(false);
+  const [imageTextTranslateMounted, setImageTextTranslateMounted] = useState(false);
   const [groupCardOpen, setGroupCardOpen] = useState(false);
+  const [groupCardMounted, setGroupCardMounted] = useState(false);
   const [groupCardHandoff, setGroupCardHandoff] = useState<string | null>(null);
   const [selectedGem, setSelectedGem] = useState<GemType | null>(null);
   const [selectedGemSourceRect, setSelectedGemSourceRect] = useState<DOMRect | null>(null);
@@ -313,10 +336,13 @@ export function MobileLandingDashboard() {
       if (!detail?.layer) return;
 
       if (detail.layer === "draw-cards") {
+        setSwipeDeckMounted(true);
         setSwipeDeckOpen(true);
       } else if (detail.layer === "custom-card") {
+        setCustomCardMounted(true);
         setCustomCardOpen(true);
       } else if (detail.layer === "card-groups") {
+        setGroupCardMounted(true);
         setGroupCardOpen(true);
       }
     }
@@ -338,37 +364,42 @@ export function MobileLandingDashboard() {
 
       tutorialCardSessionRef.current = null;
       const currentCards = useInventoryStore.getState().cards;
-      const learningCardCount = filterInventoryCards({
+      const learningCardCount = countInventoryCards({
         cards: currentCards,
         language: session.language,
         status: "active",
-      }).length;
+      });
       const starterCardsNeeded = Math.max(0, 3 - learningCardCount);
       if (starterCardsNeeded === 0) return;
 
-      const existingIds = new Set(currentCards.map((card) => card.cardId));
-      const availableStarterCards = VOCABULARY_CARDS
-        .filter((card) => card.language === session.language && card.tier === "A1")
-        .filter((card) => !existingIds.has(card.id) && !existingIds.has(card.sourceKey));
-      const starterCardsToAdd = Math.min(starterCardsNeeded, availableStarterCards.length);
+      void import("@/data/cards").then(({ VOCABULARY_CARDS }) => {
+        const latestCards = useInventoryStore.getState().cards;
+        const latestStarterCardsNeeded = Math.max(0, 3 - countInventoryCards({
+          cards: latestCards,
+          language: session.language,
+          status: "active",
+        }));
+        const existingIds = new Set(latestCards.map((card) => card.cardId));
+        const availableStarterCards = VOCABULARY_CARDS
+          .filter((card) => card.language === session.language && card.tier === "A1")
+          .filter((card) => !existingIds.has(card.id) && !existingIds.has(card.sourceKey));
+        const starterCardsToAdd = Math.min(latestStarterCardsNeeded, availableStarterCards.length);
 
-      // Choose a random subset without replacement instead of always taking
-      // the first A1 entries in catalog order.
-      for (let index = 0; index < starterCardsToAdd; index++) {
-        const randomIndex = index + Math.floor(Math.random() * (availableStarterCards.length - index));
-        [availableStarterCards[index], availableStarterCards[randomIndex]] = [
-          availableStarterCards[randomIndex],
-          availableStarterCards[index],
-        ];
-      }
+        // Choose a random subset without replacement instead of always taking
+        // the first A1 entries in catalog order.
+        for (let index = 0; index < starterCardsToAdd; index++) {
+          const randomIndex = index + Math.floor(Math.random() * (availableStarterCards.length - index));
+          [availableStarterCards[index], availableStarterCards[randomIndex]] = [
+            availableStarterCards[randomIndex],
+            availableStarterCards[index],
+          ];
+        }
 
-      const automaticCardIds = availableStarterCards
-        .slice(0, starterCardsToAdd)
-        .map((card) => card.sourceKey);
-
-      if (automaticCardIds.length > 0) {
-        void addCards(automaticCardIds).catch(() => undefined);
-      }
+        const automaticCardIds = availableStarterCards
+          .slice(0, starterCardsToAdd)
+          .map((card) => card.sourceKey);
+        if (automaticCardIds.length > 0) void addCards(automaticCardIds).catch(() => undefined);
+      }).catch(() => undefined);
     }
 
     window.addEventListener(TUTORIAL_CARD_LAYER_REQUESTED_EVENT, handleLayerRequested);
@@ -564,31 +595,6 @@ export function MobileLandingDashboard() {
   }, [hydrated, router, selectedLanguage, user]);
 
   useEffect(() => {
-    if (
-      !hydrated ||
-      !inventorySnapshotSafe ||
-      !cards.some((card) => card.status.trim().toLowerCase() === "active")
-    ) {
-      return;
-    }
-
-    const timeoutId = window.setTimeout(() => {
-      void prepareQuizPool({
-        ownerScope: user?.id ?? "guest",
-        cards,
-        customCards: customCardRegistry.list(),
-        language: selectedLanguage,
-        mode: "active",
-        locale,
-        normalQuestionType: null,
-        bonusAfterEachNormalQuestion: false,
-      }).catch(() => undefined);
-    }, 250);
-
-    return () => window.clearTimeout(timeoutId);
-  }, [cards, hydrated, inventorySnapshotSafe, locale, selectedLanguage, user?.id]);
-
-  useEffect(() => {
     // Browser storage is intentionally read after hydration. Reading it while
     // initializing state can make the first client render differ from SSR.
     const stored = readLandingCardLanguage();
@@ -668,38 +674,40 @@ export function MobileLandingDashboard() {
     () =>
       LANGUAGES.map((item) => ({
         ...item,
-        count: filterInventoryCards({
+        count: countInventoryCards({
           cards,
           language: item.code,
           status: "all",
-        }).length,
+        }),
       })),
     [cards],
   );
 
   const activeForLanguage = useMemo(
-    () =>
-      filterInventoryCards({
+    () => vocabularyCatalogVersion > 0
+      ? filterInventoryCards({
         cards,
         language: selectedLanguage,
         status: "active",
-      }),
-    [cards, selectedLanguage],
+      })
+      : [],
+    [cards, selectedLanguage, vocabularyCatalogVersion],
   );
 
   const learnedForLanguage = useMemo(
-    () =>
-      filterInventoryCards({
+    () => vocabularyCatalogVersion > 0
+      ? filterInventoryCards({
         cards,
         language: selectedLanguage,
         status: "learned",
-      }),
-    [cards, selectedLanguage],
+      })
+      : [],
+    [cards, selectedLanguage, vocabularyCatalogVersion],
   );
 
-  const activeCount = activeForLanguage.length;
-  const workedCount = activeForLanguage.filter(({ inventory }) => inventory.correctCount > 0).length;
-  const learnedCount = learnedForLanguage.length;
+  const activeCount = countInventoryCards({ cards, language: selectedLanguage, status: "active" });
+  const workedCount = countInventoryCards({ cards, language: selectedLanguage, status: "active", onlyWorked: true });
+  const learnedCount = countInventoryCards({ cards, language: selectedLanguage, status: "learned" });
   const inventoryCountsPending = !hydrated || !inventorySnapshotSafe || Boolean(
     user &&
     cards.length === 0 &&
@@ -744,6 +752,7 @@ export function MobileLandingDashboard() {
       setSelectedLanguage(requestedLanguage);
     }
     requireAuthAction(() => {
+      setSwipeDeckMounted(true);
       setSwipeDeckOpen(true);
     }, { nextPath: "/" });
   }
@@ -756,6 +765,7 @@ export function MobileLandingDashboard() {
       setSelectedLanguage(requestedLanguage);
     }
     requireAuthAction(() => {
+      setCustomCardMounted(true);
       setCustomCardOpen(true);
     }, { nextPath: "/" });
   }
@@ -763,6 +773,7 @@ export function MobileLandingDashboard() {
   function handleOpenImageTranslate() {
     vibrate("tap");
     requireAuthAction(() => {
+      setImageTextTranslateMounted(true);
       setImageTextTranslateOpen(true);
     }, { nextPath: "/" });
   }
@@ -775,6 +786,7 @@ export function MobileLandingDashboard() {
       setSelectedLanguage(requestedLanguage);
     }
     requireAuthAction(() => {
+      setGroupCardMounted(true);
       setGroupCardOpen(true);
     }, { nextPath: "/" });
   }
@@ -817,7 +829,7 @@ export function MobileLandingDashboard() {
     const requestedLanguage = getValidLanguageOverride(languageOverride);
     const safeLearningLanguage = requestedLanguage ?? selectedLanguage;
     const learningCardCount = requestedLanguage
-      ? filterInventoryCards({ cards, language: safeLearningLanguage, status: "active" }).length
+      ? countInventoryCards({ cards, language: safeLearningLanguage, status: "active" })
       : activeCount;
 
     if (requestedLanguage && requestedLanguage !== selectedLanguage) {
@@ -833,6 +845,22 @@ export function MobileLandingDashboard() {
     const navigationIntent = beginNavigationIntent();
     requireAuthAction(() => {
       if (!isActiveNavigationIntent(navigationIntent)) return;
+      // The quiz pool pulls in the large vocabulary catalog and worker. Keep
+      // that work off the landing cold-start path; start it only after the
+      // user explicitly chooses to begin learning, in parallel with routing.
+      void import("@/features/quiz/quiz-pool-preparation").then(({ prepareQuizPool }) =>
+        prepareQuizPool({
+          ownerScope: user?.id ?? "guest",
+          cards,
+          studyByCardId: localStudyByCardId,
+          customCards: customCardRegistry.list(),
+          language: safeLearningLanguage,
+          mode: "active",
+          locale,
+          normalQuestionType: null,
+          bonusAfterEachNormalQuestion: false,
+        }),
+      ).catch(() => undefined);
       navigateWithRouteTransition(() => router.push(nextPath));
     }, { nextPath });
   }
@@ -976,38 +1004,40 @@ export function MobileLandingDashboard() {
   }
 
   function openCardCenter(status: "all" | "active" | "learned", handoffScrollTop?: number) {
-    vibrate("tap");
     setCardCenterStatus(status);
-    setRankLayoutHeight(rankRegionRef.current?.getBoundingClientRect().height ?? null);
-    setCardCenterOpen(true);
-
-    window.requestAnimationFrame(() => {
-      const scrollContainer = document.querySelector<HTMLElement>("[data-mobile-landing-dashboard]");
-      const cardCenter = scrollContainer?.querySelector<HTMLElement>("[data-mobile-card-center]");
-
-      if (scrollContainer && cardCenter) {
-        scrollContainer.scrollTo({
-          top: typeof handoffScrollTop === "number" ? Math.max(0, handoffScrollTop) : cardCenter.offsetTop,
-          behavior: typeof handoffScrollTop === "number" ? "auto" : "smooth",
-        });
-      }
-    });
+    handleCardCenterOpenChange(true, handoffScrollTop);
   }
 
-  function handleCardCenterOpenChange(nextOpen: boolean) {
+  function handleCardCenterOpenChange(nextOpen: boolean, handoffScrollTop?: number) {
     vibrate("tap");
-    setRankLayoutHeight(nextOpen ? rankRegionRef.current?.getBoundingClientRect().height ?? null : null);
-    setCardCenterOpen(nextOpen);
+    const commitOpenState = () => {
+      setRankLayoutHeight(nextOpen ? rankRegionRef.current?.getBoundingClientRect().height ?? null : null);
+      setCardCenterOpen(nextOpen);
 
-    window.requestAnimationFrame(() => {
-      const scrollContainer = document.querySelector<HTMLElement>("[data-mobile-landing-dashboard]");
-      const cardCenter = scrollContainer?.querySelector<HTMLElement>("[data-mobile-card-center]");
+      window.requestAnimationFrame(() => {
+        const scrollContainer = document.querySelector<HTMLElement>("[data-mobile-landing-dashboard]");
+        const cardCenter = scrollContainer?.querySelector<HTMLElement>("[data-mobile-card-center]");
+        const targetTop = nextOpen && typeof handoffScrollTop === "number"
+          ? Math.max(0, handoffScrollTop)
+          : nextOpen && cardCenter
+            ? cardCenter.offsetTop
+            : 0;
 
-      scrollContainer?.scrollTo({
-        top: nextOpen && cardCenter ? cardCenter.offsetTop : 0,
-        behavior: "smooth",
+        scrollContainer?.scrollTo({
+          top: targetTop,
+          behavior: nextOpen && typeof handoffScrollTop === "number" ? "auto" : "smooth",
+        });
       });
-    });
+    };
+
+    if (nextOpen && vocabularyCatalogVersion === 0) {
+      void import("@/data/cards").then(commitOpenState).catch((error: unknown) => {
+        console.error("[FoxiesDeck local] Card catalog could not be loaded for the inventory view.", error);
+      });
+      return;
+    }
+
+    commitOpenState();
   }
 
   function handleCardLimitReached(errorCode: LimitErrorCode, details?: ActiveCardLimitDetails) {
@@ -1439,40 +1469,56 @@ export function MobileLandingDashboard() {
         canStartLearning={isLandingEmptyActionsTest ? false : activeCount > 0}
       />
 
-      <MobileCardSwipeOverlay
-        open={swipeDeckOpen}
-        language={selectedLanguage}
-        onClose={() => setSwipeDeckOpen(false)}
-        onSubscriptionLimitReached={handleCardLimitReached}
-      />
-      <MobileCustomCardSheet
-        open={customCardOpen}
-        onClose={() => {
-          setCustomCardOpen(false);
-          setCustomCardHandoff(null);
-        }}
-        landingLanguage={selectedLanguage}
-        initialTerm={customCardHandoff?.term}
-        initialTargetLanguage={customCardHandoff?.targetLanguage}
-        initialDirection={customCardHandoff?.direction}
-        onSubscriptionLimitReached={handleCardLimitReached}
-      />
-      <MobileImageTextTranslateOverlay
-        open={imageTextTranslateOpen}
-        onClose={() => setImageTextTranslateOpen(false)}
-        targetLanguage={selectedLanguage}
-        onSubscriptionLimitReached={handleCardLimitReached}
-      />
-      <MobileCardGroupSheet
-        open={groupCardOpen}
-        onClose={() => {
-          setGroupCardOpen(false);
-          setGroupCardHandoff(null);
-        }}
-        language={selectedLanguage}
-        initialExpandedGroup={groupCardHandoff}
-        onSubscriptionLimitReached={handleCardLimitReached}
-      />
+      {swipeDeckMounted ? (
+        <Suspense fallback={null}>
+          <MobileCardSwipeOverlay
+            open={swipeDeckOpen}
+            language={selectedLanguage}
+            onClose={() => setSwipeDeckOpen(false)}
+            onSubscriptionLimitReached={handleCardLimitReached}
+          />
+        </Suspense>
+      ) : null}
+      {customCardMounted ? (
+        <Suspense fallback={null}>
+          <MobileCustomCardSheet
+            open={customCardOpen}
+            onClose={() => {
+              setCustomCardOpen(false);
+              setCustomCardHandoff(null);
+            }}
+            landingLanguage={selectedLanguage}
+            initialTerm={customCardHandoff?.term}
+            initialTargetLanguage={customCardHandoff?.targetLanguage}
+            initialDirection={customCardHandoff?.direction}
+            onSubscriptionLimitReached={handleCardLimitReached}
+          />
+        </Suspense>
+      ) : null}
+      {imageTextTranslateMounted ? (
+        <Suspense fallback={null}>
+          <MobileImageTextTranslateOverlay
+            open={imageTextTranslateOpen}
+            onClose={() => setImageTextTranslateOpen(false)}
+            targetLanguage={selectedLanguage}
+            onSubscriptionLimitReached={handleCardLimitReached}
+          />
+        </Suspense>
+      ) : null}
+      {groupCardMounted ? (
+        <Suspense fallback={null}>
+          <MobileCardGroupSheet
+            open={groupCardOpen}
+            onClose={() => {
+              setGroupCardOpen(false);
+              setGroupCardHandoff(null);
+            }}
+            language={selectedLanguage}
+            initialExpandedGroup={groupCardHandoff}
+            onSubscriptionLimitReached={handleCardLimitReached}
+          />
+        </Suspense>
+      ) : null}
 
       <MobileGemDetailsSheet
         type={selectedGem}
@@ -1831,13 +1877,17 @@ export function TierDetailMenu({
     </div>
   </div>
 
-  <MobileCardPodiumOverlay
-    items={filteredCards}
-    selectedCardId={displayCardId}
-    isOpen={displayCardId !== null}
-    onSelectedCardChange={setDisplayCardId}
-    onClose={() => setDisplayCardId(null)}
-  />
+  {displayCardId !== null ? (
+    <Suspense fallback={null}>
+      <MobileCardPodiumOverlay
+        items={filteredCards}
+        selectedCardId={displayCardId}
+        isOpen
+        onSelectedCardChange={setDisplayCardId}
+        onClose={() => setDisplayCardId(null)}
+      />
+    </Suspense>
+  ) : null}
 
 </div>
   );

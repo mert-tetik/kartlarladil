@@ -1,4 +1,4 @@
-import { VOCABULARY_CARDS } from "@/data/cards";
+import { getRegisteredVocabularyCards } from "@/features/cards/card-catalog-runtime";
 import type { VocabularyCard } from "@/types/domain";
 
 class CustomCardRegistry {
@@ -37,7 +37,7 @@ class CustomCardRegistry {
     const customBySourceKey = new Map(this.list().map((card) => [card.sourceKey, card]));
 
     return [
-      ...VOCABULARY_CARDS.filter((card) => !customBySourceKey.has(card.sourceKey)),
+      ...getRegisteredVocabularyCards().filter((card) => !customBySourceKey.has(card.sourceKey)),
       ...this.list(),
     ];
   }

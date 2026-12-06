@@ -161,6 +161,28 @@ public final class LocalMediaWebViewClient extends WebViewClient {
             return null;
         }
 
+        String requestedPath = uri.getPath();
+        if (isVitePocMode()
+                && "GET".equalsIgnoreCase(requestMethod)
+                && isViteServerAuthCallback(uri)) {
+            // OAuth/email verification must execute the existing server-side
+            // callback, which only exchanges credentials and redirects. It is
+            // not a remote UI route and must never be rewritten to the SPA.
+            return null;
+        }
+        if (isVitePocMode()
+                && "GET".equalsIgnoreCase(requestMethod)
+                && requestedPath != null
+                && !requestedPath.startsWith("/_vite-poc/")
+                && !"/_vite-poc".equals(requestedPath)
+                && !requestedPath.startsWith("/api/")
+                && !requestedPath.startsWith("/offline-shell/")
+                && !"/~offline".equals(requestedPath)
+                && !requestedPath.contains(".")) {
+            String localPath = "/_vite-poc" + ("/".equals(requestedPath) ? "/" : requestedPath);
+            return openVitePocAsset(uri.buildUpon().path(localPath).build(), "GET");
+        }
+
         WebResourceResponse vitePocResponse = openVitePocAsset(uri, requestMethod);
         if (vitePocResponse != null) {
             return vitePocResponse;
@@ -171,8 +193,16 @@ public final class LocalMediaWebViewClient extends WebViewClient {
             return offlineResponse;
         }
 
+        // API traffic is the only same-origin network traffic the packaged
+        // Android UI requires. Never fall through to remote Next.js HTML,
+        // scripts, stylesheets, or missing app media in Vite mode.
+        if (isVitePocMode() && uri.getPath() != null && uri.getPath().startsWith("/api/")) {
+            return null;
+        }
+
         String localPath = resolveLocalPath(uri);
         if (localPath == null) {
+            if (isVitePocMode()) return vitePocNotFound("This resource is not available in the packaged Android app.");
             return null;
         }
 
@@ -180,6 +210,7 @@ public final class LocalMediaWebViewClient extends WebViewClient {
         // asset fails. Returning null deliberately lets WebView fetch the same
         // URL remotely; in debug mode, surface the local lookup path as well.
         if (uri.getQueryParameter("native-media-fallback") != null) {
+            if (isVitePocMode()) return vitePocNotFound("Remote media fallback is disabled in the packaged Android app.");
             logRemoteFallback(view, localPath, "explicit remote media fallback");
             return null;
         }
@@ -188,6 +219,7 @@ public final class LocalMediaWebViewClient extends WebViewClient {
         // is the only remote fallback path: a bundled/indexed asset never
         // reaches the network because open() returns a WebResourceResponse.
         if (!mediaStore.contains(localPath)) {
+            if (isVitePocMode()) return vitePocNotFound("Android Vite asset is not included in this build.");
             logRemoteFallback(view, localPath, "not in bundled media index");
             return null;
         }
@@ -198,6 +230,7 @@ public final class LocalMediaWebViewClient extends WebViewClient {
             // The index can outlive a damaged/incomplete install. Falling
             // through keeps the old app usable by loading the same URL from
             // the website instead of showing a broken media element.
+            if (isVitePocMode()) return vitePocNotFound("Bundled Android Vite media is unreadable.");
             logRemoteFallback(view, localPath, "bundled asset is not readable");
             return null;
         }
@@ -239,6 +272,43 @@ public final class LocalMediaWebViewClient extends WebViewClient {
     private WebResourceResponse openVitePocAsset(Uri uri, String requestMethod) {
         if (!isVitePocMode() || uri == null || !"GET".equalsIgnoreCase(requestMethod)) return null;
         String path = uri.getPath();
+        if ("/_vite-poc/__migration_test_root_sw__.js".equals(path)
+                && activity instanceof LauncherActivity
+                && ((LauncherActivity) activity).isVitePocCdpEnabled()) {
+            String worker = "self.addEventListener('install',event=>event.waitUntil(self.skipWaiting()));"
+                    + "self.addEventListener('activate',event=>event.waitUntil(self.clients.claim()));"
+                    + "self.addEventListener('fetch',event=>{if(event.request.mode==='navigate')"
+                    + "event.respondWith(new Response('<!doctype html><title>Stale worker</title><main>Stale root worker response</main>',"
+                    + "{headers:{'Content-Type':'text/html; charset=utf-8'}}));});";
+            Map<String, String> headers = new LinkedHashMap<>();
+            headers.put("Cache-Control", "no-store");
+            headers.put("Service-Worker-Allowed", "/");
+            headers.put("X-Content-Type-Options", "nosniff");
+            return new WebResourceResponse(
+                    "application/javascript",
+                    "utf-8",
+                    200,
+                    "OK",
+                    headers,
+                    new ByteArrayInputStream(worker.getBytes(java.nio.charset.StandardCharsets.UTF_8))
+            );
+        }
+        if ("/_vite-poc/__native_preflight__.html".equals(path)) {
+            String html = ((LauncherActivity) activity).getVitePocServiceWorkerPreflightHtml();
+            if (html == null) return vitePocNotFound("The local startup preflight is unavailable.");
+            Map<String, String> headers = new LinkedHashMap<>();
+            headers.put("Cache-Control", "no-store");
+            headers.put("X-Content-Type-Options", "nosniff");
+            return new WebResourceResponse(
+                    "text/html",
+                    "utf-8",
+                    200,
+                    "OK",
+                    headers,
+                    new ByteArrayInputStream(html.getBytes(java.nio.charset.StandardCharsets.UTF_8))
+            );
+        }
+        if ("/_vite-poc".equals(path)) path = "/_vite-poc/";
         if (path == null || !path.startsWith("/_vite-poc/")) return null;
 
         String relativePath = path.substring("/_vite-poc/".length());
@@ -259,6 +329,13 @@ public final class LocalMediaWebViewClient extends WebViewClient {
             int availableBytes = profileEnabled ? input.available() : -1;
             Map<String, String> headers = new LinkedHashMap<>();
             headers.put("X-Content-Type-Options", "nosniff");
+            if ("index.html".equals(relativePath)) {
+                headers.put("Content-Security-Policy",
+                        "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
+                        + "img-src 'self' data: blob: https:; font-src 'self' data:; "
+                        + "connect-src 'self' https: wss:; media-src 'self' blob: https:; "
+                        + "frame-src 'self'; object-src 'none'; base-uri 'self'");
+            }
             headers.put("Cache-Control", "index.html".equals(relativePath)
                     ? "no-store"
                     : "public, max-age=31536000, immutable");
@@ -552,12 +629,43 @@ public final class LocalMediaWebViewClient extends WebViewClient {
         }
 
         if (uri != null && isAppHost(uri.getHost())) {
+            if (isVitePocMode()) {
+                String path = uri.getPath();
+                if (isViteLocalDocumentPath(path)) return false;
+                if (isViteServerAuthCallback(uri)) return false;
+
+                // The privileged WebView bridge must never execute inside
+                // remotely rendered Next.js UI in an Android Vite build.
+                if (path != null && path.startsWith("/api/")) return true;
+                String localPath = path == null || "/".equals(path)
+                        ? "/_vite-poc/"
+                        : "/_vite-poc" + (path.startsWith("/") ? path : "/" + path);
+                WebView currentWebView = webView;
+                if (currentWebView != null) {
+                    Uri localUri = uri.buildUpon().path(localPath).build();
+                    currentWebView.post(() -> currentWebView.loadUrl(localUri.toString()));
+                }
+                return true;
+            }
             return maybeOpenGoogleAuth(uri);
         }
 
         // Keep the native JavaScript bridge scoped to the trusted FoxiesDeck
         // document. External pages must never be rendered in this WebView.
         return openExternalUrl(uri);
+    }
+
+    private static boolean isViteLocalDocumentPath(String path) {
+        return path != null
+                && (path.startsWith("/_vite-poc/")
+                || "/_vite-poc".equals(path)
+                || "/~offline".equals(path)
+                || "/~offline/".equals(path)
+                || path.startsWith("/offline-shell/"));
+    }
+
+    private static boolean isViteServerAuthCallback(Uri uri) {
+        return uri != null && "/auth/callback".equals(uri.getPath());
     }
 
     private void dispatchInternalEvent(Uri uri) {
