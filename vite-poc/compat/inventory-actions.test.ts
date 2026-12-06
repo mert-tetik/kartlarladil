@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   addCloudInventoryCardAction,
+  addCloudInventoryCardsAction,
   createCustomCardAction,
   listCloudInventoryAction,
   migrateLocalInventoryToCloudAction,
@@ -44,6 +45,38 @@ describe("Vite inventory API adapters", () => {
     expect(fetchMock).toHaveBeenCalledWith("/api/mobile/v1/mutate", expect.objectContaining({
       method: "POST",
       body: JSON.stringify({ operation: "add_card", sourceKey: "en:book" }),
+    }));
+  });
+
+  it("preserves batch-add IDs required by the inventory store's limit reconciliation", async () => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({
+      status: "success",
+      data: {
+        cards: [{ cardId: "de:A1:word:book:noun", status: "active", correctCount: 0, addedAt: "now" }],
+        attempts: [],
+        addedCardIds: ["de:A1:word:book:noun"],
+        remainingCardIds: ["de:A2:word:house:noun"],
+      },
+    }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(addCloudInventoryCardsAction([
+      "de:A1:word:book:noun",
+      "de:A2:word:house:noun",
+    ])).resolves.toMatchObject({
+      status: "success",
+      data: {
+        cards: [{ cardId: "de:A1:word:book:noun" }],
+        addedCardIds: ["de:A1:word:book:noun"],
+        remainingCardIds: ["de:A2:word:house:noun"],
+      },
+    });
+    expect(fetchMock).toHaveBeenCalledWith("/api/mobile/v1/mutate", expect.objectContaining({
+      method: "POST",
+      body: JSON.stringify({
+        operation: "add_cards",
+        sourceKeys: ["de:A1:word:book:noun", "de:A2:word:house:noun"],
+      }),
     }));
   });
 

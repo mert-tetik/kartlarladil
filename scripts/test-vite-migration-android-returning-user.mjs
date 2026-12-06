@@ -147,7 +147,8 @@ try {
   let syntheticInventory = [];
   let syntheticAttempts = [];
   let inventoryAddMutation = null;
-  page.on("pageerror", (error) => pageErrors.push(error.message));
+  let inventoryBatchMutation = null;
+  page.on("pageerror", (error) => pageErrors.push({ message: error.message, stack: error.stack ?? null }));
   page.on("framenavigated", (frame) => {
     if (frame !== page.mainFrame()) return;
     const url = new URL(frame.url());
@@ -213,15 +214,31 @@ try {
         body = { status: "success", message: "", data: { cards: syntheticInventory, attempts: syntheticAttempts } };
       } else if (url.pathname.endsWith("/mutate") && route.request().method() === "POST") {
         const mutation = route.request().postDataJSON();
+        let batchResult = null;
         if (mutation.operation === "add_card" && typeof mutation.sourceKey === "string") {
           inventoryAddMutation = { operation: mutation.operation, sourceKey: mutation.sourceKey };
-          syntheticInventory = [{
-            cardId: mutation.sourceKey,
-            status: "active",
-            correctCount: 0,
-            addedAt: new Date().toISOString(),
-          }];
-          syntheticAttempts = [];
+          if (!syntheticInventory.some((item) => item.cardId === mutation.sourceKey)) {
+            syntheticInventory.push({
+              cardId: mutation.sourceKey,
+              status: "active",
+              correctCount: 0,
+              addedAt: new Date().toISOString(),
+            });
+          }
+        } else if (mutation.operation === "add_cards" && Array.isArray(mutation.sourceKeys)) {
+          inventoryBatchMutation = { operation: mutation.operation, sourceKeys: mutation.sourceKeys };
+          const addedCardIds = [];
+          for (const sourceKey of mutation.sourceKeys) {
+            if (typeof sourceKey !== "string" || syntheticInventory.some((item) => item.cardId === sourceKey)) continue;
+            syntheticInventory.push({
+              cardId: sourceKey,
+              status: "active",
+              correctCount: 0,
+              addedAt: new Date().toISOString(),
+            });
+            addedCardIds.push(sourceKey);
+          }
+          batchResult = { addedCardIds, remainingCardIds: [] };
         } else if (mutation.operation === "practice" && typeof mutation.cardId === "string") {
           const card = syntheticInventory.find((item) => item.cardId === mutation.cardId);
           if (card && mutation.isCorrect === true) card.correctCount += 1;
@@ -235,7 +252,15 @@ try {
             createdAt: new Date().toISOString(),
           }, ...syntheticAttempts].slice(0, 100);
         }
-        body = { status: "success", message: "", data: { cards: syntheticInventory, attempts: syntheticAttempts } };
+        body = {
+          status: "success",
+          message: "",
+          data: {
+            cards: syntheticInventory,
+            attempts: syntheticAttempts,
+            ...(batchResult ?? {}),
+          },
+        };
       } else if (url.pathname.endsWith("/rewards") && route.request().method() === "POST") {
         body = {
           success: true,
@@ -388,6 +413,84 @@ try {
   originalViewport = await page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight }));
   await page.keyboard.press("Escape");
   await page.getByText(email, { exact: true }).waitFor({ state: "hidden", timeout: 5_000 }).catch(() => undefined);
+
+  const landingCardActions = {
+    cardCenterOpened: false,
+    drawOverlayOpened: false,
+    customCardFormOpened: false,
+    groupsOverlayOpened: false,
+    groupExpanded: false,
+    batchMutationObserved: false,
+    groupCardPersistedLocally: false,
+    groupCardSourceKey: null,
+  };
+  await page.locator('[data-tutorial-target="landing-card-center"]').click({ position: { x: 64, y: 28 } });
+  landingCardActions.cardCenterOpened = await page.locator("[data-mobile-card-filters]").isVisible().catch(() => false);
+
+  await page.locator('[data-tutorial-target="landing-draw-cards"]').click();
+  const swipeLayer = page.locator('[data-tutorial-layer="draw-cards"]');
+  landingCardActions.drawOverlayOpened = await swipeLayer.waitFor({ state: "visible", timeout: 15_000 })
+    .then(() => true)
+    .catch(() => false);
+  if (landingCardActions.drawOverlayOpened) {
+    await swipeLayer.locator("button[data-mobile-back-close]").click();
+    await swipeLayer.waitFor({ state: "hidden", timeout: 5_000 }).catch(() => undefined);
+  }
+
+  await page.locator('[data-tutorial-target="landing-create-card"]').click();
+  const customCardLayer = page.locator('[data-tutorial-layer="custom-card"]');
+  landingCardActions.customCardFormOpened = await customCardLayer.locator("#mobile-custom-term")
+    .waitFor({ state: "visible", timeout: 10_000 })
+    .then(() => true)
+    .catch(() => false);
+  if (landingCardActions.customCardFormOpened) {
+    await customCardLayer.locator("button[data-mobile-back-close]").click();
+    await customCardLayer.waitFor({ state: "hidden", timeout: 5_000 }).catch(() => undefined);
+  }
+
+  await page.locator('[data-tutorial-target="landing-card-groups"]').click();
+  const groupsLayer = page.locator('[data-tutorial-layer="card-groups"]');
+  landingCardActions.groupsOverlayOpened = await groupsLayer.waitFor({ state: "visible", timeout: 10_000 })
+    .then(() => true)
+    .catch(() => false);
+  if (landingCardActions.groupsOverlayOpened) {
+    const firstGroup = groupsLayer.locator("article").first();
+    const expandGroup = firstGroup.locator('button[aria-expanded]').first();
+    await expandGroup.click();
+    landingCardActions.groupExpanded = await expandGroup.getAttribute("aria-expanded") === "true";
+    const addCardButton = firstGroup.locator('button[aria-label$="Add to cards"]').first();
+    const addGroupCardResponse = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return url.origin === appOrigin
+        && url.pathname === "/api/mobile/v1/mutate"
+        && response.request().method() === "POST";
+    }, { timeout: 15_000 });
+    if (await addCardButton.isVisible().catch(() => false)) {
+      landingCardActions.groupCardSourceKey = await addCardButton.getAttribute("aria-label");
+      await addCardButton.click();
+      const batchResponse = await addGroupCardResponse;
+      landingCardActions.batchMutationObserved = batchResponse.request().postDataJSON().operation === "add_cards"
+        && inventoryBatchMutation?.operation === "add_cards"
+        && Array.isArray(inventoryBatchMutation.sourceKeys)
+        && inventoryBatchMutation.sourceKeys.length === 1;
+      const persistedSourceKey = inventoryBatchMutation?.sourceKeys?.[0] ?? null;
+      landingCardActions.groupCardPersistedLocally = typeof persistedSourceKey === "string"
+        && await page.waitForFunction((sourceKey) => {
+          try {
+            const persisted = JSON.parse(localStorage.getItem("foxiesdeck:v3") ?? "null");
+            return Array.isArray(persisted?.state?.cards)
+              && persisted.state.cards.some((card) => card.cardId === sourceKey && card.status === "active");
+          } catch {
+            return false;
+          }
+        }, persistedSourceKey, { timeout: 10_000 }).then(() => true).catch(() => false);
+    } else {
+      await addGroupCardResponse.catch(() => undefined);
+    }
+    await groupsLayer.locator("button[data-mobile-back-close]").click();
+    await groupsLayer.waitFor({ state: "hidden", timeout: 5_000 }).catch(() => undefined);
+  }
+
   await page.setViewportSize({ width: 1280, height: 900 });
 
   const inventoryAdd = {
@@ -690,6 +793,7 @@ try {
       .map((script) => script.src)
       .find((src) => new URL(src, location.href).pathname.startsWith("/_vite-poc/assets/index-")) ?? null),
     mockedProfileRequest: profileRequestMocked,
+    landingCardActions,
     inventoryAdd,
     learnFlow,
     routeTransitions: [...new Set(routeTransitions)],
@@ -700,6 +804,13 @@ try {
       && profileRequestMocked
       && landingVisible
       && authenticatedAccountMenuVisible
+      && landingCardActions.cardCenterOpened
+      && landingCardActions.drawOverlayOpened
+      && landingCardActions.customCardFormOpened
+      && landingCardActions.groupsOverlayOpened
+      && landingCardActions.groupExpanded
+      && landingCardActions.batchMutationObserved
+      && landingCardActions.groupCardPersistedLocally
       && inventoryAdd.mutationObserved
       && inventoryAdd.localInventoryPersisted
       && inventoryAdd.routeAfterNavigation === "/_vite-poc/my-cards"

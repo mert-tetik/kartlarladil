@@ -23,6 +23,11 @@ interface CloudInventoryPayload {
   attempts: PracticeAttempt[];
 }
 
+interface CloudBatchInventoryPayload extends CloudInventoryPayload {
+  addedCardIds: string[];
+  remainingCardIds: string[];
+}
+
 interface CustomCardCreationPayload {
   card: InventoryCard;
   vocabularyCard: VocabularyCard;
@@ -35,7 +40,7 @@ type ApiResult<T> = {
   data?: T;
 };
 
-function errorResult<T>(data: ApiResult<T>, fallback: string): CloudActionResult<T> {
+function errorResult<T = never>(data: ApiResult<unknown>, fallback: string): CloudActionResult<T> {
   return {
     status: "error",
     message: data.message ?? data.errorCode ?? fallback,
@@ -88,30 +93,50 @@ async function readCloudInventory(): Promise<CloudActionResult<CloudInventoryPay
   }
 }
 
-async function mutate(operation: Record<string, unknown>): Promise<CloudActionResult<CloudInventoryPayload>> {
+async function mutate<T>(
+  operation: Record<string, unknown>,
+  normalize: (value: unknown) => T,
+): Promise<CloudActionResult<T>> {
   try {
     const { response, data } = await requestNativeApi<ApiResult<CloudInventoryPayload>>("/api/native-entry/mutate", {
       method: "POST",
       body: JSON.stringify(operation),
     });
     if (!response.ok || data.status !== "success") {
-      return errorResult(data, "inventory_request_failed");
+      return errorResult<T>(data, "inventory_request_failed");
     }
     return {
       status: "success",
       message: "",
-      data: normalizeInventoryPayload(data.data),
+      data: normalize(data.data),
     };
   } catch {
     return { status: "error", message: "inventory_request_failed" };
   }
 }
 
+function normalizeBatchInventoryPayload(value: unknown): CloudBatchInventoryPayload {
+  const payload = value && typeof value === "object" ? value as Record<string, unknown> : {};
+  return {
+    ...normalizeInventoryPayload(value),
+    addedCardIds: Array.isArray(payload.addedCardIds)
+      ? payload.addedCardIds.filter((cardId): cardId is string => typeof cardId === "string")
+      : [],
+    remainingCardIds: Array.isArray(payload.remainingCardIds)
+      ? payload.remainingCardIds.filter((cardId): cardId is string => typeof cardId === "string")
+      : [],
+  };
+}
+
 export const listCloudInventoryAction = readCloudInventory;
-export const addCloudInventoryCardAction = (sourceKey: string) => mutate({ operation: "add_card", sourceKey });
-export const addCloudInventoryCardsAction = (sourceKeys: string[]) => mutate({ operation: "add_cards", sourceKeys });
-export const removeCloudInventoryCardAction = (sourceKey: string) => mutate({ operation: "remove_card", sourceKey });
-export const recordCloudPracticeAttemptAction = (input: Record<string, unknown>) => mutate({ operation: "practice", ...input });
+export const addCloudInventoryCardAction = (sourceKey: string) =>
+  mutate({ operation: "add_card", sourceKey }, normalizeInventoryPayload);
+export const addCloudInventoryCardsAction = (sourceKeys: string[]) =>
+  mutate({ operation: "add_cards", sourceKeys }, normalizeBatchInventoryPayload);
+export const removeCloudInventoryCardAction = (sourceKey: string) =>
+  mutate({ operation: "remove_card", sourceKey }, normalizeInventoryPayload);
+export const recordCloudPracticeAttemptAction = (input: Record<string, unknown>) =>
+  mutate({ operation: "practice", ...input }, normalizeInventoryPayload);
 
 export async function resetCloudInventoryAction(): Promise<CloudActionResult<CloudInventoryPayload>> {
   try {
