@@ -18,9 +18,9 @@ import {
   updatePasswordSchema,
 } from "@/features/auth/auth-schemas";
 import { DEFAULT_AUTH_REDIRECT, getSafeNextPath } from "@/features/auth/auth-redirects";
-import { ensureUserProfile, getRequestOrigin } from "@/features/auth/auth-session";
+import { getRequestOrigin } from "@/features/auth/auth-session";
+import { loginWithPassword, registerWithPassword } from "@/features/auth/password-auth-service";
 import { getGoogleOAuthRedirectTo } from "@/features/auth/google-oauth-redirects";
-import { recordAppLogin } from "@/features/auth/login-events";
 import {
   getMobileTutorialPreferences,
   MOBILE_GATEWAY_LOGIN_HREF,
@@ -79,24 +79,17 @@ export async function loginAction(_state: AuthActionState, formData: FormData): 
 
   const { email, password } = parsed.data;
   const nextPath = getSafeNextPath(parsed.data.next, DEFAULT_AUTH_REDIRECT);
-  const { error } = await supabase.auth.signInWithPassword({ email, password });
+  const result = await loginWithPassword(supabase, { email, password });
 
-  if (error) {
+  if (result.kind === "invalid_credentials") {
     return {
       status: "error",
       message: t("auth.message.invalidCredentials"),
     };
   }
 
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
-  if (user) {
-    await recordAppLogin(user.id);
-    const { onboardingCompleted } = await ensureUserProfile(supabase, user, { source: "password_login" });
-
-    if (!onboardingCompleted && !getMobileTutorialPreferences(nextPath)) {
+  if (result.user) {
+    if (!result.onboardingCompleted && !getMobileTutorialPreferences(nextPath)) {
       redirect(`/register/preferences?next=${encodeURIComponent(nextPath)}`);
     }
   }
@@ -127,27 +120,23 @@ export async function registerAction(_state: AuthActionState, formData: FormData
 
   const nextPath = getSafeNextPath(parsed.data.next, DEFAULT_AUTH_REDIRECT);
   const origin = await getRequestOrigin();
-  const { data, error } = await supabase.auth.signUp({
+  const result = await registerWithPassword(supabase, {
     email: parsed.data.email,
     password: parsed.data.password,
-    options: {
-      emailRedirectTo: `${origin}/auth/callback?next=${encodeURIComponent(nextPath)}`,
-      data: { display_name: parsed.data.displayName },
-    },
+    displayName: parsed.data.displayName,
+    nextPath,
+    origin,
+    recordLogin: false,
   });
 
-  if (error) {
+  if (result.kind === "error") {
     return {
       status: "error",
       message: t("auth.message.registerFailed"),
     };
   }
 
-  if (data.session && data.user) {
-    await ensureUserProfile(supabase, data.user, {
-      displayName: parsed.data.displayName,
-      source: "password_signup",
-    });
+  if (result.kind === "created") {
     revalidatePath("/", "layout");
     if (getMobileTutorialPreferences(nextPath)) {
       redirect(nextPath);

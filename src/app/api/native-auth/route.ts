@@ -7,14 +7,15 @@ import {
   registerSchema,
 } from "@/features/auth/auth-schemas";
 import { DEFAULT_AUTH_REDIRECT, getSafeNextPath } from "@/features/auth/auth-redirects";
-import { ensureUserProfile, getRequestOrigin } from "@/features/auth/auth-session";
-import { recordAppLogin } from "@/features/auth/login-events";
+import { getRequestOrigin } from "@/features/auth/auth-session";
+import { loginWithPassword, registerWithPassword } from "@/features/auth/password-auth-service";
 import { getMobileTutorialPreferences } from "@/features/auth/mobile-auth-paths";
 import { createTranslator } from "@/i18n/dictionaries";
 import { getServerLocale } from "@/i18n/server";
 import { getSupabaseBrowserConfig, hasSupabaseBrowserConfig } from "@/lib/supabase/config";
 import { SUPABASE_COOKIE_OPTIONS } from "@/lib/supabase/cookie-options";
 import { isLanguageCode, isLocaleCode } from "@/data/languages";
+import type { LanguageCode, LocaleCode } from "@/types/domain";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -117,26 +118,18 @@ export async function POST(request: NextRequest) {
   });
 
   if (input.data.mode === "login") {
-    const { error } = await supabase.auth.signInWithPassword({
+    const result = await loginWithPassword(supabase, {
       email: parsed.data.email,
       password: parsed.data.password,
     });
 
-    if (error) {
+    if (result.kind === "invalid_credentials") {
       return responseError(t("auth.message.invalidCredentials"), 401);
     }
 
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
-
     let destination = nextPath;
-    if (user) {
-      const [, profileResult] = await Promise.all([
-        recordAppLogin(user.id),
-        ensureUserProfile(supabase, user, { source: "password_login" }),
-      ]);
-      if (!profileResult.onboardingCompleted && !getMobileTutorialPreferences(nextPath)) {
+    if (result.user) {
+      if (!result.onboardingCompleted && !getMobileTutorialPreferences(nextPath)) {
         destination = `/register/preferences?next=${encodeURIComponent(nextPath)}`;
       }
     }
@@ -150,39 +143,29 @@ export async function POST(request: NextRequest) {
 
   const registerData = parsed.data as z.infer<typeof registerSchema>;
   const origin = await getRequestOrigin();
-  const { data, error } = await supabase.auth.signUp({
+  const result = await registerWithPassword(supabase, {
     email: registerData.email,
     password: registerData.password,
-    options: {
-      emailRedirectTo: `${origin}/auth/callback?next=${encodeURIComponent(nextPath)}`,
-      data: { display_name: registerData.displayName },
-    },
+    displayName: registerData.displayName,
+    nextPath,
+    origin,
+    recordLogin: true,
+    onboardingPreferences: nativeOnboarding ? {
+      preferredUiLocale: input.data.onboardingUi as LocaleCode,
+      preferredLanguageCode: input.data.learningLanguage as LanguageCode,
+      profilePictureIndex: input.data.profilePictureIndex as number,
+    } : undefined,
   });
 
-  if (error) {
+  if (result.kind === "error") {
     return responseError(t("auth.message.registerFailed"), 400);
   }
 
-  if (data.session && data.user) {
-    await Promise.all([
-      recordAppLogin(data.user.id),
-      ensureUserProfile(supabase, data.user, {
-        displayName: registerData.displayName,
-        source: "password_signup",
-      }),
-    ]);
+  if (result.kind === "onboarding_error") {
+    return responseError(t("auth.message.onboardingSaveFailed"), 500);
+  }
 
-    if (nativeOnboarding) {
-      const { error: onboardingError } = await supabase.from("user_profiles").update({
-        preferred_ui_locale: input.data.onboardingUi,
-        preferred_language_code: input.data.learningLanguage,
-        profile_picture_index: input.data.profilePictureIndex,
-        onboarding_completed: true,
-        updated_at: new Date().toISOString(),
-      }).eq("user_id", data.user.id);
-      if (onboardingError) return responseError(t("auth.message.onboardingSaveFailed"), 500);
-    }
-
+  if (result.kind === "created") {
     // Keep the original mobile tutorial handoff intact. The native shell will
     // reveal this route once its WebView session reports the new account.
     const response = responseJson({

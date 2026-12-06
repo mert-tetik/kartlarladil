@@ -2,9 +2,14 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 
 const imageTranslationPost = vi.hoisted(() => vi.fn(async () => Response.json({ success: true, data: { totalCount: 3 } })));
+const nativeAuthPost = vi.hoisted(() => vi.fn(async () => Response.json({ nextPath: "/" })));
 
 vi.mock("@/app/api/native-entry/image-translations/route", () => ({
   POST: imageTranslationPost,
+}));
+
+vi.mock("@/app/api/native-auth/route", () => ({
+  POST: nativeAuthPost,
 }));
 
 import { POST } from "./route";
@@ -33,5 +38,19 @@ describe("mobile v1 API dispatcher", () => {
     expect(response.headers.get("X-FoxiesDeck-API-Version")).toBe("1");
     expect(response.headers.get("Cache-Control")).toBe("no-store, private");
     expect(await response.json()).toMatchObject({ status: "error", errorCode: "endpoint_not_found" });
+  });
+
+  it("routes the Vite password-auth contract through the versioned mobile API", async () => {
+    const request = new NextRequest("https://www.foxiesdeck.com/api/mobile/v1/auth", {
+      method: "POST",
+      body: JSON.stringify({ mode: "login" }),
+    });
+    const response = await POST(request, { params: Promise.resolve({ path: ["auth"] }) });
+
+    expect(nativeAuthPost).toHaveBeenCalledOnce();
+    expect(nativeAuthPost).toHaveBeenCalledWith(request);
+    expect(response.headers.get("X-FoxiesDeck-API-Version")).toBe("1");
+    expect(response.headers.get("Cache-Control")).toBe("no-store, private");
+    expect(await response.json()).toEqual({ nextPath: "/" });
   });
 });
