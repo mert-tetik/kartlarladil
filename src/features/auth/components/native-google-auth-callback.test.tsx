@@ -1,4 +1,4 @@
-import { act, render } from "@testing-library/react";
+import { act, render, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { NativeGoogleAuthCallback } from "@/features/auth/components/native-google-auth-callback";
 
@@ -40,5 +40,39 @@ describe("NativeGoogleAuthCallback", () => {
     expect(mocks.exchangeCodeForSession).toHaveBeenCalledWith("oauth-code");
     expect(window.location.search).toBe("?showOffer=1");
     expect(mocks.replace).not.toHaveBeenCalled();
+  });
+
+  it("consumes and deduplicates callbacks queued by the Android activity", async () => {
+    window.history.replaceState({}, "", "/");
+    mocks.exchangeCodeForSession.mockResolvedValue({ error: null });
+    render(<NativeGoogleAuthCallback />);
+
+    await act(async () => {
+      window.__foxiesdeckNativeGoogleAuthQueue = [
+        { code: "deep-link-code", next: "/my-cards" },
+        { code: "deep-link-code", next: "/my-cards" },
+      ];
+      window.FoxiesDeckNativeGoogleAuthCallback?.();
+      await Promise.resolve();
+    });
+
+    await waitFor(() => expect(mocks.replace).toHaveBeenCalledWith("/my-cards"));
+    expect(mocks.exchangeCodeForSession).toHaveBeenCalledTimes(1);
+    expect(window.__foxiesdeckNativeGoogleAuthQueue).toEqual([]);
+  });
+
+  it("returns to the login gateway when the native PKCE exchange fails", async () => {
+    window.history.replaceState({}, "", "/");
+    mocks.exchangeCodeForSession.mockResolvedValue({ error: new Error("invalid authorization code") });
+    render(<NativeGoogleAuthCallback />);
+
+    await act(async () => {
+      window.__foxiesdeckNativeGoogleAuthQueue = [{ code: "expired-code", next: "/" }];
+      window.FoxiesDeckNativeGoogleAuthCallback?.();
+      await Promise.resolve();
+    });
+
+    await waitFor(() => expect(window.location.search).toContain("mobile-gateway-login=1"));
+    expect(window.location.search).not.toContain("expired-code");
   });
 });
