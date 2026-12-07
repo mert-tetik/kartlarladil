@@ -4,17 +4,41 @@ import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { gunzipSync } from "node:zlib";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const SOURCE_REPO = path.resolve(process.env.FOXIESDECK_SOURCE_REPO ?? path.join(ROOT, "..", "kartlarladil"));
 const SOURCE_ANDROID_PROJECT = path.join(SOURCE_REPO, "com.foxiesdeck");
-const PACKAGE_SUFFIX = ".vitefull";
 const VERSION_CODE = process.env.FOXIESDECK_MIGRATION_DEBUG_VERSION_CODE ?? "1";
 const VERSION_NAME = process.env.FOXIESDECK_MIGRATION_DEBUG_VERSION_NAME ?? "4.4.0-vite-migration-debug";
-const OUTPUT_DIRECTORY = path.join(ROOT, ".android-migration-artifacts");
 const ignoredDirectories = new Set([".git", ".gradle", "build", "artifacts", "release-backup-before-v179"]);
+
+export function resolveMigrationBuildOptions({
+  environment = process.env,
+  root = ROOT,
+  systemTempDirectory = os.tmpdir(),
+} = {}) {
+  const packageSuffix = environment.FOXIESDECK_MIGRATION_DEBUG_PACKAGE_SUFFIX ?? ".vitefull";
+  if (!/^(?:\.[A-Za-z][A-Za-z0-9_]*)+$/u.test(packageSuffix)) {
+    throw new Error("FOXIESDECK_MIGRATION_DEBUG_PACKAGE_SUFFIX must contain dot-prefixed Java package segments.");
+  }
+
+  const tempRoot = path.resolve(environment.FOXIESDECK_MIGRATION_TMP_ROOT ?? systemTempDirectory);
+  const outputDirectory = path.resolve(
+    environment.FOXIESDECK_MIGRATION_OUTPUT_DIR ?? path.join(root, ".android-migration-artifacts"),
+  );
+  if (outputDirectory === path.parse(outputDirectory).root) {
+    throw new Error("FOXIESDECK_MIGRATION_OUTPUT_DIR cannot target a filesystem root.");
+  }
+
+  return { packageSuffix, tempRoot, outputDirectory };
+}
+
+function isSameOrWithinPath(parentPath, candidatePath) {
+  const relativePath = path.relative(path.resolve(parentPath), path.resolve(candidatePath));
+  return relativePath === "" || (!relativePath.startsWith("..") && !path.isAbsolute(relativePath));
+}
 
 function shouldCopy(sourcePath, sourceJavaPackagePath) {
   const relativePath = path.relative(SOURCE_ANDROID_PROJECT, sourcePath);
@@ -123,7 +147,14 @@ async function main() {
   if (!/^[a-zA-Z][\w]*(?:\.[a-zA-Z][\w]*)+$/.test(sourcePackageName)) {
     throw new Error("The source Android application ID is invalid.");
   }
-  const targetPackageName = `${sourcePackageName}${PACKAGE_SUFFIX}`;
+  const { packageSuffix, tempRoot, outputDirectory } = resolveMigrationBuildOptions();
+  const targetPackageName = `${sourcePackageName}${packageSuffix}`;
+  if (!/^[a-zA-Z][\w]*(?:\.[a-zA-Z][\w]*)+$/.test(targetPackageName)) {
+    throw new Error("The isolated migration application ID is invalid.");
+  }
+  if (isSameOrWithinPath(SOURCE_ANDROID_PROJECT, outputDirectory)) {
+    throw new Error("Migration APK output cannot be placed inside the source Android project.");
+  }
   const sourceJavaPackagePath = path.join("app", "src", "main", "java", ...sourcePackageName.split("."));
   await Promise.all([
     requiredFile(sourceManifestPath, "Generated Android manifest"),
@@ -131,10 +162,11 @@ async function main() {
     requiredFile(path.join(ROOT, "public", "AppLogo2.png"), "Canonical Android launcher icon"),
   ]);
 
-  const temporaryRoot = await fs.mkdtemp(path.join(os.tmpdir(), "foxiesdeck-vite-migration-debug-"));
+  await fs.mkdir(tempRoot, { recursive: true });
+  const temporaryRoot = await fs.mkdtemp(path.join(tempRoot, "foxiesdeck-vite-migration-debug-"));
   const projectDirectory = path.join(temporaryRoot, "com.foxiesdeck");
   const viteOutput = path.join(ROOT, `.vite-migration-debug-${process.pid}-${Date.now()}`);
-  const outputPath = path.join(OUTPUT_DIRECTORY, `FoxiesDeck-Vite-Migration-Debug-${new Date().toISOString().replace(/[:.]/g, "-")}.apk`);
+  const outputPath = path.join(outputDirectory, `FoxiesDeck-Vite-Migration-Debug-${new Date().toISOString().replace(/[:.]/g, "-")}.apk`);
   let succeeded = false;
 
   try {
@@ -220,7 +252,7 @@ async function main() {
     if (missingApkAssets.length > 0) {
       throw new Error(`The Android APK omitted packaged quiz-worker assets: ${missingApkAssets.join(", ")}`);
     }
-    await fs.mkdir(OUTPUT_DIRECTORY, { recursive: true });
+    await fs.mkdir(outputDirectory, { recursive: true });
     await fs.copyFile(builtApk, outputPath, fs.constants.COPYFILE_EXCL);
     const apkBytes = await fs.readFile(outputPath);
     console.log(JSON.stringify({
@@ -253,7 +285,9 @@ async function main() {
   }
 }
 
-main().catch((error) => {
-  console.error(error instanceof Error ? error.message : "Isolated Android Vite build failed.");
-  process.exitCode = 1;
-});
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+  main().catch((error) => {
+    console.error(error instanceof Error ? error.message : "Isolated Android Vite build failed.");
+    process.exitCode = 1;
+  });
+}

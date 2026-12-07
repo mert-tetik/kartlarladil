@@ -430,3 +430,9 @@ Both guest and synthetic-authenticated critical-resource budgets have passed in 
 - The versioned API dispatcher test now explicitly checks both analytics event and session routes forward the same request to their existing shared handlers and retain API-version/private-cache headers (`6/6` dispatcher tests passed). Handler modules are mocked in this test; no Supabase client or production database is contacted.
 - Existing analytics event/session handler suites also passed (`33/33`) using mocked auth and Supabase clients. This verifies server-side validation and ownership logic at unit-test level only; it is not a live database/RLS test.
 - This restores analytics behavior in the Vite shell but does not accept analytics or any other user-facing surface; the interaction catalog remains `51 pending / 10 excluded`. Live API/native receiver behavior and Android touch/lifecycle delivery remain to be tested.
+
+### Isolated emulator build target (2026-12-08)
+
+- The debug APK builder now accepts a validated package suffix (`FOXIESDECK_MIGRATION_DEBUG_PACKAGE_SUFFIX`) and caller-selected temporary/artifact directories (`FOXIESDECK_MIGRATION_TMP_ROOT`, `FOXIESDECK_MIGRATION_OUTPUT_DIR`). Defaults remain the existing `.vitefull` target and repository artifact directory. Output is still copied with exclusive-create semantics and is rejected if it points inside the source Android project.
+- The focused builder configuration suite passed (`8/8`), along with `node --check`, focused ESLint, and `npm run typecheck`. Read-only emulator inventory confirmed AVD `FoxiesApi36` and the existing package IDs; the proposed `.vitefullqa` suffix does not collide. No APK was built or installed, and no emulator app data was read or changed.
+- This enables later tests in a new package/WebView data partition without modifying the older synthetic `.vitefull` state. It does not yet prove upgrade, Service Worker, offline storage, or any feature acceptance.
