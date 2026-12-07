@@ -1,11 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  listOfflineInventorySnapshot,
   listOfflineGeneratedDrafts,
   listOfflineSavedNotes,
   removeOfflineGeneratedDraft,
   removeOfflineSavedNote,
+  saveOfflineInventorySnapshot,
   saveOfflineGeneratedDraft,
 } from "@/features/inventory/offline-card-storage";
+import type { OfflineInventoryEntry } from "@/features/inventory/offline-inventory-snapshot";
 
 describe("offline note and generated-card removal", () => {
   beforeEach(() => {
@@ -14,6 +17,7 @@ describe("offline note and generated-card removal", () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.unstubAllGlobals();
   });
 
@@ -74,5 +78,63 @@ describe("offline note and generated-card removal", () => {
       generated: { term: "malformed offline card" } as never,
       createdAt: "2026-10-20T00:00:00.000Z",
     })).rejects.toThrow("offline_generated_card_draft_invalid");
+  });
+
+  it("keeps an offline inventory snapshot readable when IndexedDB times out and later opens", async () => {
+    vi.useFakeTimers();
+    const lateDatabaseClose = vi.fn();
+    const pendingOpenRequests: Array<{ onsuccess: (() => void) | null }> = [];
+    vi.stubGlobal("indexedDB", {
+      open: vi.fn(() => {
+        const request = {
+          result: { close: lateDatabaseClose },
+          onsuccess: null as (() => void) | null,
+          onerror: null,
+          onupgradeneeded: null,
+        };
+        pendingOpenRequests.push(request);
+        return request;
+      }),
+    });
+
+    const cards = [{
+      inventory: { cardId: "offline-card-1" },
+      card: {
+        id: "offline-card-1",
+        sourceKey: "de:A1:word:haus",
+        language: "de",
+        tier: "A1",
+        termKind: "word",
+        term: "Haus",
+        translation: "ev",
+        translations: { tr: "ev" },
+        pronunciation: "",
+        partOfSpeech: "noun",
+        example: "Das Haus ist klein.",
+      },
+    }] as unknown as OfflineInventoryEntry[];
+
+    const savePromise = saveOfflineInventorySnapshot({
+      profileId: "synthetic-user",
+      nativeLanguage: "tr",
+      cardLanguage: "de",
+      cards,
+      complete: false,
+    });
+    await vi.advanceTimersByTimeAsync(1_500);
+    await expect(savePromise).resolves.toEqual({ ok: true, storage: "localstorage" });
+
+    const stored = JSON.parse(localStorage.getItem("foxiesdeck-offline-v1:snapshot:synthetic-user") ?? "null");
+    expect(stored.cards).toHaveLength(1);
+    expect(stored.cards[0].profileId).toBe("synthetic-user");
+    expect(stored.cards[0].inventory.cardId).toBe("offline-card-1");
+
+    pendingOpenRequests[0]?.onsuccess?.();
+    expect(lateDatabaseClose).toHaveBeenCalledTimes(1);
+
+    const readPromise = listOfflineInventorySnapshot("synthetic-user");
+    await vi.advanceTimersByTimeAsync(1_500);
+    await expect(readPromise).resolves.toEqual(cards);
+    expect(pendingOpenRequests).toHaveLength(2);
   });
 });
