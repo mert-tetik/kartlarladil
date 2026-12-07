@@ -43,11 +43,19 @@ describe("card groups", () => {
     expect(technologyCard).toBeDefined();
 
     const subset = [schoolCard!, technologyCard!];
-    const firstResult = getCardsForGroup("school", "en", subset);
+    let catalogIterations = 0;
+    const instrumentedSubset = new Proxy(subset, {
+      get(target, property, receiver) {
+        if (property === Symbol.iterator) catalogIterations += 1;
+        return Reflect.get(target, property, receiver);
+      },
+    });
+    const firstResult = getCardsForGroup("school", "en", instrumentedSubset);
     firstResult.pop();
 
-    expect(getCardsForGroup("school", "en", subset)).toEqual([schoolCard]);
-    expect(getCardsForGroup("technology", "en", subset)).toEqual([technologyCard]);
+    expect(getCardsForGroup("school", "en", instrumentedSubset)).toEqual([schoolCard]);
+    expect(getCardsForGroup("technology", "en", instrumentedSubset)).toEqual([technologyCard]);
+    expect(catalogIterations).toBe(1);
   });
 
   it("resolves a catalog card to its group artwork", () => {
