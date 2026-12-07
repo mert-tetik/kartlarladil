@@ -181,6 +181,8 @@ let previousCookies = [];
 let authCookieDomains = [];
 let learnFlowDiagnostics = null;
 let originalViewport;
+let landingReadyMs = null;
+let landingNavigationTiming = null;
 let report;
 const pageErrors = [];
 const browserConsoleErrors = [];
@@ -665,8 +667,19 @@ try {
   };
   if (launchIsolatedBrowser) await page.addInitScript(seedSyntheticStorage, syntheticStorage);
   else await page.evaluate(seedSyntheticStorage, syntheticStorage);
-  await page.goto(appUrl, { waitUntil: "domcontentloaded", timeout: 25_000 });
+  const landingNavigationStartedAt = Date.now();
+  await page.goto(appUrl, { waitUntil: "commit", timeout: 25_000 });
   await page.locator("[data-mobile-landing-dashboard]").waitFor({ state: "visible", timeout: 30_000 });
+  landingReadyMs = Date.now() - landingNavigationStartedAt;
+  landingNavigationTiming = await page.evaluate(() => {
+    const entry = performance.getEntriesByType("navigation")[0];
+    if (!entry) return null;
+    return {
+      domInteractiveMs: Math.round(entry.domInteractive),
+      domContentLoadedMs: Math.round(entry.domContentLoadedEventEnd),
+      loadEventMs: Math.round(entry.loadEventEnd),
+    };
+  });
   const accountButton = page.locator('button[aria-haspopup="menu"]');
   await accountButton.first().waitFor({ state: "visible", timeout: 10_000 });
   await accountButton.first().click();
@@ -793,6 +806,7 @@ try {
     countSelectionVisible: false,
     countOptionsReady: false,
     countOptionsWaitMs: null,
+    countSelectionDomClickFallback: false,
     countOptionButtons: [],
     countSelectionState: null,
     quizQuestionVisible: false,
@@ -885,13 +899,32 @@ try {
         await firstCountOption.click({ timeout: 5_000 });
       } catch (clickError) {
         // The one-card choice navigates within React immediately; Android
-        // WebView/CDP can time out while waiting for that in-page transition
-        // even though the question is still moving through its entry animation.
-        const questionStartedAfterClickTimeout = await page.locator("[data-quiz-question-content]:visible")
+        // WebView/CDP may time out waiting for an animated target to stabilize
+        // even though it is enabled. Confirm the route transition first; if it
+        // did not start, dispatch the same button's DOM click and verify UI state.
+        const questionSelector = "[data-quiz-question-content]:visible";
+        let questionStartedAfterClickTimeout = await page.locator(questionSelector)
           .first()
-          .waitFor({ state: "visible", timeout: 20_000 })
+          .waitFor({ state: "visible", timeout: 1_500 })
           .then(() => true)
           .catch(() => false);
+        if (!questionStartedAfterClickTimeout) {
+          const launchStarted = await page.locator("[data-quiz-count-selection]")
+            .getAttribute("data-quiz-count-launching")
+            .then((value) => value === "true")
+            .catch(() => false);
+          if (!launchStarted) {
+            learnFlow.countSelectionDomClickFallback = true;
+            await firstCountOption.evaluate((button) => {
+              if (button instanceof HTMLButtonElement && !button.disabled) button.click();
+            }).catch(() => undefined);
+          }
+          questionStartedAfterClickTimeout = await page.locator(questionSelector)
+            .first()
+            .waitFor({ state: "visible", timeout: 20_000 })
+            .then(() => true)
+            .catch(() => false);
+        }
         learnFlow.questionStartedAfterClickTimeout = questionStartedAfterClickTimeout;
         if (!questionStartedAfterClickTimeout) throw clickError;
       }
@@ -938,8 +971,16 @@ try {
           }
           const progressReveal = page.locator("[data-quiz-card-progress-reveal]:visible").first();
           if (await progressReveal.isVisible().catch(() => false)) {
-            await progressReveal.click({ timeout: 5_000 });
             const startedReveal = page.locator('[data-quiz-card-progress-reveal][data-quiz-card-progress-started="true"]:visible').first();
+            try {
+              await progressReveal.click({ timeout: 5_000 });
+            } catch {
+              if (!await startedReveal.isVisible().catch(() => false)) {
+                await progressReveal.evaluate((element) => {
+                  if (element instanceof HTMLElement) element.click();
+                }).catch(() => undefined);
+              }
+            }
             await startedReveal.waitFor({ state: "visible", timeout: 3_000 }).catch(() => undefined);
             const revealFinished = await startedReveal.waitFor({ state: "hidden", timeout: 12_000 })
               .then(() => true)
@@ -1576,6 +1617,8 @@ try {
       : "local-vite-browser-with-synthetic-auth-and-mocked-backend",
     appPath: "/_vite-poc/",
     routeTestViewport: originalViewport,
+    landingReadyMs,
+    landingNavigationTiming,
     landingVisible,
     authenticatedAccountMenuVisible,
     viteEntryScriptUrl: await page.evaluate(() => Array.from(document.scripts)
@@ -1782,6 +1825,8 @@ try {
       : "local-vite-browser-with-synthetic-auth-and-mocked-backend",
     pass: false,
     error: error instanceof Error ? error.message : String(error),
+    landingReadyMs,
+    landingNavigationTiming,
     failureDiagnostics,
   };
 } finally {
