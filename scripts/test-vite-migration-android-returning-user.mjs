@@ -696,7 +696,7 @@ try {
     await customCardLayer.waitFor({ state: "hidden", timeout: 5_000 }).catch(() => undefined);
   }
 
-  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.setViewportSize(originalViewport);
 
   const inventoryAdd = {
     cardTerm: null,
@@ -786,7 +786,7 @@ try {
     quizWorkerTimings: [],
   };
   learnFlowDiagnostics = learnFlow;
-  await page.setViewportSize({ width: 412, height: 915 });
+  await page.setViewportSize(originalViewport);
   const cookieNoticeAccept = page.locator('[data-cookie-notice] button:visible');
   if (await cookieNoticeAccept.count()) await cookieNoticeAccept.click();
   await page.locator('[data-mobile-main-nav] a:visible').nth(2).click({ timeout: 10_000 });
@@ -1531,7 +1531,7 @@ try {
       ? "android-webview-local-vite-with-synthetic-auth-and-mocked-backend"
       : "local-vite-browser-with-synthetic-auth-and-mocked-backend",
     appPath: "/_vite-poc/",
-    routeTestViewport: { width: 1280, height: 900 },
+    routeTestViewport: originalViewport,
     landingVisible,
     authenticatedAccountMenuVisible,
     viteEntryScriptUrl: await page.evaluate(() => Array.from(document.scripts)
