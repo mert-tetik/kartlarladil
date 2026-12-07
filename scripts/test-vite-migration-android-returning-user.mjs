@@ -851,12 +851,98 @@ try {
     ? false
     : await page.getByText(email, { exact: true }).isVisible();
   originalViewport = await page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight }));
-  if (requestedSurfaceTest !== "account-menu-touch") {
+  let setupAccountMenuClosedByTouch = false;
+  if (requestedSurfaceTest && requestedSurfaceTest !== "account-menu-touch"
+    && await accountButton.first().getAttribute("aria-expanded") === "true") {
+    const closeBox = await accountButton.first().boundingBox();
+    if (closeBox) {
+      await dispatchAndroidTouchTap(
+        page,
+        closeBox.x + closeBox.width / 2,
+        closeBox.y + closeBox.height / 2,
+      );
+      setupAccountMenuClosedByTouch = await page.waitForFunction(() => {
+        const trigger = document.querySelector('button[aria-haspopup="menu"]');
+        return trigger?.getAttribute("aria-expanded") === "false";
+      }, undefined, { timeout: 10_000 }).then(() => true).catch(() => false);
+    }
+  } else if (!requestedSurfaceTest) {
     await page.keyboard.press("Escape");
     await page.getByText(email, { exact: true }).waitFor({ state: "hidden", timeout: 5_000 }).catch(() => undefined);
   }
 
-  if (requestedSurfaceTest === "account-menu-touch") {
+  if (requestedSurfaceTest === "landing-language-touch") {
+    const trigger = page.locator("[data-mobile-landing-card-language]");
+    await trigger.waitFor({ state: "visible", timeout: 10_000 });
+    const triggerBox = await trigger.boundingBox();
+    if (!triggerBox) throw new Error("Landing language control has no visible Android touch target.");
+    const triggerHitTest = await trigger.evaluate((element) => {
+      window.__foxiesDeckLanguageTouchTrace = [];
+      for (const type of ["pointerdown", "pointerup", "click"]) {
+        element.addEventListener(type, () => window.__foxiesDeckLanguageTouchTrace.push(type), { capture: true, once: true });
+      }
+      const rect = element.getBoundingClientRect();
+      const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+      return {
+        rect: rect.toJSON(),
+        hitTag: hit?.tagName ?? null,
+        hitHasLanguageControl: Boolean(hit?.closest("[data-mobile-landing-card-language]")),
+      };
+    });
+    const openTouchPoint = await dispatchAndroidTouchTap(
+      page,
+      triggerBox.x + triggerBox.width / 2,
+      triggerBox.y + triggerBox.height / 2,
+    );
+    await page.waitForTimeout(500);
+    const interactionDiagnostics = await page.evaluate(() => ({
+      triggerEvents: window.__foxiesDeckLanguageTouchTrace ?? [],
+      sheets: Array.from(document.querySelectorAll("[data-mobile-bottom-sheet]")).map((element) => ({
+        label: element.getAttribute("aria-label"),
+        ariaHidden: element.getAttribute("aria-hidden"),
+        className: element.className,
+        rect: element.getBoundingClientRect().toJSON(),
+      })),
+    }));
+    const sheet = page.locator('[data-mobile-bottom-sheet][aria-hidden="false"][aria-label="Select language"]');
+    const opened = await sheet.waitFor({ state: "visible", timeout: 10_000 })
+      .then(() => true)
+      .catch(() => false);
+    let closeTouchPoint = null;
+    let closedByTouch = false;
+    if (opened) {
+      const closeButton = sheet.locator("button[data-mobile-back-close]");
+      const closeBox = await closeButton.boundingBox();
+      if (closeBox) {
+        closeTouchPoint = await dispatchAndroidTouchTap(
+          page,
+          closeBox.x + closeBox.width / 2,
+          closeBox.y + closeBox.height / 2,
+        );
+        closedByTouch = await sheet.waitFor({ state: "hidden", timeout: 10_000 })
+          .then(() => true)
+          .catch(() => false);
+      }
+    }
+    report = {
+      mode: "android-webview-local-vite-with-synthetic-auth-and-mocked-backend",
+      focusedSurface: requestedSurfaceTest,
+      classification: "focused learning-language sheet open/close; does not verify language selection or sync",
+      interactionMethod: "adb shell input tap through Android InputManager; DOM used only to locate controls and observe state",
+      route: await page.evaluate(() => `${location.pathname}${location.search}`),
+      landingVisible,
+      authenticatedAccountMenuVisible,
+      setupAccountMenuClosedByTouch,
+      triggerHitTest,
+      openTouchPoint,
+      interactionDiagnostics,
+      opened,
+      closeTouchPoint,
+      closedByTouch,
+      pageErrors,
+      pass: landingVisible && setupAccountMenuClosedByTouch && opened && closedByTouch && pageErrors.length === 0,
+    };
+  } else if (requestedSurfaceTest === "account-menu-touch") {
     const initialExpanded = await accountButton.first().getAttribute("aria-expanded") === "true";
     const openBox = await accountButton.first().boundingBox();
     if (!openBox) throw new Error("Account-menu trigger has no visible Android touch target.");
