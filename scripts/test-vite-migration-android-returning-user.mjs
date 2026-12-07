@@ -9,6 +9,7 @@ import { loadEnv } from "vite";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const cdpUrl = process.env.FOXIESDECK_ANDROID_CDP_URL ?? "http://127.0.0.1:9223";
 const launchIsolatedBrowser = process.env.FOXIESDECK_TEST_BROWSER === "launch";
+const requestedSurfaceTest = process.env.FOXIESDECK_ANDROID_TEST_SURFACE ?? null;
 const reportPath = path.resolve(process.env.FOXIESDECK_ANDROID_QUIZ_REPORT
   ?? path.join(root, ".android-migration-artifacts", "vite-android-returning-user-quiz-smoke.json"));
 const screenshotPath = path.resolve(process.env.FOXIESDECK_ANDROID_QUIZ_SCREENSHOT
@@ -696,6 +697,47 @@ try {
   await page.keyboard.press("Escape");
   await page.getByText(email, { exact: true }).waitFor({ state: "hidden", timeout: 5_000 }).catch(() => undefined);
 
+  if (requestedSurfaceTest === "draw-overlay-touch") {
+    const drawTarget = page.locator('[data-tutorial-target="landing-draw-cards"]');
+    await drawTarget.waitFor({ state: "visible", timeout: 20_000 });
+    const drawTargetBox = await drawTarget.boundingBox();
+    if (!drawTargetBox) throw new Error("Draw-card control has no visible Android WebView touch target.");
+    await page.touchscreen.tap(
+      drawTargetBox.x + drawTargetBox.width / 2,
+      drawTargetBox.y + drawTargetBox.height / 2,
+    );
+    const drawOverlay = page.locator('[data-tutorial-layer="draw-cards"]');
+    const overlayOpened = await drawOverlay.waitFor({ state: "visible", timeout: 10_000 })
+      .then(() => true)
+      .catch(() => false);
+    let overlayClosed = false;
+    if (overlayOpened) {
+      const closeButton = drawOverlay.locator("button[data-mobile-back-close]");
+      const closeBox = await closeButton.boundingBox();
+      if (closeBox) {
+        await page.touchscreen.tap(closeBox.x + closeBox.width / 2, closeBox.y + closeBox.height / 2);
+        overlayClosed = await drawOverlay.waitFor({ state: "hidden", timeout: 10_000 })
+          .then(() => true)
+          .catch(() => false);
+      }
+    }
+    await page.screenshot({ path: screenshotPath, fullPage: false });
+    report = {
+      mode: "android-webview-local-vite-with-synthetic-auth-and-mocked-backend",
+      focusedSurface: requestedSurfaceTest,
+      interactionMethod: "Playwright touchscreen.tap via Android WebView CDP",
+      route: await page.evaluate(() => `${location.pathname}${location.search}`),
+      viewport: await page.evaluate(() => ({ width: innerWidth, height: innerHeight, devicePixelRatio })),
+      landingVisible,
+      authenticatedAccountMenuVisible,
+      drawTargetVisible: true,
+      drawOverlayOpened: overlayOpened,
+      drawOverlayClosedByTouch: overlayClosed,
+      pageErrors,
+      screenshotPath: path.relative(root, screenshotPath),
+      pass: landingVisible && authenticatedAccountMenuVisible && overlayOpened && overlayClosed && pageErrors.length === 0,
+    };
+  } else {
   const landingCardActions = {
     cardCenterOpened: false,
     drawOverlayOpened: false,
@@ -1708,6 +1750,7 @@ try {
         .some((pathname) => pathname.endsWith("/main.tsx")
           || pathname.startsWith("/_vite-poc/assets/index-")))),
   };
+  }
 } catch (error) {
   const failureDiagnostics = await testPage?.evaluate(() => {
     const profileCaches = Object.keys(localStorage)
