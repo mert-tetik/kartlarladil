@@ -85,7 +85,8 @@ export function useGooglePlayBilling() {
         const skus = Array.isArray(sku) ? sku : [sku];
         const raw = nativeBillingAsync
           ? await requestNativeBillingAsync(
-              (requestId) => nativeBillingAsync.getDetailsAsync(requestId, JSON.stringify(skus)),
+              "getDetails",
+              { itemIdsJson: JSON.stringify(skus) },
               NATIVE_BILLING_QUERY_TIMEOUT_MS,
             )
           : nativeBilling!.getDetails(JSON.stringify(skus));
@@ -120,7 +121,8 @@ export function useGooglePlayBilling() {
 
           const rawPurchase = nativeBillingAsync
             ? await requestNativeBillingAsync(
-                (requestId) => nativeBillingAsync.purchaseAsync(requestId, sku),
+                "purchase",
+                { itemId: sku },
                 NATIVE_BILLING_PURCHASE_TIMEOUT_MS,
               )
             : nativeBilling!.purchase(sku);
@@ -237,7 +239,8 @@ export function useGooglePlayBilling() {
       if (nativeBillingAsync || nativeBilling) {
         const rawPurchases = nativeBillingAsync
           ? await requestNativeBillingAsync(
-              (requestId) => nativeBillingAsync.listPurchasesAsync(requestId),
+              "listPurchases",
+              {},
               NATIVE_BILLING_QUERY_TIMEOUT_MS,
             )
           : nativeBilling!.listPurchases();

@@ -1,9 +1,13 @@
 package __PACKAGE__;
 
 import android.net.Uri;
-import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
 
+import androidx.webkit.JavaScriptReplyProxy;
+import androidx.webkit.WebMessageCompat;
+import androidx.webkit.WebViewCompat;
+
+import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.util.concurrent.ArrayBlockingQueue;
@@ -14,12 +18,21 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Keeps potentially slow Play Billing calls off the WebView JavaScript thread.
- * The synchronous bridge remains for the legacy NativeEntryView consumer.
+ * Origin/frame-scoped asynchronous Play Billing channel for the packaged Vite
+ * app. Unlike addJavascriptInterface, WebMessageListener supplies the sender's
+ * origin and main-frame bit for every request.
  */
-public final class NativeBillingAsyncBridge {
+public final class NativeBillingAsyncBridge implements WebViewCompat.WebMessageListener {
+    private static final int MAX_MESSAGE_CHARS = 8_192;
+    private static final int MAX_PRODUCT_IDS_JSON_CHARS = 4_096;
+
+    public interface LocalPageVerifier {
+        boolean isVerifiedPackagedVitePage(String url);
+    }
+
     private final NativeBillingBridge billing;
     private final WebView callbackWebView;
+    private final LocalPageVerifier localPageVerifier;
     private final AtomicBoolean closed = new AtomicBoolean(false);
     private final AtomicBoolean purchaseInFlight = new AtomicBoolean(false);
     private final ThreadPoolExecutor executor = new ThreadPoolExecutor(
@@ -36,48 +49,97 @@ public final class NativeBillingAsyncBridge {
             new ThreadPoolExecutor.AbortPolicy()
     );
 
-    public NativeBillingAsyncBridge(NativeBillingBridge billing, WebView callbackWebView) {
+    public NativeBillingAsyncBridge(
+            NativeBillingBridge billing,
+            WebView callbackWebView,
+            LocalPageVerifier localPageVerifier
+    ) {
         this.billing = billing;
         this.callbackWebView = callbackWebView;
+        this.localPageVerifier = localPageVerifier;
     }
 
-    @JavascriptInterface
-    public void getDetailsAsync(String requestId, String itemIdsJson) {
-        if (itemIdsJson == null || itemIdsJson.length() > 4_096) {
-            complete(requestId, errorResponse("Google Play product request is invalid."));
+    @Override
+    public void onPostMessage(
+            WebView view,
+            WebMessageCompat message,
+            Uri sourceOrigin,
+            boolean isMainFrame,
+            JavaScriptReplyProxy replyProxy
+    ) {
+        if (closed.get()
+                || view != callbackWebView
+                || replyProxy == null
+                || !isAuthorizedMainFrame(view, sourceOrigin, isMainFrame)) {
             return;
         }
-        submit(requestId, () -> billing.getDetails(itemIdsJson), null);
+
+        String serializedRequest = message == null ? null : message.getData();
+        if (serializedRequest == null || serializedRequest.length() > MAX_MESSAGE_CHARS) return;
+
+        final JSONObject request;
+        try {
+            request = new JSONObject(serializedRequest);
+        } catch (JSONException ignored) {
+            return;
+        }
+
+        String requestId = request.optString("id", "");
+        if (!isValidRequestId(requestId)) return;
+
+        String action = request.optString("action", "");
+        switch (action) {
+            case "getDetails": {
+                String itemIdsJson = request.optString("itemIdsJson", "");
+                if (itemIdsJson.isEmpty() || itemIdsJson.length() > MAX_PRODUCT_IDS_JSON_CHARS) {
+                    respond(requestId, replyProxy, errorResponse("Google Play product request is invalid."));
+                    return;
+                }
+                submit(requestId, replyProxy, () -> billing.getDetails(itemIdsJson), null);
+                return;
+            }
+            case "listPurchases":
+                submit(requestId, replyProxy, billing::listPurchases, null);
+                return;
+            case "purchase": {
+                String itemId = request.optString("itemId", "").trim();
+                if (itemId.isEmpty() || itemId.length() > 200) {
+                    respond(requestId, replyProxy, errorResponse("Google Play product id is invalid."));
+                    return;
+                }
+                if (!purchaseInFlight.compareAndSet(false, true)) {
+                    respond(requestId, replyProxy, errorResponse("Another Google Play purchase is already in progress."));
+                    return;
+                }
+                submit(requestId, replyProxy, () -> billing.purchase(itemId), () -> purchaseInFlight.set(false));
+                return;
+            }
+            default:
+                respond(requestId, replyProxy, errorResponse("Google Play Billing request is not supported."));
+        }
     }
 
-    @JavascriptInterface
-    public void listPurchasesAsync(String requestId) {
-        submit(requestId, billing::listPurchases, null);
+    private boolean isAuthorizedMainFrame(WebView view, Uri sourceOrigin, boolean isMainFrame) {
+        if (!isMainFrame || sourceOrigin == null || localPageVerifier == null) return false;
+
+        String scheme = sourceOrigin.getScheme();
+        String host = sourceOrigin.getHost();
+        int port = sourceOrigin.getPort();
+        boolean trustedOrigin = "https".equalsIgnoreCase(scheme)
+                && ("www.foxiesdeck.com".equalsIgnoreCase(host)
+                || "foxiesdeck.com".equalsIgnoreCase(host))
+                && (port == -1 || port == 443);
+
+        return trustedOrigin && localPageVerifier.isVerifiedPackagedVitePage(view.getUrl());
     }
 
-    @JavascriptInterface
-    public void purchaseAsync(String requestId, String itemId) {
-        if (itemId == null || itemId.trim().isEmpty() || itemId.length() > 200) {
-            complete(requestId, errorResponse("Google Play product id is invalid."));
-            return;
-        }
-        if (!purchaseInFlight.compareAndSet(false, true)) {
-            complete(requestId, errorResponse("Another Google Play purchase is already in progress."));
-            return;
-        }
-        submit(requestId, () -> billing.purchase(itemId), () -> purchaseInFlight.set(false));
-    }
-
-    private void submit(String requestId, Callable<String> operation, Runnable onComplete) {
-        if (!isValidRequestId(requestId)) {
-            runCompletion(onComplete);
-            return;
-        }
-        if (closed.get()) {
-            runCompletion(onComplete);
-            complete(requestId, errorResponse("Google Play Billing is unavailable."));
-            return;
-        }
+    private void submit(
+            String requestId,
+            JavaScriptReplyProxy replyProxy,
+            Callable<String> operation,
+            Runnable onComplete
+    ) {
+        if (closed.get()) return;
 
         try {
             executor.execute(() -> {
@@ -89,12 +151,33 @@ public final class NativeBillingAsyncBridge {
                 } finally {
                     runCompletion(onComplete);
                 }
-                complete(requestId, response);
+                respond(requestId, replyProxy, response);
             });
         } catch (RejectedExecutionException error) {
             runCompletion(onComplete);
-            complete(requestId, errorResponse("Google Play Billing is busy. Please try again."));
+            respond(requestId, replyProxy, errorResponse("Google Play Billing is busy. Please try again."));
         }
+    }
+
+    private void respond(String requestId, JavaScriptReplyProxy replyProxy, String response) {
+        if (!isValidRequestId(requestId) || closed.get()) return;
+
+        JSONObject envelope = new JSONObject();
+        try {
+            envelope.put("id", requestId);
+            envelope.put("response", response);
+        } catch (JSONException ignored) {
+            return;
+        }
+
+        callbackWebView.post(() -> {
+            if (closed.get() || !localPageVerifier.isVerifiedPackagedVitePage(callbackWebView.getUrl())) return;
+            try {
+                replyProxy.postMessage(envelope.toString());
+            } catch (RuntimeException ignored) {
+                // The originating frame may have navigated away or been destroyed.
+            }
+        });
     }
 
     private static void runCompletion(Runnable completion) {
@@ -102,33 +185,6 @@ public final class NativeBillingAsyncBridge {
         try {
             completion.run();
         } catch (RuntimeException ignored) {
-        }
-    }
-
-    private void complete(String requestId, String response) {
-        if (!isValidRequestId(requestId) || closed.get()) return;
-        String script = "if(window.FoxiesDeckNativeBillingAsyncResult){"
-                + "window.FoxiesDeckNativeBillingAsyncResult("
-                + JSONObject.quote(requestId) + "," + JSONObject.quote(response) + ");}";
-        callbackWebView.post(() -> {
-            if (closed.get() || !isLocalVitePage(callbackWebView.getUrl())) return;
-            callbackWebView.evaluateJavascript(script, null);
-        });
-    }
-
-    private static boolean isLocalVitePage(String url) {
-        if (url == null) return false;
-        try {
-            Uri uri = Uri.parse(url);
-            String host = uri.getHost();
-            String path = uri.getPath();
-            return "https".equalsIgnoreCase(uri.getScheme())
-                    && ("www.foxiesdeck.com".equalsIgnoreCase(host)
-                    || "foxiesdeck.com".equalsIgnoreCase(host))
-                    && path != null
-                    && ("/_vite-poc".equals(path) || path.startsWith("/_vite-poc/"));
-        } catch (RuntimeException ignored) {
-            return false;
         }
     }
 
@@ -143,7 +199,7 @@ public final class NativeBillingAsyncBridge {
             response.put("message", message == null || message.isEmpty()
                     ? "Google Play Billing request failed."
                     : message);
-        } catch (Exception ignored) {
+        } catch (JSONException ignored) {
             return "{\"status\":\"error\",\"message\":\"Google Play Billing request failed.\"}";
         }
         return response.toString();

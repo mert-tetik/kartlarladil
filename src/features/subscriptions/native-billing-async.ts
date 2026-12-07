@@ -1,5 +1,16 @@
 "use client";
 
+export type NativeBillingAction = "getDetails" | "listPurchases" | "purchase";
+export type NativeBillingPayload = {
+  itemIdsJson?: string;
+  itemId?: string;
+};
+
+interface NativeBillingReply {
+  id?: unknown;
+  response?: unknown;
+}
+
 const pendingRequests = new Map<string, {
   resolve: (response: string) => void;
   reject: (error: Error) => void;
@@ -11,18 +22,24 @@ let requestSequence = 0;
 export const NATIVE_BILLING_QUERY_TIMEOUT_MS = 25_000;
 export const NATIVE_BILLING_PURCHASE_TIMEOUT_MS = 125_000;
 
-/** Starts a native bridge request without blocking the WebView's JS thread. */
+/** Sends a request through the origin-scoped AndroidX WebMessageListener. */
 export function requestNativeBillingAsync(
-  invoke: (requestId: string) => void,
+  action: NativeBillingAction,
+  payload: NativeBillingPayload,
   timeoutMs: number,
 ): Promise<string> {
   if (typeof window === "undefined") {
     return Promise.reject(new Error("Native Google Play Billing is unavailable."));
   }
 
-  window.FoxiesDeckNativeBillingAsyncResult = completeNativeBillingRequest;
+  const bridge = window.FoxiesDeckNativeBillingAsync;
+  if (!bridge || typeof bridge.postMessage !== "function") {
+    return Promise.reject(new Error("Native Google Play Billing is unavailable."));
+  }
 
+  bridge.onmessage = handleNativeBillingMessage;
   const requestId = createRequestId();
+
   return new Promise<string>((resolve, reject) => {
     const timeoutId = window.setTimeout(() => {
       pendingRequests.delete(requestId);
@@ -32,16 +49,25 @@ export function requestNativeBillingAsync(
     pendingRequests.set(requestId, { resolve, reject, timeoutId });
 
     try {
-      invoke(requestId);
+      bridge.postMessage(JSON.stringify({ id: requestId, action, ...payload }));
     } catch (error) {
       settleRequest(requestId, undefined, toError(error));
     }
   });
 }
 
-function completeNativeBillingRequest(requestId: string, response: string): void {
-  if (typeof requestId !== "string" || typeof response !== "string") return;
-  settleRequest(requestId, response);
+function handleNativeBillingMessage(event: MessageEvent<string>): void {
+  if (typeof event?.data !== "string") return;
+
+  let reply: NativeBillingReply;
+  try {
+    reply = JSON.parse(event.data) as NativeBillingReply;
+  } catch {
+    return;
+  }
+
+  if (typeof reply.id !== "string" || typeof reply.response !== "string") return;
+  settleRequest(reply.id, reply.response);
 }
 
 function settleRequest(requestId: string, response?: string, error?: Error): void {

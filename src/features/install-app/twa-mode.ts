@@ -52,10 +52,9 @@ function detectTwaFromEnvironment(): boolean {
   // Play Store app-download fallback.
   const hasNativeBillingBridge =
     typeof window !== "undefined" &&
-    typeof (window as Window & { FoxiesDeckNativeBilling?: unknown })
-      .FoxiesDeckNativeBilling === "object" &&
-    (window as Window & { FoxiesDeckNativeBilling?: unknown })
-      .FoxiesDeckNativeBilling !== null;
+    ((typeof window.FoxiesDeckNativeBilling === "object" &&
+      window.FoxiesDeckNativeBilling !== null) ||
+      typeof window.FoxiesDeckNativeBillingAsync?.postMessage === "function");
 
   return isFromAndroidApp || hasApkOverride || hasDigitalGoodsApi || hasNativeBillingBridge;
 }

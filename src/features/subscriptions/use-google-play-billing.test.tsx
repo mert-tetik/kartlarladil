@@ -47,27 +47,31 @@ describe("useGooglePlayBilling Meta purchase telemetry", () => {
         purchaseToken: "purchase-token-for-test",
       })),
     };
-    window.FoxiesDeckNativeBillingAsync = {
-      getDetailsAsync: vi.fn((requestId, itemIdsJson) => {
-        const itemIds = JSON.parse(itemIdsJson) as string[];
-        const details = itemIds.map((itemId) => ({
-          itemId,
-          title: `${itemId} plan`,
-          price: { value: "90.00", currency: "USD" },
-        }));
-        window.FoxiesDeckNativeBillingAsyncResult?.(requestId, JSON.stringify(details));
+    const asyncBridge: NonNullable<Window["FoxiesDeckNativeBillingAsync"]> = {
+      postMessage: vi.fn((serialized) => {
+        const request = JSON.parse(serialized) as { id: string; action: string; itemIdsJson?: string; itemId?: string };
+        let response: unknown = [];
+        if (request.action === "getDetails") {
+          const itemIds = JSON.parse(request.itemIdsJson ?? "[]") as string[];
+          response = itemIds.map((itemId) => ({
+            itemId,
+            title: `${itemId} plan`,
+            price: { value: "90.00", currency: "USD" },
+          }));
+        } else if (request.action === "purchase") {
+          response = {
+            status: "success",
+            itemId: request.itemId,
+            purchaseToken: "purchase-token-for-test",
+          };
+        }
+        asyncBridge.onmessage?.({
+          data: JSON.stringify({ id: request.id, response: JSON.stringify(response) }),
+        } as MessageEvent<string>);
       }),
-      listPurchasesAsync: vi.fn((requestId) => {
-        window.FoxiesDeckNativeBillingAsyncResult?.(requestId, "[]");
-      }),
-      purchaseAsync: vi.fn((requestId, itemId) => {
-        window.FoxiesDeckNativeBillingAsyncResult?.(requestId, JSON.stringify({
-          status: "success",
-          itemId,
-          purchaseToken: "purchase-token-for-test",
-        }));
-      }),
+      onmessage: null,
     };
+    window.FoxiesDeckNativeBillingAsync = asyncBridge;
     mocks.verifyGooglePlayPurchaseAction.mockResolvedValue({
       status: "success",
       data: { plan: "pro", effectivePlan: "pro" },
@@ -77,7 +81,6 @@ describe("useGooglePlayBilling Meta purchase telemetry", () => {
   afterEach(() => {
     delete window.FoxiesDeckNativeBilling;
     delete window.FoxiesDeckNativeBillingAsync;
-    delete window.FoxiesDeckNativeBillingAsyncResult;
   });
 
   it("emits the Meta purchase event only after native purchase verification succeeds", async () => {
@@ -108,8 +111,10 @@ describe("useGooglePlayBilling Meta purchase telemetry", () => {
       "subscription_purchase_succeeded",
       { sku: "pro_yearly", plan: "pro", billing_cycle: "yearly", source: "pricing", effective_plan: "pro" },
     );
-    expect(window.FoxiesDeckNativeBillingAsync?.getDetailsAsync).toHaveBeenCalledOnce();
-    expect(window.FoxiesDeckNativeBillingAsync?.purchaseAsync).toHaveBeenCalledOnce();
+    const actions = vi.mocked(window.FoxiesDeckNativeBillingAsync!.postMessage).mock.calls
+      .map(([message]) => (JSON.parse(message) as { action: string }).action);
+    expect(actions).toContain("getDetails");
+    expect(actions).toContain("purchase");
     expect(window.FoxiesDeckNativeBilling?.purchase).not.toHaveBeenCalled();
   });
 
@@ -132,11 +137,18 @@ describe("useGooglePlayBilling Meta purchase telemetry", () => {
   });
 
   it("restores purchases through the async bridge before syncing server entitlements", async () => {
-    window.FoxiesDeckNativeBillingAsync!.listPurchasesAsync = vi.fn((requestId) => {
-      window.FoxiesDeckNativeBillingAsyncResult?.(requestId, JSON.stringify([{
-        itemId: "pro_yearly",
-        purchaseToken: "restore-token-for-test",
-      }]));
+    const bridge = window.FoxiesDeckNativeBillingAsync!;
+    bridge.postMessage = vi.fn((serialized) => {
+      const request = JSON.parse(serialized) as { id: string; action: string };
+      bridge.onmessage?.({
+        data: JSON.stringify({
+          id: request.id,
+          response: JSON.stringify(request.action === "listPurchases" ? [{
+            itemId: "pro_yearly",
+            purchaseToken: "restore-token-for-test",
+          }] : []),
+        }),
+      } as MessageEvent<string>);
     });
     mocks.syncGooglePlayPurchasesAction.mockResolvedValue({
       status: "success",

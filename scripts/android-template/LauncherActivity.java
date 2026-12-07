@@ -30,6 +30,8 @@ import android.window.OnBackInvokedDispatcher;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import androidx.core.content.FileProvider;
+import androidx.webkit.WebViewCompat;
+import androidx.webkit.WebViewFeature;
 import android.webkit.CookieManager;
 import android.webkit.WebChromeClient;
 import android.webkit.PermissionRequest;
@@ -58,8 +60,11 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.text.SimpleDateFormat;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.Date;
+import java.util.HashSet;
 import java.util.Locale;
+import java.util.Set;
 import java.util.TimeZone;
 import java.util.UUID;
 
@@ -2062,10 +2067,28 @@ public class LauncherActivity extends Activity {
         Trace.endSection();
         Trace.beginSection("FD:WebView.javascriptBridges");
         billingBridge = new NativeBillingBridge(this);
-        webView.addJavascriptInterface(billingBridge, "FoxiesDeckNativeBilling");
         if (vitePocMode) {
-            asyncBillingBridge = new NativeBillingAsyncBridge(billingBridge, webView);
-            webView.addJavascriptInterface(asyncBillingBridge, "FoxiesDeckNativeBillingAsync");
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+                asyncBillingBridge = new NativeBillingAsyncBridge(
+                        billingBridge,
+                        webView,
+                        mediaWebViewClient::isVerifiedPackagedVitePage
+                );
+                Set<String> billingOrigins = new HashSet<>(Arrays.asList(
+                        "https://www.foxiesdeck.com",
+                        "https://foxiesdeck.com"
+                ));
+                WebViewCompat.addWebMessageListener(
+                        webView,
+                        "FoxiesDeckNativeBillingAsync",
+                        Collections.unmodifiableSet(billingOrigins),
+                        asyncBillingBridge
+                );
+            }
+        } else {
+            // Legacy Next.js/NativeEntryView consumers retain the old bridge.
+            // Vite billing uses the origin/frame-verified WebMessageListener.
+            webView.addJavascriptInterface(billingBridge, "FoxiesDeckNativeBilling");
         }
         textToSpeechBridge = new NativeTextToSpeechBridge(this, webView);
         webView.addJavascriptInterface(textToSpeechBridge, "FoxiesDeckNativeSpeech");
@@ -2971,12 +2994,19 @@ public class LauncherActivity extends Activity {
     }
 
     private void releaseCurrentWebViewAndBridges() {
+        if (asyncBillingBridge != null) {
+            asyncBillingBridge.close();
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             ServiceWorkerController.getInstance().setServiceWorkerClient(null);
         }
 
         WebView current = webView;
         if (current != null) {
+            if (asyncBillingBridge != null
+                    && WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+                WebViewCompat.removeWebMessageListener(current, "FoxiesDeckNativeBillingAsync");
+            }
             current.removeJavascriptInterface("FoxiesDeckNativeBilling");
             current.removeJavascriptInterface("FoxiesDeckNativeBillingAsync");
             current.removeJavascriptInterface("FoxiesDeckNativeSpeech");
@@ -2990,10 +3020,7 @@ public class LauncherActivity extends Activity {
             webView = null;
         }
 
-        if (asyncBillingBridge != null) {
-            asyncBillingBridge.close();
-            asyncBillingBridge = null;
-        }
+        asyncBillingBridge = null;
         if (billingBridge != null) {
             billingBridge.close();
             billingBridge = null;

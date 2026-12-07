@@ -24,7 +24,7 @@ interface GoogleSignInButtonProps {
 function isNativeTwaRuntime() {
   if (typeof window === "undefined") return false;
 
-  if (window.FoxiesDeckNativeBilling) return true;
+  if (window.FoxiesDeckNativeBilling || window.FoxiesDeckNativeBillingAsync?.postMessage) return true;
 
   // LauncherActivity appends this marker before the WebView starts. Keep it as
   // a fallback because the JavaScript bridge can become visible one frame

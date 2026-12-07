@@ -48,6 +48,8 @@ public final class LocalMediaWebViewClient extends WebViewClient {
     private final AtomicBoolean loggedFirstChestFrameMiss = new AtomicBoolean(false);
     private static final AtomicInteger nextViteAssetTraceCookie = new AtomicInteger(1000);
     private volatile WebView webView;
+    private final AtomicBoolean interceptedPackagedViteMainDocument = new AtomicBoolean(false);
+    private volatile boolean committedPackagedViteMainDocument;
 
     public LocalMediaWebViewClient(
             Activity activity,
@@ -76,7 +78,8 @@ public final class LocalMediaWebViewClient extends WebViewClient {
                         currentWebView,
                         request.getUrl(),
                         request.getRequestHeaders(),
-                        request.getMethod()
+                        request.getMethod(),
+                        false
                 );
             }
         };
@@ -85,6 +88,10 @@ public final class LocalMediaWebViewClient extends WebViewClient {
     @Override
     public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
         long callbackElapsedRealtimeMs = SystemClock.elapsedRealtime();
+        if (isVitePocMode()) {
+            interceptedPackagedViteMainDocument.set(false);
+            committedPackagedViteMainDocument = false;
+        }
         super.onPageStarted(view, url, favicon);
         if (onPageStarted != null) {
             view.post(() -> onPageStarted.onPageCallback(url, callbackElapsedRealtimeMs));
@@ -94,6 +101,11 @@ public final class LocalMediaWebViewClient extends WebViewClient {
     @Override
     public void onPageCommitVisible(WebView view, String url) {
         long callbackElapsedRealtimeMs = SystemClock.elapsedRealtime();
+        if (isVitePocMode()) {
+            committedPackagedViteMainDocument = interceptedPackagedViteMainDocument.get()
+                    && isVitePocUiDocumentUrl(url);
+            interceptedPackagedViteMainDocument.set(false);
+        }
         super.onPageCommitVisible(view, url);
         if (onPageCommitVisible != null) {
             view.post(() -> onPageCommitVisible.onPageCallback(url, callbackElapsedRealtimeMs));
@@ -121,12 +133,28 @@ public final class LocalMediaWebViewClient extends WebViewClient {
 
     @Override
     public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
-        return intercept(view, request.getUrl(), request.getRequestHeaders(), request.getMethod());
+        return intercept(
+                view,
+                request.getUrl(),
+                request.getRequestHeaders(),
+                request.getMethod(),
+                request.isForMainFrame()
+        );
     }
 
     @Override
     public WebResourceResponse shouldInterceptRequest(WebView view, String url) {
-        return intercept(view, Uri.parse(url), null, "GET");
+        return intercept(view, Uri.parse(url), null, "GET", false);
+    }
+
+    /**
+     * Confirms that the current document was actually served from the APK's
+     * packaged Vite assets, not merely that its URL resembles an app route.
+     */
+    public boolean isVerifiedPackagedVitePage(String url) {
+        return isVitePocMode()
+                && committedPackagedViteMainDocument
+                && isVitePocUiDocumentUrl(url);
     }
 
     @Override
@@ -155,7 +183,8 @@ public final class LocalMediaWebViewClient extends WebViewClient {
             WebView view,
             Uri uri,
             Map<String, String> requestHeaders,
-            String requestMethod
+            String requestMethod,
+            boolean isMainFrame
     ) {
         if (uri == null || !isAppHost(uri.getHost())) {
             return null;
@@ -180,10 +209,10 @@ public final class LocalMediaWebViewClient extends WebViewClient {
                 && !"/~offline".equals(requestedPath)
                 && !requestedPath.contains(".")) {
             String localPath = "/_vite-poc" + ("/".equals(requestedPath) ? "/" : requestedPath);
-            return openVitePocAsset(uri.buildUpon().path(localPath).build(), "GET");
+            return openVitePocAsset(uri.buildUpon().path(localPath).build(), "GET", isMainFrame);
         }
 
-        WebResourceResponse vitePocResponse = openVitePocAsset(uri, requestMethod);
+        WebResourceResponse vitePocResponse = openVitePocAsset(uri, requestMethod, isMainFrame);
         if (vitePocResponse != null) {
             return vitePocResponse;
         }
@@ -269,7 +298,7 @@ public final class LocalMediaWebViewClient extends WebViewClient {
         );
     }
 
-    private WebResourceResponse openVitePocAsset(Uri uri, String requestMethod) {
+    private WebResourceResponse openVitePocAsset(Uri uri, String requestMethod, boolean isMainFrame) {
         if (!isVitePocMode() || uri == null || !"GET".equalsIgnoreCase(requestMethod)) return null;
         String path = uri.getPath();
         if ("/_vite-poc/__migration_test_root_sw__.js".equals(path)
@@ -326,6 +355,9 @@ public final class LocalMediaWebViewClient extends WebViewClient {
         if (profileEnabled) Trace.beginSection("FD:VitePocAsset.open");
         try {
             InputStream input = activity.getAssets().open(assetPath);
+            if (isMainFrame && "index.html".equals(relativePath)) {
+                interceptedPackagedViteMainDocument.set(true);
+            }
             int availableBytes = profileEnabled ? input.available() : -1;
             Map<String, String> headers = new LinkedHashMap<>();
             headers.put("X-Content-Type-Options", "nosniff");
@@ -473,6 +505,25 @@ public final class LocalMediaWebViewClient extends WebViewClient {
     private boolean isVitePocMode() {
         try {
             return activity.getResources().getBoolean(R.bool.vite_poc_mode);
+        } catch (RuntimeException ignored) {
+            return false;
+        }
+    }
+
+    private static boolean isVitePocUiDocumentUrl(String value) {
+        if (value == null) return false;
+        try {
+            Uri uri = Uri.parse(value);
+            String path = uri.getPath();
+            return "https".equalsIgnoreCase(uri.getScheme())
+                    && isAppHost(uri.getHost())
+                    && (uri.getPort() == -1 || uri.getPort() == 443)
+                    && path != null
+                    && !path.startsWith("/api/")
+                    && !path.startsWith("/offline-shell/")
+                    && !"/~offline".equals(path)
+                    && !isViteServerAuthCallback(uri)
+                    && !"/_vite-poc/__native_preflight__.html".equals(path);
         } catch (RuntimeException ignored) {
             return false;
         }

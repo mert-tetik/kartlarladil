@@ -7,6 +7,7 @@ afterEach(() => {
   window.history.replaceState({}, "", originalUrl);
   window.sessionStorage.clear();
   delete (window as Window & { FoxiesDeckNativeBilling?: unknown }).FoxiesDeckNativeBilling;
+  delete window.FoxiesDeckNativeBillingAsync;
 });
 
 describe("mobile test URL parameters", () => {
@@ -36,6 +37,16 @@ describe("installed app detection", () => {
         purchase: () => "{}",
       },
     });
+
+    expect(getTwaMode()).toBe(true);
+  });
+
+  it("detects the origin-scoped native billing message bridge", () => {
+    window.sessionStorage.setItem("foxiesdeck:twa-mode", "false");
+    window.FoxiesDeckNativeBillingAsync = {
+      postMessage: () => undefined,
+      onmessage: null,
+    };
 
     expect(getTwaMode()).toBe(true);
   });
