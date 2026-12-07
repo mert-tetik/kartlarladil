@@ -332,3 +332,9 @@ Both guest and synthetic-authenticated critical-resource budgets have passed in 
 
 - The previously reported quiz first-question-batch test was run alone: `1 passed`, `73 skipped`. This isolated jsdom unit result differs from its earlier failure in the broader/focused runs, so it narrows the issue to a nondeterministic test/runtime interaction but does not establish a fix or emulator acceptance. No quiz code was changed, and the full quiz test file was not rerun.
 - The single isolated pass does not resolve the other quiz assertions or the unexplained previous count-selection fallback. No feature status was promoted; work continues on other migration families independently.
+
+### Current-source account-settings route diagnostic (2026-12-08)
+
+- The first isolated `/account/settings` route check used `.vite-route-integration-check-4`, whose packaged preview output is from 2026-12-06. It rendered the migration-error fallback, but that stale bundle is not evidence about current source. The route-smoke runner now has an explicit `FOXIESDECK_VITE_ROUTE_SMOKE_DEV=1` mode to target the present Vite source without producing a build.
+- The current-source guest route check passed: `/account/settings` correctly resolved to `/_vite-poc/register?next=%2Faccount%2Fsettings`, showed the auth gateway, had no migration placeholder, page error, failed local asset, or external UI request, and blocked an external iframe. Vite build-only plugins emitted `emitFile()`-in-serve-mode warnings; they did not prevent this isolated route check. Report: `.artifacts/vite-route-account-settings-current-source-20261208.json` (local-only).
+- This proves only the guest auth redirect and local route shell. It does not verify the authenticated settings form, Android touch, save operations, or visual parity. The previous emulator Runtime.evaluate timeout remains an inconclusive automation/renderer issue, not a proven settings regression. No surface status changed.

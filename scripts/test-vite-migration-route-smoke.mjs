@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
-import { preview } from "vite";
+import { createServer, preview } from "vite";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const outputDirectory = process.env.FOXIESDECK_VITE_OUT_DIR ?? ".vite-browser-migration";
@@ -11,6 +11,7 @@ const reportPath = path.resolve(process.env.FOXIESDECK_VITE_ROUTE_SMOKE_REPORT
   ?? path.join(root, ".android-migration-artifacts", "vite-route-smoke.json"));
 const baseUrl = "http://127.0.0.1:4174";
 const routerBase = "/_vite-poc";
+const useDevServer = process.env.FOXIESDECK_VITE_ROUTE_SMOKE_DEV === "1";
 const localAppContentSecurityPolicy = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self' https: wss:; media-src 'self' blob: https:; frame-src 'self'; object-src 'none'; base-uri 'self'";
 const routeCatalog = JSON.parse(await fs.readFile(path.join(root, "src/routing/route-catalog.json"), "utf8"));
 const routeFilter = process.env.FOXIESDECK_VITE_ROUTE_SMOKE_PATH ?? null;
@@ -27,19 +28,31 @@ const allCases = routeCatalog.routes
 const cases = routeFilter ? allCases.filter((route) => route.path === routeFilter) : allCases;
 if (cases.length === 0) throw new Error(`No in-scope route matches FOXIESDECK_VITE_ROUTE_SMOKE_PATH=${routeFilter}`);
 
-const server = await preview({
-  configFile: path.join(root, "vite.poc.config.ts"),
-  preview: {
-    host: "127.0.0.1",
-    port: 4174,
-    strictPort: true,
-    headers: { "Content-Security-Policy": localAppContentSecurityPolicy },
-  },
-});
+const server = useDevServer
+  ? await createServer({
+    configFile: path.join(root, "vite.poc.config.ts"),
+    server: {
+      host: "127.0.0.1",
+      port: 4174,
+      strictPort: true,
+      headers: { "Content-Security-Policy": localAppContentSecurityPolicy },
+    },
+  })
+  : await preview({
+    configFile: path.join(root, "vite.poc.config.ts"),
+    preview: {
+      host: "127.0.0.1",
+      port: 4174,
+      strictPort: true,
+      headers: { "Content-Security-Policy": localAppContentSecurityPolicy },
+    },
+  });
+
+if (useDevServer) await server.listen();
 
 let browser;
 try {
-  await fs.access(path.join(root, outputDirectory, "index.html"));
+  if (!useDevServer) await fs.access(path.join(root, outputDirectory, "index.html"));
   browser = await chromium.launch({ headless: true });
   const results = [];
 
@@ -166,5 +179,9 @@ try {
   if (report.failed > 0) process.exitCode = 1;
 } finally {
   await browser?.close();
-  await new Promise((resolve, reject) => server.httpServer.close((error) => error ? reject(error) : resolve()));
+  if (useDevServer) {
+    await server.close();
+  } else {
+    await new Promise((resolve, reject) => server.httpServer.close((error) => error ? reject(error) : resolve()));
+  }
 }
