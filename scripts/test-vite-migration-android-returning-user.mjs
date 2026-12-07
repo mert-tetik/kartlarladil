@@ -167,6 +167,7 @@ const pageErrors = [];
 const browserConsoleErrors = [];
 const failedRequests = [];
 const apiPaths = [];
+const apiResponses = [];
 let profileRequestMocked = false;
 try {
   let context;
@@ -221,6 +222,17 @@ try {
     } catch {
       failedRequests.push({ path: "[invalid-url]", error: "unknown" });
     }
+  });
+  page.on("response", (response) => {
+    try {
+      const url = new URL(response.url());
+      if (url.host !== appHost || !url.pathname.startsWith("/api/")) return;
+      apiResponses.push({
+        method: response.request().method(),
+        path: url.pathname,
+        status: response.status(),
+      });
+    } catch {}
   });
   page.on("framenavigated", (frame) => {
     if (frame !== page.mainFrame()) return;
@@ -842,7 +854,19 @@ try {
     ).catch(() => []);
     if (learnFlow.countOptionsReady) {
       const questionStartedAt = Date.now();
-      await firstCountOption.click({ timeout: 5_000 });
+      try {
+        await firstCountOption.click({ timeout: 5_000 });
+      } catch (clickError) {
+        // The one-card choice navigates within React immediately; Android
+        // WebView/CDP can time out while waiting for that in-page transition
+        // even though the question has already rendered.
+        const questionAlreadyStarted = await page.locator("[data-quiz-question-content]:visible")
+          .first()
+          .waitFor({ state: "visible", timeout: 1_000 })
+          .then(() => true)
+          .catch(() => false);
+        if (!questionAlreadyStarted) throw clickError;
+      }
       learnFlow.quizQuestionVisible = await page.locator("[data-quiz-question-content]:visible")
         .first()
         .waitFor({ state: "visible", timeout: 60_000 })
@@ -954,7 +978,25 @@ try {
               proposedMeaning: answerContext.proposedMeaning,
               selectedAnswer: optionIndex >= 0 ? options[optionIndex]?.value ?? null : options[0]?.value ?? null,
             });
-            await page.locator(selector).nth(optionIndex >= 0 ? optionIndex : 0).click({ timeout: 5_000 });
+            const answerButton = page.locator(selector).nth(optionIndex >= 0 ? optionIndex : 0);
+            try {
+              await answerButton.click({ timeout: 5_000 });
+            } catch (clickError) {
+              // On Android WebView the answer can synchronously open the
+              // feedback panel before Playwright finishes its pointer-action
+              // bookkeeping. Treat it as accepted only when the app exposes
+              // concrete answer feedback; otherwise preserve the real failure.
+              const registeredFeedback = await Promise.race([
+                answerButton.getAttribute("data-quiz-answer-feedback")
+                  .then((value) => value === "correct" || value === "incorrect")
+                  .catch(() => false),
+                page.locator("[data-quiz-mobile-feedback-next]:visible")
+                  .waitFor({ state: "visible", timeout: 1_000 })
+                  .then(() => true)
+                  .catch(() => false),
+              ]);
+              if (!registeredFeedback) throw clickError;
+            }
           } else {
             break;
           }
@@ -1584,6 +1626,31 @@ try {
         devicePixelRatio: window.devicePixelRatio,
       },
       landingVisible: Boolean(document.querySelector("[data-mobile-landing-dashboard]")),
+      dashboardLayout: (() => {
+        const element = document.querySelector("[data-mobile-landing-dashboard]");
+        if (!element) return null;
+        const rect = element.getBoundingClientRect();
+        const style = getComputedStyle(element);
+        return {
+          display: style.display,
+          visibility: style.visibility,
+          opacity: style.opacity,
+          rect: rect.toJSON(),
+          parentDisplay: element.parentElement ? getComputedStyle(element.parentElement).display : null,
+          mainContentDisplay: getComputedStyle(document.querySelector("#main-content") ?? document.body).display,
+          authGatewayCount: document.querySelectorAll("[data-mobile-auth-gateway]").length,
+        };
+      })(),
+      networkEstimate: (() => {
+        const connection = navigator.connection ?? navigator.mozConnection ?? navigator.webkitConnection;
+        return {
+          online: navigator.onLine,
+          effectiveType: connection?.effectiveType ?? null,
+          downlink: connection?.downlink ?? null,
+          rtt: connection?.rtt ?? null,
+          slowPromptVisible: document.body.innerText.includes("Your internet connection is slow"),
+        };
+      })(),
       drawCardTargets: Array.from(document.querySelectorAll('[data-tutorial-target="landing-draw-cards"]')).map((element) => ({
         visible: Boolean(element.getClientRects().length),
         display: getComputedStyle(element).display,
@@ -1615,6 +1682,22 @@ try {
         .map((entry) => new URL(entry.name, location.href).pathname)
         .filter((pathname) => pathname.startsWith("/api/") || pathname.includes("/auth/v1/") || pathname.includes("/rest/v1/")),
       bodyTextSample: document.body.innerText.replace(/\s+/g, " ").trim().slice(0, 500),
+      resourceSamples: performance.getEntriesByType("resource")
+        .map((entry) => {
+          const url = new URL(entry.name, location.href);
+          const resource = entry;
+          const bytes = resource.encodedBodySize || resource.transferSize;
+          const durationMs = resource.responseEnd - resource.responseStart;
+          return {
+            path: url.pathname,
+            bytes,
+            durationMs: Math.round(durationMs),
+            throughputMbps: durationMs > 0 ? Number(((bytes * 8) / (durationMs * 1_000)).toFixed(3)) : null,
+          };
+        })
+        .filter((entry) => entry.bytes >= 64 * 1_024 || entry.durationMs >= 1_000)
+        .sort((left, right) => (left.throughputMbps ?? Infinity) - (right.throughputMbps ?? Infinity))
+        .slice(0, 40),
     };
   }).catch(() => null);
   if (failureDiagnostics) {
@@ -1638,6 +1721,7 @@ try {
       pageErrors,
       browserConsoleErrors,
       failedRequests,
+      apiResponses,
       mockedProfileRequestObserved: profileRequestMocked,
       apiPaths: [...new Set(apiPaths)].sort(),
       partialLearnFlow: learnFlowDiagnostics,
