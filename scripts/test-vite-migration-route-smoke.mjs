@@ -13,6 +13,7 @@ const baseUrl = "http://127.0.0.1:4174";
 const routerBase = "/_vite-poc";
 const localAppContentSecurityPolicy = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self' https: wss:; media-src 'self' blob: https:; frame-src 'self'; object-src 'none'; base-uri 'self'";
 const routeCatalog = JSON.parse(await fs.readFile(path.join(root, "src/routing/route-catalog.json"), "utf8"));
+const routeFilter = process.env.FOXIESDECK_VITE_ROUTE_SMOKE_PATH ?? null;
 
 function resolveRoutePath(route) {
   return route.routerPath
@@ -20,9 +21,11 @@ function resolveRoutePath(route) {
     .replace(/:character/g, "bella");
 }
 
-const cases = routeCatalog.routes
+const allCases = routeCatalog.routes
   .filter((route) => route.status !== "excluded")
   .map((route) => ({ ...route, browserPath: `${routerBase}${resolveRoutePath(route)}` }));
+const cases = routeFilter ? allCases.filter((route) => route.path === routeFilter) : allCases;
+if (cases.length === 0) throw new Error(`No in-scope route matches FOXIESDECK_VITE_ROUTE_SMOKE_PATH=${routeFilter}`);
 
 const server = await preview({
   configFile: path.join(root, "vite.poc.config.ts"),
@@ -110,8 +113,19 @@ try {
       const iframe = document.createElement("iframe");
       iframe.src = "https://remote-ui.invalid/native-bridge-probe";
       document.body.append(iframe);
-      await new Promise((resolve) => setTimeout(resolve, 100));
-      const blocked = window.__routeSmokeCspViolations?.some((uri) => uri.includes("remote-ui.invalid")) ?? false;
+      const deadline = performance.now() + 2_000;
+      const blocked = await new Promise((resolve) => {
+        const check = () => {
+          if (window.__routeSmokeCspViolations?.some((uri) => uri.includes("remote-ui.invalid"))) {
+            resolve(true);
+          } else if (performance.now() >= deadline) {
+            resolve(false);
+          } else {
+            window.setTimeout(check, 25);
+          }
+        };
+        check();
+      });
       iframe.remove();
       return blocked;
     }).catch(() => false);
@@ -140,6 +154,7 @@ try {
 
   const report = {
     baseUrl,
+    routeFilter,
     routeCount: cases.length,
     passed: results.filter((result) => result.passes).length,
     failed: results.filter((result) => !result.passes).length,
