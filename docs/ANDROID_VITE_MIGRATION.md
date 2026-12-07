@@ -412,3 +412,8 @@ Both guest and synthetic-authenticated critical-resource budgets have passed in 
 
 - `legacy-service-worker.test.ts`, `push-client.test.ts`, and `patch-generated-android.test.mjs` passed (`3` files, `16/16` tests). The checks confirm the old root registration is selected for retirement, the Android Vite push worker remains scoped under `/_vite-poc/`, web routes do not replace the web push-worker scope, and the native WebView ServiceWorker client is installed before WebView construction.
 - This is source/unit/static-template evidence only. It does not simulate a years-old installed APK with an active stale worker, an offline app upgrade, or preserved browser storage on a real device. No emulator storage was touched and no migration acceptance status changed.
+
+### Games and rewards compatibility checks (2026-12-07)
+
+- Shared game rules and UI support tests passed (`7` files, `41/41` tests): server reward authorization/free-level limit, card selection, game launch transitions, level/tier/point rules, persisted progress-store behavior, and Memory card rendering. The Vite feature-action adapter test additionally asserts the game reward uses same-origin `POST`, API version `1`, and `{ operation: "game_points", level }` on `/api/mobile/v1/rewards`. The shared server route invokes the same `addGamePointsAction`; no duplicated reward rule was introduced.
+- `npm run typecheck`, focused ESLint, and `git diff --check` passed after adding the request-contract assertion. This is unit/source evidence with mocked fetch/auth/database; no Android game touch flow, live points write, paid-level purchase, game visual parity, or physical-device behavior was tested. Games and reward surfaces remain pending acceptance.

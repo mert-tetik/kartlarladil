@@ -9,7 +9,7 @@ describe("Vite feature action adapters", () => {
   afterEach(() => vi.unstubAllGlobals());
 
   it("sends quiz, game, gem, and review mutations only to the versioned API", async () => {
-    const fetchMock = vi.fn(async (_url: string | URL | Request) => new Response(JSON.stringify({ success: true, status: "success", message: "submitted" }), { status: 200 }));
+    const fetchMock = vi.fn<typeof fetch>(async () => new Response(JSON.stringify({ success: true, status: "success", message: "submitted" }), { status: 200 }));
     vi.stubGlobal("fetch", fetchMock);
 
     await awardQuizResultPoints("session-1", 4, 20);
@@ -22,6 +22,12 @@ describe("Vite feature action adapters", () => {
     for (const [url] of fetchMock.mock.calls) {
       expect(url).toBe("/api/mobile/v1/rewards");
     }
+
+    const gameRewardRequest = fetchMock.mock.calls[1]?.[1];
+    expect(gameRewardRequest?.method).toBe("POST");
+    expect(gameRewardRequest?.credentials).toBe("same-origin");
+    expect(new Headers(gameRewardRequest?.headers).get("X-FoxiesDeck-API-Version")).toBe("1");
+    expect(JSON.parse(String(gameRewardRequest?.body))).toEqual({ operation: "game_points", level: 3 });
   });
 
   it("loads actual entitlement data and delegates purchase verify/restore calls", async () => {
