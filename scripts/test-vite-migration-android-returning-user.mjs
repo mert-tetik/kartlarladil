@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import crypto from "node:crypto";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -47,18 +48,24 @@ async function navigateToReactRouterRoute(page, routePath) {
     window.dispatchEvent(new PopStateEvent("popstate", { state }));
   }, destination);
 }
-async function dispatchCdpTouchTap(session, x, y) {
-  const touchPoint = { x, y, id: 1, radiusX: 1, radiusY: 1, force: 1 };
-  await session.send("Input.dispatchTouchEvent", {
-    type: "touchStart",
-    touchPoints: [touchPoint],
+async function dispatchAndroidTouchTap(page, x, y) {
+  const viewport = await page.evaluate(() => ({ dpr: window.devicePixelRatio }));
+  const targets = await fetch(`${cdpUrl}/json/list`).then((response) => response.json());
+  const target = targets.find((item) => item.type === "page" && item.url === page.url());
+  if (!target?.description) throw new Error("Could not resolve Android WebView screen offset for ADB touch injection.");
+  const screen = JSON.parse(target.description);
+  if (!Number.isFinite(screen.screenX) || !Number.isFinite(screen.screenY)) {
+    throw new Error("Android WebView CDP target did not provide a valid screen offset.");
+  }
+  const screenX = Math.round(screen.screenX + x * viewport.dpr);
+  const screenY = Math.round(screen.screenY + y * viewport.dpr);
+  const serial = process.env.FOXIESDECK_ANDROID_DEVICE_SERIAL ?? "emulator-5554";
+  execFileSync("adb", ["-s", serial, "shell", "input", "tap", String(screenX), String(screenY)], {
+    windowsHide: true,
+    stdio: "pipe",
   });
-  await new Promise((resolve) => setTimeout(resolve, 80));
-  await session.send("Input.dispatchTouchEvent", {
-    type: "touchEnd",
-    touchPoints: [],
-  });
-  await new Promise((resolve) => setTimeout(resolve, 80));
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  return { screenX, screenY };
 }
 const envDirectory = path.resolve(process.env.FOXIESDECK_ENV_DIR ?? path.resolve(root, "..", "kartlarladil"));
 const publicEnv = loadEnv("production", envDirectory, "NEXT_PUBLIC_");
@@ -715,53 +722,50 @@ try {
     await drawTarget.waitFor({ state: "visible", timeout: 20_000 });
     const drawTargetBox = await drawTarget.boundingBox();
     if (!drawTargetBox) throw new Error("Draw-card control has no visible Android WebView touch target.");
-    const touchSession = await context.newCDPSession(page);
     let overlayOpened = false;
     let overlayClosed = false;
+    let openTouchPoint = null;
+    let closeTouchPoint = null;
     let closeTouchDispatched = false;
-    try {
-      await touchSession.send("Input.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
-      await dispatchCdpTouchTap(
-        touchSession,
-        drawTargetBox.x + drawTargetBox.width / 2,
-        drawTargetBox.y + drawTargetBox.height / 2,
-      );
-      const drawOverlay = page.locator('[data-tutorial-layer="draw-cards"]');
-      overlayOpened = await drawOverlay.waitFor({ state: "visible", timeout: 10_000 })
-        .then(() => true)
-        .catch(() => false);
-      if (overlayOpened) {
-        const closeButton = drawOverlay.locator("button[data-mobile-back-close]");
-        const closeBox = await closeButton.boundingBox();
-        if (closeBox) {
-          await dispatchCdpTouchTap(
-            touchSession,
-            closeBox.x + closeBox.width / 2,
-            closeBox.y + closeBox.height / 2,
-          );
-          closeTouchDispatched = true;
-          overlayClosed = await drawOverlay.waitFor({ state: "hidden", timeout: 10_000 })
-            .then(() => true)
-            .catch(() => false);
-        }
+    openTouchPoint = await dispatchAndroidTouchTap(
+      page,
+      drawTargetBox.x + drawTargetBox.width / 2,
+      drawTargetBox.y + drawTargetBox.height / 2,
+    );
+    const drawOverlay = page.locator('[data-tutorial-layer="draw-cards"]');
+    overlayOpened = await drawOverlay.waitFor({ state: "visible", timeout: 10_000 })
+      .then(() => true)
+      .catch(() => false);
+    if (overlayOpened) {
+      const closeButton = drawOverlay.locator("button[data-mobile-back-close]");
+      const closeBox = await closeButton.boundingBox();
+      if (closeBox) {
+        closeTouchPoint = await dispatchAndroidTouchTap(
+          page,
+          closeBox.x + closeBox.width / 2,
+          closeBox.y + closeBox.height / 2,
+        );
+        closeTouchDispatched = true;
+        overlayClosed = await drawOverlay.waitFor({ state: "hidden", timeout: 10_000 })
+          .then(() => true)
+          .catch(() => false);
       }
-    } finally {
-      await touchSession.send("Input.setTouchEmulationEnabled", { enabled: false }).catch(() => undefined);
-      await touchSession.detach().catch(() => undefined);
     }
     await page.screenshot({ path: screenshotPath, fullPage: false });
     report = {
       mode: "android-webview-local-vite-with-synthetic-auth-and-mocked-backend",
       focusedSurface: requestedSurfaceTest,
-      interactionMethod: "CDP Input.dispatchTouchEvent touchStart/touchEnd; automated touch injection, not manual physical-device validation",
+      interactionMethod: "adb shell input tap through Android InputManager; automated emulator touch injection, not manual physical-device validation",
       route: await page.evaluate(() => `${location.pathname}${location.search}`),
       viewport: await page.evaluate(() => ({ width: innerWidth, height: innerHeight, devicePixelRatio })),
       landingVisible,
       authenticatedAccountMenuVisible,
       drawTargetVisible: true,
-      touchInputDispatched: true,
+      touchInputDispatched: openTouchPoint !== null,
+      openTouchPoint,
       drawOverlayOpened: overlayOpened,
       closeTouchDispatched,
+      closeTouchPoint,
       drawOverlayClosedByTouch: overlayClosed,
       pageErrors,
       screenshotPath: path.relative(root, screenshotPath),
