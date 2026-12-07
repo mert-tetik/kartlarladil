@@ -4,6 +4,8 @@ import { NextRequest } from "next/server";
 const imageTranslationPost = vi.hoisted(() => vi.fn(async () => Response.json({ success: true, data: { totalCount: 3 } })));
 const nativeAuthPost = vi.hoisted(() => vi.fn(async () => Response.json({ nextPath: "/" })));
 const nativeProfilePost = vi.hoisted(() => vi.fn(async () => Response.json({ status: "success" })));
+const analyticsEventsPost = vi.hoisted(() => vi.fn(async () => Response.json({ status: "accepted" }, { status: 202 })));
+const analyticsSessionsPost = vi.hoisted(() => vi.fn(async () => Response.json({ status: "accepted" }, { status: 202 })));
 
 vi.mock("@/app/api/native-entry/image-translations/route", () => ({
   POST: imageTranslationPost,
@@ -15,6 +17,14 @@ vi.mock("@/app/api/native-auth/route", () => ({
 
 vi.mock("@/app/api/native-entry/profile/route", () => ({
   POST: nativeProfilePost,
+}));
+
+vi.mock("@/app/api/analytics/events/route", () => ({
+  POST: analyticsEventsPost,
+}));
+
+vi.mock("@/app/api/analytics/sessions/route", () => ({
+  POST: analyticsSessionsPost,
 }));
 
 import { POST } from "./route";
@@ -71,5 +81,37 @@ describe("mobile v1 API dispatcher", () => {
     expect(response.headers.get("X-FoxiesDeck-API-Version")).toBe("1");
     expect(response.headers.get("Cache-Control")).toBe("no-store, private");
     expect(await response.json()).toEqual({ status: "success" });
+  });
+
+  it("dispatches Vite analytics events through the versioned endpoint to the shared handler", async () => {
+    const request = new NextRequest("https://www.foxiesdeck.com/api/mobile/v1/analytics/events", {
+      method: "POST",
+      body: JSON.stringify({ event_name: "app_opened", properties: { platform: "twa" } }),
+    });
+    const response = await POST(request, {
+      params: Promise.resolve({ path: ["analytics", "events"] }),
+    });
+
+    expect(analyticsEventsPost).toHaveBeenCalledOnce();
+    expect(analyticsEventsPost).toHaveBeenCalledWith(request);
+    expect(response.status).toBe(202);
+    expect(response.headers.get("X-FoxiesDeck-API-Version")).toBe("1");
+    expect(response.headers.get("Cache-Control")).toBe("no-store, private");
+  });
+
+  it("dispatches Vite session telemetry through the versioned endpoint to the shared handler", async () => {
+    const request = new NextRequest("https://www.foxiesdeck.com/api/mobile/v1/analytics/sessions", {
+      method: "POST",
+      body: JSON.stringify({ action: "start", session_id: "test-session", platform: "twa" }),
+    });
+    const response = await POST(request, {
+      params: Promise.resolve({ path: ["analytics", "sessions"] }),
+    });
+
+    expect(analyticsSessionsPost).toHaveBeenCalledOnce();
+    expect(analyticsSessionsPost).toHaveBeenCalledWith(request);
+    expect(response.status).toBe(202);
+    expect(response.headers.get("X-FoxiesDeck-API-Version")).toBe("1");
+    expect(response.headers.get("Cache-Control")).toBe("no-store, private");
   });
 });
