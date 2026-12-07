@@ -1,10 +1,13 @@
 import { useEffect, useLayoutEffect } from "react";
-import { hasPersistedSupabaseAuth } from "./auth-session-storage";
 import { notifyNativeCapability } from "@/lib/native-capability-bridge";
 
 declare global {
   interface Window {
-    __foxiesDeckVitePocMilestones?: Array<{ name: string; javascriptElapsedMs: number }>;
+    __foxiesDeckVitePocMilestones?: Array<{
+      name: string;
+      javascriptElapsedMs: number;
+      documentElapsedMs: number;
+    }>;
     __foxiesDeckVitePocReport?: (name: string) => void;
     __foxiesDeckVitePocReactProfiles?: Array<{
       id: string;
@@ -54,14 +57,15 @@ if (typeof PerformanceObserver !== "undefined") {
 }
 
 export function reportPocMilestone(name: string) {
-  const javascriptElapsedMs = Math.max(0, Math.round(performance.now() - JAVASCRIPT_BOOT_AT));
+  const documentElapsedMs = Math.max(0, Math.round(performance.now()));
+  const javascriptElapsedMs = Math.max(0, Math.round(documentElapsedMs - JAVASCRIPT_BOOT_AT));
   if (IS_DIAGNOSTIC_PROFILE) {
     const markerName = `foxies:${name}`;
     performance.mark(markerName);
     if (typeof console.timeStamp === "function") console.timeStamp(markerName);
   }
   window.__foxiesDeckVitePocMilestones ??= [];
-  window.__foxiesDeckVitePocMilestones.push({ name, javascriptElapsedMs });
+  window.__foxiesDeckVitePocMilestones.push({ name, javascriptElapsedMs, documentElapsedMs });
   window.__foxiesDeckVitePocReport = reportPocMilestone;
 
   notifyNativeCapability("loading", "reportVitePocMilestone", name, javascriptElapsedMs);
@@ -142,7 +146,6 @@ export function VitePocReadinessProbe() {
     let firstFrame = 0;
     let secondFrame = 0;
     let retryTimer = 0;
-    let observer: MutationObserver;
 
     const isPainted = (element: HTMLElement) => {
       const rect = element.getBoundingClientRect();
@@ -199,8 +202,8 @@ export function VitePocReadinessProbe() {
       });
     };
 
+    const observer = new MutationObserver(schedulePaintConfirmation);
     schedulePaintConfirmation();
-    observer = new MutationObserver(schedulePaintConfirmation);
     observer.observe(document.documentElement, { childList: true, subtree: true, attributes: true });
     retryTimer = window.setInterval(schedulePaintConfirmation, 100);
     const timeout = window.setTimeout(() => {
