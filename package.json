@@ -8,6 +8,7 @@
     "dev": "next dev --turbopack",
     "dev:vite:poc": "vite --config vite.poc.config.ts",
     "build:vite:poc": "vite build --config vite.poc.config.ts",
+    "test:vite:dev-assets": "node scripts/test-vite-dev-assets.mjs",
     "build:android:vite-migration-debug": "node scripts/build-vite-migration-debug-apk.mjs",
     "test:android:vite-native-bridge": "node scripts/test-vite-native-capability-bridge.mjs",
     "check:android-route-coverage": "node scripts/check-android-route-coverage.mjs",

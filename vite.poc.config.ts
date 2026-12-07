@@ -21,12 +21,15 @@ if (!viteOutputRelativePath || viteOutputRelativePath.startsWith("..") || path.i
   throw new Error("Vite output must be a dedicated directory inside the repository.");
 }
 
-function bundledSuperWaterFontPlugin(): Plugin {
+function bundledSuperWaterFontPlugin(command: "build" | "serve"): Plugin {
   const fontPath = path.join(publicRoot, "fonts", "super-water.ttf");
 
   return {
     name: "vite-poc-bundled-super-water-font",
     buildStart() {
+      // Vite serves this file directly from the repository public-asset
+      // middleware in dev; emitFile is only available in build mode.
+      if (command !== "build") return;
       this.emitFile({
         type: "asset",
         fileName: "fonts/super-water.ttf",
@@ -36,16 +39,35 @@ function bundledSuperWaterFontPlugin(): Plugin {
   };
 }
 
-function bundledPushServiceWorkerPlugin(): Plugin {
+function bundledPushServiceWorkerPlugin(command: "build" | "serve"): Plugin {
   const workerPath = path.join(repositoryRoot, "worker", "index.js");
 
   return {
     name: "vite-poc-bundled-push-service-worker",
     buildStart() {
+      if (command !== "build") return;
       this.emitFile({
         type: "asset",
         fileName: "push-service-worker.js",
         source: fs.readFileSync(workerPath),
+      });
+    },
+    configureServer(server) {
+      server.middlewares.use((request, response, next) => {
+        if (
+          command !== "serve"
+          || request.method !== "GET"
+          || !request.url
+          || request.url.split("?", 1)[0] !== `${viteBasePath}push-service-worker.js`
+        ) {
+          return next();
+        }
+
+        response.statusCode = 200;
+        response.setHeader("Content-Type", "text/javascript; charset=utf-8");
+        response.setHeader("Cache-Control", "no-store");
+        response.setHeader("Service-Worker-Allowed", viteBasePath);
+        fs.createReadStream(workerPath).pipe(response);
       });
     },
   };
@@ -526,8 +548,8 @@ export default defineConfig(({ mode, command }) => {
           return null;
         },
       },
-      bundledSuperWaterFontPlugin(),
-      bundledPushServiceWorkerPlugin(),
+      bundledSuperWaterFontPlugin(command),
+      bundledPushServiceWorkerPlugin(command),
       serveRepositoryPublicAssets(),
       preserveRootPublicStylesheetUrls(),
       quizWorkerCatalogAssetPlugin(command),
