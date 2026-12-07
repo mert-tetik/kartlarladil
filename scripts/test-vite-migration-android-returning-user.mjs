@@ -161,6 +161,11 @@ let storageSnapshot;
 let previousCookie;
 let originalViewport;
 let report;
+const pageErrors = [];
+const browserConsoleErrors = [];
+const failedRequests = [];
+const apiPaths = [];
+let profileRequestMocked = false;
 try {
   let context;
   let page;
@@ -190,10 +195,7 @@ try {
       .map((key) => [key, localStorage.getItem(key)]),
   ));
 
-  const pageErrors = [];
-  const apiPaths = [];
   const routeTransitions = [`${new URL(page.url()).pathname}${new URL(page.url()).search}`];
-  let profileRequestMocked = false;
   let gemCardRemovalMutation = null;
   let customCardGenerationRequest = null;
   let customCardCreationRequest = null;
@@ -205,6 +207,19 @@ try {
   let inventoryAddMutation = null;
   let inventoryBatchMutation = null;
   page.on("pageerror", (error) => pageErrors.push({ message: error.message, stack: error.stack ?? null }));
+  page.on("console", (message) => {
+    if (message.type() === "error") browserConsoleErrors.push(message.text().slice(0, 300));
+  });
+  page.on("requestfailed", (request) => {
+    try {
+      failedRequests.push({
+        path: new URL(request.url()).pathname,
+        error: request.failure()?.errorText ?? "unknown",
+      });
+    } catch {
+      failedRequests.push({ path: "[invalid-url]", error: "unknown" });
+    }
+  });
   page.on("framenavigated", (frame) => {
     if (frame !== page.mainFrame()) return;
     const url = new URL(frame.url());
@@ -337,6 +352,8 @@ try {
           data: {
             cards: syntheticInventory,
             attempts: syntheticAttempts,
+            addedCardIds: [],
+            remainingCardIds: [],
             ...(batchResult ?? {}),
           },
         };
@@ -567,27 +584,28 @@ try {
     }
   });
 
-  if (launchIsolatedBrowser) {
-    await page.goto(appUrl, { waitUntil: "domcontentloaded", timeout: 25_000 });
-  }
   await context.addCookies([{
     name: cookieName,
     value: cookieValue,
-    url: appUrl,
+    domain: new URL(appOrigin).hostname,
+    path: "/",
     httpOnly: false,
     secure: new URL(appOrigin).protocol === "https:",
     sameSite: "Lax",
   }]);
-  await page.evaluate(({ cacheKey, cacheValue }) => {
+  const seedSyntheticStorage = ({ cacheKey, cacheValue }) => {
     localStorage.setItem(cacheKey, cacheValue);
     localStorage.setItem("foxiesdeck:locale", "en");
     // The emulator may retain a guest's previous landing-language selection.
     // This synthetic profile owns a German card, so align the test selection.
     localStorage.setItem("foxiesdeck:landing-card-language", "de");
-  }, {
+  };
+  const syntheticStorage = {
     cacheKey: profileCacheKey,
     cacheValue: profileCache,
-  });
+  };
+  if (launchIsolatedBrowser) await page.addInitScript(seedSyntheticStorage, syntheticStorage);
+  else await page.evaluate(seedSyntheticStorage, syntheticStorage);
   await page.goto(appUrl, { waitUntil: "domcontentloaded", timeout: 25_000 });
   await page.locator("[data-mobile-landing-dashboard]").waitFor({ state: "visible", timeout: 30_000 });
   const accountButton = page.locator('button[aria-haspopup="menu"]');
@@ -955,7 +973,7 @@ try {
             return button instanceof HTMLButtonElement && !button.disabled;
           }, undefined, { timeout: 10_000 });
           await resultMessageContinue.click({ timeout: 5_000 });
-          await resultMessage.waitFor({ state: "hidden", timeout: 10_000 });
+          await page.locator("[data-result-finished-title]").waitFor({ state: "visible", timeout: 10_000 });
           learnFlow.resultMessageContinued = true;
         }
 
@@ -1359,7 +1377,7 @@ try {
       && url.pathname === "/api/mobile/v1/cards/offline-create"
       && response.request().method() === "POST";
   }, { timeout: 20_000 }).then((response) => ({ response }), (error) => ({ error }));
-  await offlineRetryCard.locator("button").click();
+  await offlineRetryCard.locator("button[aria-busy]").click();
   const firstOfflineCreateResult = await firstOfflineCreateResponse;
   if ("error" in firstOfflineCreateResult) throw firstOfflineCreateResult.error;
   const firstOfflineCreate = firstOfflineCreateResult.response;
@@ -1396,7 +1414,7 @@ try {
       && url.pathname === "/api/mobile/v1/cards/offline-create"
       && response.request().method() === "POST";
   }, { timeout: 20_000 }).then((response) => ({ response }), (error) => ({ error }));
-  await offlineRetryCard.locator("button").click();
+  await offlineRetryCard.locator("button[aria-busy]").click();
   const secondOfflineCreateResult = await secondOfflineCreateResponse;
   if ("error" in secondOfflineCreateResult) throw secondOfflineCreateResult.error;
   const secondOfflineCreate = secondOfflineCreateResult.response;
@@ -1510,9 +1528,11 @@ try {
       && learnFlow.quizCompletionVisible
       && learnFlow.quizResultStage === "summary"
       && Boolean(learnFlow.questionType)
-      && Boolean(await page.evaluate(() => Array.from(document.scripts)
-        .map((script) => script.src)
-        .some((src) => new URL(src, location.href).pathname.startsWith("/_vite-poc/assets/index-")))),
+      && Boolean(await page.evaluate((isolatedDevServer) => Array.from(document.scripts)
+        .map((script) => new URL(script.src, location.href).pathname)
+        .some((pathname) => isolatedDevServer
+          ? pathname.endsWith("/main.tsx")
+          : pathname.startsWith("/_vite-poc/assets/index-")), launchIsolatedBrowser)),
   };
 } catch (error) {
   const failureDiagnostics = await testPage?.evaluate(() => {
@@ -1557,6 +1577,10 @@ try {
       syntheticEmailVisible: document.body.innerText.includes("android-returning-user@example.invalid"),
       syntheticDisplayNameVisible: document.body.innerText.includes("Foxy Android Test"),
       authCookiePresent: document.cookie.split(";").some((part) => part.trim().startsWith("sb-")),
+      authCookieNames: document.cookie.split(";")
+        .map((part) => part.trim().split("=", 1)[0] ?? "")
+        .filter((name) => name.startsWith("sb-")),
+      authStorageKeyNames: Object.keys(localStorage).filter((key) => key.startsWith("sb-")),
       profileCaches,
       entryScripts: Array.from(document.scripts)
         .map((script) => script.src)
@@ -1567,6 +1591,15 @@ try {
       bodyTextSample: document.body.innerText.replace(/\s+/g, " ").trim().slice(0, 500),
     };
   }).catch(() => null);
+  if (failureDiagnostics) {
+    Object.assign(failureDiagnostics, {
+      pageErrors,
+      browserConsoleErrors,
+      failedRequests,
+      mockedProfileRequestObserved: profileRequestMocked,
+      apiPaths: [...new Set(apiPaths)].sort(),
+    });
+  }
   await testPage?.screenshot({ path: screenshotPath, fullPage: false }).catch(() => undefined);
   report = {
     mode: launchIsolatedBrowser
