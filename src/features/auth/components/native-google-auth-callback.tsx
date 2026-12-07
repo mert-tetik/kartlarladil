@@ -6,7 +6,7 @@ import { clearGoogleAuthPending, markGoogleAuthPending } from "@/features/auth/g
 import { getSafeNextPath } from "@/features/auth/auth-redirects";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { useT } from "@/i18n/locale-provider";
-import { notifyNativeCapability } from "@/lib/native-capability-bridge";
+import { hasLegacyNativeCapability, notifyNativeCapability } from "@/lib/native-capability-bridge";
 
 export const NATIVE_GOOGLE_AUTH_CALLBACK_EVENT = "foxiesdeck:native-google-auth-callback";
 export const NATIVE_GOOGLE_AUTH_CALLBACK_QUEUE_KEY = "__foxiesdeckNativeGoogleAuthQueue";
@@ -56,6 +56,10 @@ function getCallbackKey(payload: NativeGoogleAuthCallbackPayload) {
 }
 
 function reportNativeAuthError(message: string): boolean {
+  // The Vite shell has no legacy native-entry view to display this error.
+  // Let its React auth gateway handle failures instead of treating the
+  // generic async capability channel's successful post as UI confirmation.
+  if (!hasLegacyNativeCapability("entry")) return false;
   return notifyNativeCapability("entry", "reportAuthError", message);
 }
 

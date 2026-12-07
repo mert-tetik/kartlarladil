@@ -96,6 +96,11 @@ export function hasNativeCapability(capability: NativeCapability): boolean {
   return getChannel() !== null || getLegacyBridge(capability) !== undefined;
 }
 
+/** True only for the pre-WebMessageListener JavaScript-interface bridge. */
+export function hasLegacyNativeCapability(capability: NativeCapability): boolean {
+  return getLegacyBridge(capability) !== undefined;
+}
+
 function postRequest(capability: NativeCapability, method: string, args: unknown[], id: string) {
   const channel = getChannel();
   if (!channel) return false;
