@@ -221,8 +221,25 @@ describe("reproducible Android Firebase bootstrap", () => {
     expect(capabilitiesBridgeSource).toContain("isMainFrame");
     expect(capabilitiesBridgeSource).toContain('"www.foxiesdeck.com"');
     expect(capabilitiesBridgeSource).toContain('"foxiesdeck.com"');
+    expect(capabilitiesBridgeSource).toContain('"https".equalsIgnoreCase(scheme)');
+    expect(capabilitiesBridgeSource).toContain("!isMainFrame");
     expect(capabilitiesBridgeSource).toContain("isVerifiedPackagedViteDocument");
     expect(capabilitiesBridgeSource).toContain("MAX_MESSAGE_CHARS = 128_000");
+    expect(capabilitiesBridgeSource).toContain("args.length() > 8");
+    expect(capabilitiesBridgeSource).toContain("new ArrayBlockingQueue<>(32)");
+    expect(capabilitiesBridgeSource).toContain("new ThreadPoolExecutor.AbortPolicy()");
+    expect(capabilitiesBridgeSource).toContain("replyProxy.postMessage(response.toString())");
+    const dispatchStart = launcherActivitySource.indexOf("private Object dispatchViteNativeCapability(");
+    const dispatchEnd = launcherActivitySource.indexOf("private static void requireArgCount(", dispatchStart);
+    const dispatcherSource = launcherActivitySource.slice(dispatchStart, dispatchEnd);
+    expect(dispatchStart).toBeGreaterThanOrEqual(0);
+    expect(dispatchEnd).toBeGreaterThan(dispatchStart);
+    expect(dispatcherSource).toContain('startupPreflight && (!"loading".equals(capability)');
+    expect(dispatcherSource).toContain('case "loading":');
+    expect(dispatcherSource).toContain('case "entry":');
+    expect(dispatcherSource).toContain('case "speech":');
+    expect(dispatcherSource).toContain('case "vibration":');
+    expect(dispatcherSource).toMatch(/default:\s*throw new IllegalArgumentException\("Unsupported native capability\."\)/u);
 
     const ttsBridgeSource = fs.readFileSync(
       path.join(PROJECT_ROOT, "scripts", "android-template", "NativeTextToSpeechBridge.java"),
