@@ -67,6 +67,34 @@ async function dispatchAndroidTouchTap(page, x, y) {
   await new Promise((resolve) => setTimeout(resolve, 150));
   return { screenX, screenY };
 }
+function summarizeCpuProfile(profile) {
+  const nodesById = new Map(profile.nodes.map((node) => [node.id, node]));
+  const frameSamples = new Map();
+  for (const [index, nodeId] of profile.samples.entries()) {
+    const frame = nodesById.get(nodeId)?.callFrame;
+    if (!frame) continue;
+    const key = `${frame.url}:${frame.lineNumber}:${frame.columnNumber}:${frame.functionName}`;
+    const current = frameSamples.get(key) ?? {
+      functionName: frame.functionName || "(anonymous)",
+      url: frame.url,
+      lineNumber: frame.lineNumber + 1,
+      columnNumber: frame.columnNumber + 1,
+      sampleCount: 0,
+      selfSampledMs: 0,
+    };
+    current.sampleCount += 1;
+    current.selfSampledMs += (profile.timeDeltas?.[index] ?? 0) / 1_000;
+    frameSamples.set(key, current);
+  }
+  return {
+    sampleCount: profile.samples.length,
+    sampledDurationMs: Math.round((profile.endTime - profile.startTime) / 1_000),
+    topSelfSampledFrames: [...frameSamples.values()]
+      .sort((left, right) => right.selfSampledMs - left.selfSampledMs)
+      .slice(0, 30)
+      .map((frame) => ({ ...frame, selfSampledMs: Math.round(frame.selfSampledMs * 10) / 10 })),
+  };
+}
 const envDirectory = path.resolve(process.env.FOXIESDECK_ENV_DIR ?? path.resolve(root, "..", "kartlarladil"));
 const publicEnv = loadEnv("production", envDirectory, "NEXT_PUBLIC_");
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL ?? publicEnv.NEXT_PUBLIC_SUPABASE_URL;
@@ -209,6 +237,8 @@ let landingWaitStrategy = null;
 let landingNavigationTiming = null;
 let landingReadinessMilestones = [];
 let slowConnectionPromptDiagnostics = null;
+let landingCpuProfileSummary = null;
+let landingProfilerSession = null;
 let report;
 const pageErrors = [];
 const browserConsoleErrors = [];
@@ -556,6 +586,24 @@ try {
         body = { status: "success", message: "", data: { card: inventoryCard, vocabularyCard } };
       } else if (url.pathname.endsWith("/custom-cards")) {
         body = { status: "success", message: "", data: [] };
+      } else if (url.pathname === "/api/mobile/v1/missions" && route.request().method() === "GET") {
+        body = {
+          status: "success",
+          missions: [{
+            missionId: "add_cards_1",
+            progress: 0,
+            status: "locked",
+            claimedAt: null,
+            requirement: 5,
+            definition: {
+              id: "add_cards_1",
+              index: 0,
+              type: "add_cards",
+              requirement: 5,
+              reward: { kind: "chest", tier: "wood" },
+            },
+          }],
+        };
       } else if (url.pathname.endsWith("/subscription")) {
         body = {
           status: "success",
@@ -769,6 +817,13 @@ try {
   };
   if (launchIsolatedBrowser) await page.addInitScript(seedSyntheticStorage, syntheticStorage);
   else await page.evaluate(seedSyntheticStorage, syntheticStorage);
+  if (requestedSurfaceTest === "landing-readiness-only"
+    && process.env.FOXIESDECK_CAPTURE_LANDING_CPU_PROFILE === "1") {
+    landingProfilerSession = await context.newCDPSession(page);
+    await landingProfilerSession.send("Profiler.enable");
+    await landingProfilerSession.send("Profiler.setSamplingInterval", { interval: 1_000 });
+    await landingProfilerSession.send("Profiler.start");
+  }
   const landingNavigationStartedAt = Date.now();
   await page.goto(appUrl, { waitUntil: "commit", timeout: 25_000 });
   landingWaitStrategy = "native-landing-ready signal + painted dashboard + painted account action";
@@ -807,8 +862,21 @@ try {
   });
   landingNavigationTiming = landingStartupMetrics.navigationTiming;
   landingReadinessMilestones = landingStartupMetrics.readinessMilestones;
+  if (landingProfilerSession) {
+    try {
+      const { profile } = await landingProfilerSession.send("Profiler.stop");
+      landingCpuProfileSummary = summarizeCpuProfile(profile);
+    } catch (profileError) {
+      landingCpuProfileSummary = {
+        error: profileError instanceof Error ? profileError.message : String(profileError),
+      };
+    }
+    await landingProfilerSession.send("Profiler.disable").catch(() => undefined);
+    await landingProfilerSession.detach().catch(() => undefined);
+    landingProfilerSession = null;
+  }
   if (requestedSurfaceTest === "landing-readiness-only") {
-    const landingReadinessTrace = await page.evaluate(() => {
+    const landingReadinessTrace = await page.evaluate((cpuProfileSummary) => {
       const dashboard = document.querySelector("[data-mobile-landing-dashboard]");
       const dashboardRect = dashboard?.getBoundingClientRect();
       const dashboardStyle = dashboard ? getComputedStyle(dashboard) : null;
@@ -842,6 +910,7 @@ try {
         readinessEvents,
         screenInteractiveState,
         reactProfiles: window.__foxiesDeckVitePocReactProfiles ?? [],
+        cpuProfile: cpuProfileSummary,
         longTasks,
         resourceSummary: {
           count: resources.length,
@@ -850,7 +919,7 @@ try {
             .slice(0, 20),
         },
       };
-    });
+    }, landingCpuProfileSummary);
     await page.screenshot({ path: screenshotPath, fullPage: false });
     report = {
       mode: "android-webview-local-vite-with-synthetic-auth-and-mocked-backend",
@@ -1069,6 +1138,41 @@ try {
     const opened = interactionOutcome === "missions"
       && await sheet.waitFor({ state: "visible", timeout: 15_000 }).then(() => true).catch(() => false);
     const missionTouchTrace = await page.evaluate(() => window.__foxiesDeckMissionsTouchTrace ?? []);
+    const missionCard = page.locator('[data-mission-card="add_cards_1"]');
+    const missionDataLoaded = opened
+      && await missionCard.waitFor({ state: "visible", timeout: 10_000 }).then(() => true).catch(() => false);
+    let missionDetailsOpened = false;
+    let missionDetailsClosedByTouch = false;
+    let missionCardTouchPoint = null;
+    let missionDetailsCloseTouchPoint = null;
+    if (missionDataLoaded) {
+      const missionCardBox = await missionCard.boundingBox();
+      if (missionCardBox) {
+        missionCardTouchPoint = await dispatchAndroidTouchTap(
+          page,
+          missionCardBox.x + missionCardBox.width / 2,
+          missionCardBox.y + missionCardBox.height / 2,
+        );
+        const detailsOverlay = page.locator("[data-mission-details-overlay]");
+        missionDetailsOpened = await detailsOverlay.waitFor({ state: "visible", timeout: 15_000 })
+          .then(() => true)
+          .catch(() => false);
+        if (missionDetailsOpened) {
+          const closeDetails = detailsOverlay.locator('button[aria-label="Close"]');
+          const closeDetailsBox = await closeDetails.boundingBox();
+          if (closeDetailsBox) {
+            missionDetailsCloseTouchPoint = await dispatchAndroidTouchTap(
+              page,
+              closeDetailsBox.x + closeDetailsBox.width / 2,
+              closeDetailsBox.y + closeDetailsBox.height / 2,
+            );
+            missionDetailsClosedByTouch = await detailsOverlay.waitFor({ state: "hidden", timeout: 15_000 })
+              .then(() => true)
+              .catch(() => false);
+          }
+        }
+      }
+    }
     let closeTouchPoint = null;
     let closedByTouch = false;
     let screenshotCaptured = false;
@@ -1097,7 +1201,7 @@ try {
     report = {
       mode: "android-webview-local-vite-with-synthetic-auth-and-mocked-backend",
       focusedSurface: requestedSurfaceTest,
-      classification: "focused Missions panel shell open/close; mission data/actions/reward claim are not tested",
+      classification: "isolated Missions list/details touch test with synthetic mission data; reward claim and live server behavior remain untested",
       interactionMethod: "adb shell input tap through Android InputManager; DOM used only to locate controls and observe state",
       route: await page.evaluate(() => `${location.pathname}${location.search}`),
       landingVisible,
@@ -1114,6 +1218,11 @@ try {
       missionTouchTrace,
       interactionOutcome,
       opened,
+      missionDataLoaded,
+      missionCardTouchPoint,
+      missionDetailsOpened,
+      missionDetailsClosedByTouch,
+      missionDetailsCloseTouchPoint,
       closeTouchPoint,
       closedByTouch,
       screenshotCaptured,
@@ -1122,7 +1231,8 @@ try {
       apiPaths,
       apiResponses,
       failedRequests,
-      pass: landingVisible && !alreadyOpen && opened && closedByTouch
+      pass: landingVisible && !alreadyOpen && opened && missionDataLoaded
+        && missionDetailsOpened && missionDetailsClosedByTouch && closedByTouch
         && missionTouchTrace.some((event) => event.type === "click") && pageErrors.length === 0,
     };
   } else if (requestedSurfaceTest === "theme-picker-touch") {
@@ -2854,6 +2964,7 @@ try {
 } finally {
   if (browser) {
     try {
+      await landingProfilerSession?.detach().catch(() => undefined);
       const page = browser.contexts()[0]?.pages().find((item) => isViteAppUrl(item.url()));
       const context = testContext ?? browser.contexts()[0];
       let cleanupPage = testPage && !testPage.isClosed() ? testPage : page ?? context?.pages().find((item) => {
