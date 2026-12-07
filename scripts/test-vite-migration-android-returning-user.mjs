@@ -990,11 +990,11 @@ try {
     };
   } else {
   const accountButton = page.locator('button[aria-haspopup="menu"]');
-  await accountButton.first().waitFor({ state: "visible", timeout: 5_000 });
   const skipAccountMenuSetup = [
     "account-menu-touch",
     "missions-panel-touch",
     "pricing-details-touch",
+    "theme-picker-touch",
     "profile-picture-picker-touch",
     "account-settings-touch",
     "landing-language-selection-touch",
@@ -1002,6 +1002,7 @@ try {
     "games-launch-touch",
   ].includes(requestedSurfaceTest ?? "");
   if (!skipAccountMenuSetup) {
+    await accountButton.first().waitFor({ state: "visible", timeout: 5_000 });
     await accountButton.first().click();
     await page.getByText(email, { exact: true }).waitFor({ state: "visible", timeout: 10_000 });
     await page.screenshot({ path: screenshotPath, fullPage: false });
@@ -1012,7 +1013,7 @@ try {
     : await page.getByText(email, { exact: true }).isVisible();
   originalViewport = await page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight }));
   let setupAccountMenuClosedByTouch = false;
-  if (requestedSurfaceTest && requestedSurfaceTest !== "account-menu-touch"
+  if (requestedSurfaceTest && !skipAccountMenuSetup && requestedSurfaceTest !== "account-menu-touch"
     && await accountButton.first().getAttribute("aria-expanded") === "true") {
     const closeBox = await accountButton.first().boundingBox();
     if (closeBox) {
@@ -1044,11 +1045,25 @@ try {
     const pricingRouteReached = await page.waitForURL((url) => url.pathname === "/_vite-poc/pricing", { timeout: 20_000 })
       .then(() => true)
       .catch(() => false);
-    const pricingPage = page.locator("[data-pricing-mobile-view]");
-    const pricingPageVisible = pricingRouteReached && await pricingPage.waitFor({ state: "visible", timeout: 15_000 })
+    const pricingPages = page.locator("[data-pricing-mobile-view]");
+    const pricingPageDiagnostics = await pricingPages.evaluateAll((elements) => elements.map((element) => {
+      const rect = element.getBoundingClientRect();
+      const style = getComputedStyle(element);
+      return {
+        tagName: element.tagName,
+        rect: rect.toJSON(),
+        display: style.display,
+        visibility: style.visibility,
+        opacity: style.opacity,
+        ariaHidden: element.getAttribute("aria-hidden"),
+        hasClientRects: element.getClientRects().length > 0,
+      };
+    }));
+    const visiblePricingPage = pricingPages.filter({ visible: true }).first();
+    const pricingPageVisible = pricingRouteReached && await visiblePricingPage.waitFor({ state: "visible", timeout: 15_000 })
       .then(() => true)
       .catch(() => false);
-    const checkoutCta = page.locator('[data-pricing-mobile-view] button').filter({ hasText: /subscribe|free|month/i }).last();
+    const checkoutCta = visiblePricingPage.locator("a, button").filter({ hasText: /subscribe|free|month/i }).last();
     await checkoutCta.waitFor({ state: "visible", timeout: 10_000 });
     const checkoutBox = await checkoutCta.boundingBox();
     if (!checkoutBox) throw new Error("Pricing checkout-details CTA has no visible Android touch target.");
@@ -1104,6 +1119,7 @@ try {
       pricingNavigationTouch,
       pricingRouteReached,
       pricingPageVisible,
+      pricingPageDiagnostics,
       checkoutCtaTouch: ctaTouchTrace,
       checkoutDetailsTouch,
       detailsOpened,
@@ -1510,15 +1526,46 @@ try {
       .catch(() => false);
     let closeTouchPoint = null;
     let closedByTouch = false;
+    let closeButtonHitTest = null;
+    let closeTouchTrace = [];
     if (opened) {
       const closeButton = sheet.locator("button[data-mobile-back-close]");
+      await page.waitForFunction(() => new Promise((resolve) => {
+        const close = document.querySelector('[data-mobile-bottom-sheet][aria-hidden="false"][aria-label="Themes"] button[data-mobile-back-close]');
+        const panel = close?.closest("[data-mobile-bottom-sheet-panel]");
+        if (!close || !panel) return resolve(false);
+        const first = close.getBoundingClientRect();
+        const firstTop = panel.getBoundingClientRect().top;
+        requestAnimationFrame(() => {
+          const second = close.getBoundingClientRect();
+          const secondTop = panel.getBoundingClientRect().top;
+          const stable = Math.abs(first.x - second.x) < 0.5
+            && Math.abs(first.y - second.y) < 0.5
+            && Math.abs(firstTop - secondTop) < 0.5;
+          resolve(stable && second.width > 0 && second.height > 0 && second.y >= 0 && second.bottom <= innerHeight);
+        });
+      }), undefined, { timeout: 10_000 }).catch(() => undefined);
       const closeBox = await closeButton.boundingBox();
       if (closeBox) {
+        closeButtonHitTest = await closeButton.evaluate((element) => {
+          window.__foxiesDeckThemeCloseTouchTrace = [];
+          for (const type of ["pointerdown", "pointerup", "click"]) {
+            element.addEventListener(type, () => window.__foxiesDeckThemeCloseTouchTrace.push(type), { capture: true });
+          }
+          const rect = element.getBoundingClientRect();
+          const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+          return {
+            rect: rect.toJSON(),
+            hitTag: hit?.tagName ?? null,
+            hitIsCloseButton: hit === element || element.contains(hit),
+          };
+        });
         closeTouchPoint = await dispatchAndroidTouchTap(
           page,
           closeBox.x + closeBox.width / 2,
           closeBox.y + closeBox.height / 2,
         );
+        closeTouchTrace = await page.evaluate(() => window.__foxiesDeckThemeCloseTouchTrace ?? []);
         closedByTouch = await sheet.waitFor({ state: "hidden", timeout: 10_000 })
           .then(() => true)
           .catch(() => false);
@@ -1532,15 +1579,19 @@ try {
       route: await page.evaluate(() => `${location.pathname}${location.search}`),
       landingVisible,
       authenticatedAccountMenuVisible,
-      setupAccountMenuClosedByTouch,
+      accountMenuSetupSatisfied: requestedSurfaceTest === "theme-picker-touch" || setupAccountMenuClosedByTouch,
       triggerHitTest,
       openTouchPoint,
       interactionDiagnostics,
       opened,
+      closeButtonHitTest,
       closeTouchPoint,
+      closeTouchTrace,
       closedByTouch,
       pageErrors,
-      pass: landingVisible && setupAccountMenuClosedByTouch && opened && closedByTouch && pageErrors.length === 0,
+      pass: landingVisible && (requestedSurfaceTest === "theme-picker-touch" || setupAccountMenuClosedByTouch)
+        && opened && closeButtonHitTest?.hitIsCloseButton === true
+        && closeTouchTrace.includes("click") && closedByTouch && pageErrors.length === 0,
     };
   } else if (requestedSurfaceTest === "landing-language-touch") {
     const trigger = page.locator("[data-mobile-landing-card-language]");
