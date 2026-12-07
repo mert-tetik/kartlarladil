@@ -579,6 +579,7 @@ export default defineConfig(({ mode, command }) => {
         { find: "@/components/twa-analytics-provider", replacement: path.join(localAppRoot, "compat/telemetry.tsx") },
         { find: "@/components/native-loading-cards-bridge", replacement: path.join(localAppRoot, "compat/telemetry.tsx") },
         { find: "@/components/performance-diagnostics-provider", replacement: path.join(localAppRoot, "compat/telemetry.tsx") },
+        { find: "@/lib/analytics-events", replacement: path.join(localAppRoot, "compat/analytics-events.ts") },
         { find: "@/lib/supabase/admin", replacement: path.join(localAppRoot, "compat/server-boundary.ts") },
         { find: "@/lib/supabase/server", replacement: path.join(localAppRoot, "compat/server-boundary.ts") },
         { find: "@/features/inventory/cloud-actions", replacement: path.join(localAppRoot, "compat/inventory-actions.ts") },

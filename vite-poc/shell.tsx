@@ -12,6 +12,8 @@ import { NativeGoogleAuthCallback } from "@/features/auth/components/native-goog
 import { OfflineRouteOverlay } from "@/app/offline/offline-route-overlay";
 import { SubscriptionProvider } from "@/features/subscriptions/subscription-client";
 import { LocaleProvider } from "@/i18n/locale-provider";
+import { AnalyticsSessionTracker } from "@/components/analytics-session-tracker";
+import { TwaAnalyticsProvider } from "@/components/twa-analytics-provider";
 import type { LocaleCode } from "@/types/domain";
 import { recordVitePocReactProfile, VitePocReadinessProbe } from "./readiness-probe";
 
@@ -37,29 +39,32 @@ export function VitePocAppShell({
         <MobileBackNavigation />
         <MobileViewportController />
         <GlobalTapVibration />
-        <Profiler id="AuthSessionProvider.subtree" onRender={recordVitePocReactProfile}>
-          <AuthSessionProvider user={null} initialSessionReady={initialSessionReady}>
-            <Profiler id="SubscriptionProvider.subtree" onRender={recordVitePocReactProfile}>
-              <SubscriptionProvider>
-                <Profiler id="ThemeProvider.subtree" onRender={recordVitePocReactProfile}>
-                  <ThemeProvider initialTheme={initialTheme}>
-                    <Profiler id="RouteTransitionProvider.subtree" onRender={recordVitePocReactProfile}>
-                      <RouteTransitionProvider>
-                        <Profiler id="MobileAuthGateway" onRender={recordVitePocReactProfile}>
-                        {showAuthGateway ? <MobileAuthGateway countryCode={onboardingCountryCode} /> : null}
-                        </Profiler>
-                        <NativeGoogleAuthCallback />
-                        <OfflineRouteOverlay />
-                        <VitePocReadinessProbe />
-                        {children}
-                      </RouteTransitionProvider>
-                    </Profiler>
-                  </ThemeProvider>
-                </Profiler>
-              </SubscriptionProvider>
-            </Profiler>
-          </AuthSessionProvider>
-        </Profiler>
+        <TwaAnalyticsProvider>
+          <Profiler id="AuthSessionProvider.subtree" onRender={recordVitePocReactProfile}>
+            <AuthSessionProvider user={null} initialSessionReady={initialSessionReady}>
+              <AnalyticsSessionTracker />
+              <Profiler id="SubscriptionProvider.subtree" onRender={recordVitePocReactProfile}>
+                <SubscriptionProvider>
+                  <Profiler id="ThemeProvider.subtree" onRender={recordVitePocReactProfile}>
+                    <ThemeProvider initialTheme={initialTheme}>
+                      <Profiler id="RouteTransitionProvider.subtree" onRender={recordVitePocReactProfile}>
+                        <RouteTransitionProvider>
+                          <Profiler id="MobileAuthGateway" onRender={recordVitePocReactProfile}>
+                            {showAuthGateway ? <MobileAuthGateway countryCode={onboardingCountryCode} /> : null}
+                          </Profiler>
+                          <NativeGoogleAuthCallback />
+                          <OfflineRouteOverlay />
+                          <VitePocReadinessProbe />
+                          {children}
+                        </RouteTransitionProvider>
+                      </Profiler>
+                    </ThemeProvider>
+                  </Profiler>
+                </SubscriptionProvider>
+              </Profiler>
+            </AuthSessionProvider>
+          </Profiler>
+        </TwaAnalyticsProvider>
       </AppMessageProvider>
     </LocaleProvider>
   );

@@ -422,3 +422,9 @@ Both guest and synthetic-authenticated critical-resource budgets have passed in 
 
 - `mobile-back-navigation.test.tsx` and the Vite router-path tests passed (`2` files, `9/9` tests). Covered priority order (topmost closeable surface, auth-back, navbar override, non-root route to Home, root returns control to Android) plus mapping local `/_vite-poc/` URLs to React Router paths while retaining query/hash.
 - These are jsdom/router-helper tests only. Android system-back callback wiring, actual touch/overlay stack behavior, and emulator navigation history were not exercised; no interaction surface was accepted.
+
+### Vite analytics parity (2026-12-08)
+
+- Source comparison found the Vite compatibility module was returning `null` for both authenticated session tracking and TWA route analytics. The Vite shell now mounts the same user-session behavior and route-level `fd_app_open`, `fd_screen_view`, and engagement-pulse events. Analytics event beacons and session requests use the existing `/api/mobile/v1/analytics/*` endpoints; the native `foxiesdeck://event` path is retained for Firebase/Meta bridge events.
+- Focused Vitest passed (`2` files, `5/5` tests), covering mobile API paths, once-only event deduplication, fetch fallback, authenticated-session gating, attribution, and route-change screen events. `npm run typecheck` passed. Vite dev-server transforms confirmed both the shell provider aliases and shared feature analytics imports resolve to the compatibility modules. These are mocked/client-module checks; no real analytics was sent and no Supabase row, Firebase event, Meta event, APK, or emulator state was changed.
+- This restores analytics behavior in the Vite shell but does not accept analytics or any other user-facing surface; the interaction catalog remains `51 pending / 10 excluded`. Live API/native receiver behavior and Android touch/lifecycle delivery remain to be tested.
