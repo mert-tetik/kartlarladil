@@ -183,6 +183,7 @@ let learnFlowDiagnostics = null;
 let originalViewport;
 let landingReadyMs = null;
 let landingNavigationTiming = null;
+let landingReadinessMilestones = [];
 let report;
 const pageErrors = [];
 const browserConsoleErrors = [];
@@ -671,15 +672,19 @@ try {
   await page.goto(appUrl, { waitUntil: "commit", timeout: 25_000 });
   await page.locator("[data-mobile-landing-dashboard]").waitFor({ state: "visible", timeout: 30_000 });
   landingReadyMs = Date.now() - landingNavigationStartedAt;
-  landingNavigationTiming = await page.evaluate(() => {
+  const landingStartupMetrics = await page.evaluate(() => {
     const entry = performance.getEntriesByType("navigation")[0];
-    if (!entry) return null;
     return {
-      domInteractiveMs: Math.round(entry.domInteractive),
-      domContentLoadedMs: Math.round(entry.domContentLoadedEventEnd),
-      loadEventMs: Math.round(entry.loadEventEnd),
+      navigationTiming: entry ? {
+        domInteractiveMs: Math.round(entry.domInteractive),
+        domContentLoadedMs: Math.round(entry.domContentLoadedEventEnd),
+        loadEventMs: Math.round(entry.loadEventEnd),
+      } : null,
+      readinessMilestones: window.__foxiesDeckVitePocMilestones ?? [],
     };
   });
+  landingNavigationTiming = landingStartupMetrics.navigationTiming;
+  landingReadinessMilestones = landingStartupMetrics.readinessMilestones;
   const accountButton = page.locator('button[aria-haspopup="menu"]');
   await accountButton.first().waitFor({ state: "visible", timeout: 10_000 });
   await accountButton.first().click();
@@ -1631,6 +1636,7 @@ try {
     routeTestViewport: originalViewport,
     landingReadyMs,
     landingNavigationTiming,
+    landingReadinessMilestones,
     landingVisible,
     authenticatedAccountMenuVisible,
     viteEntryScriptUrl: await page.evaluate(() => Array.from(document.scripts)
@@ -1826,6 +1832,9 @@ try {
       apiPaths: [...new Set(apiPaths)].sort(),
       partialLearnFlow: learnFlowDiagnostics,
       quizTelemetry,
+      landingReadinessMilestones: await testPage?.evaluate(
+        () => window.__foxiesDeckVitePocMilestones ?? [],
+      ).catch(() => landingReadinessMilestones),
     });
   }
   await testPage?.screenshot({ path: screenshotPath, fullPage: false }).catch(() => undefined);
@@ -1839,6 +1848,7 @@ try {
     error: error instanceof Error ? error.message : String(error),
     landingReadyMs,
     landingNavigationTiming,
+    landingReadinessMilestones,
     failureDiagnostics,
   };
 } finally {
