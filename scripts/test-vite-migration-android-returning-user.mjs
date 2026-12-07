@@ -11,6 +11,32 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const cdpUrl = process.env.FOXIESDECK_ANDROID_CDP_URL ?? "http://127.0.0.1:9223";
 const launchIsolatedBrowser = process.env.FOXIESDECK_TEST_BROWSER === "launch";
 const requestedSurfaceTest = process.env.FOXIESDECK_ANDROID_TEST_SURFACE ?? null;
+const supportedFocusedSurfaceTests = new Set([
+  "landing-readiness-only",
+  "pricing-details-touch",
+  "missions-panel-touch",
+  "profile-picture-picker-touch",
+  "account-settings-touch",
+  "theme-picker-touch",
+  "landing-language-touch",
+  "landing-language-selection-touch",
+  "account-menu-touch",
+  "draw-overlay-touch",
+  "card-center-touch",
+  "landing-overlays-touch",
+  "mobile-main-nav-touch",
+  "games-launch-touch",
+  "landing-card-sheets-touch",
+  "image-translate-touch",
+]);
+if (requestedSurfaceTest && !supportedFocusedSurfaceTests.has(requestedSurfaceTest)) {
+  throw new Error(`Unknown focused Android surface test: ${requestedSurfaceTest}`);
+}
+if (!requestedSurfaceTest && process.env.FOXIESDECK_ANDROID_ALLOW_FULL_RETURNING_USER !== "1") {
+  throw new Error(
+    "Refusing to run the comprehensive returning-user scenario implicitly. Set FOXIESDECK_ANDROID_TEST_SURFACE to a supported isolated surface, or explicitly opt in with FOXIESDECK_ANDROID_ALLOW_FULL_RETURNING_USER=1.",
+  );
+}
 const reportPath = path.resolve(process.env.FOXIESDECK_ANDROID_QUIZ_REPORT
   ?? path.join(root, ".android-migration-artifacts", "vite-android-returning-user-quiz-smoke.json"));
 const screenshotPath = path.resolve(process.env.FOXIESDECK_ANDROID_QUIZ_SCREENSHOT
@@ -228,6 +254,7 @@ let testPage;
 let storageSnapshot;
 let sessionStorageSnapshot = {};
 let previousCookies = [];
+let previousAppCookies = [];
 let authCookieDomains = [];
 let learnFlowDiagnostics = null;
 let originalViewport;
@@ -249,6 +276,43 @@ const apiResponses = [];
 let profileRequestMocked = false;
 let profilePictureUpdateRequest = null;
 const profilePreferenceUpdateRequests = [];
+
+function normalizeAppCookies(cookies) {
+  return cookies
+    .map(({ name, value, domain, path, httpOnly, secure, sameSite }) => ({
+      name,
+      value,
+      domain,
+      path,
+      httpOnly,
+      secure,
+      sameSite,
+    }))
+    .sort((left, right) => `${left.domain}${left.path}${left.name}`.localeCompare(
+      `${right.domain}${right.path}${right.name}`,
+    ));
+}
+
+async function restoreAppCookies(context) {
+  const previousByIdentity = new Map(previousAppCookies.map((cookie) => [
+    `${cookie.domain}\n${cookie.path}\n${cookie.name}`,
+    JSON.stringify(normalizeAppCookies([cookie])[0]),
+  ]));
+
+  for (const cookie of await context.cookies(appUrl)) {
+    const identity = `${cookie.domain}\n${cookie.path}\n${cookie.name}`;
+    const previous = previousByIdentity.get(identity);
+    const current = JSON.stringify(normalizeAppCookies([cookie])[0]);
+    if (previous === current) continue;
+    await context.clearCookies({ name: cookie.name, domain: cookie.domain, path: cookie.path });
+  }
+
+  if (previousAppCookies.length > 0) await context.addCookies(previousAppCookies);
+  const restored = await context.cookies(appUrl);
+  return JSON.stringify(normalizeAppCookies(restored))
+    === JSON.stringify(normalizeAppCookies(previousAppCookies));
+}
+
 try {
   let context;
   let page;
@@ -271,6 +335,7 @@ try {
   testPage = page;
 
   const cookies = await context.cookies(appUrl);
+  previousAppCookies = cookies;
   previousCookies = cookies.filter((item) => item.name === cookieName);
   storageSnapshot = launchIsolatedBrowser ? {} : await page.evaluate(() => Object.fromEntries(
     Array.from({ length: localStorage.length }, (_, index) => localStorage.key(index))
@@ -3596,10 +3661,7 @@ try {
           return { storageRestored, sessionStorageRestored, syntheticRowsRemoved };
         }, { priorStorage: storageSnapshot ?? {}, priorSessionStorage: sessionStorageSnapshot ?? {}, profileId: userId }).catch(() => null);
 
-        for (const domain of authCookieDomains) {
-          await context.clearCookies({ name: cookieName, domain }).catch(() => undefined);
-        }
-        if (previousCookies.length > 0) await context.addCookies(previousCookies);
+        const cookiesRestoredBeforeReload = await restoreAppCookies(context).catch(() => false);
         await cleanupPage.goto(appUrl, { waitUntil: "domcontentloaded", timeout: 25_000 }).catch(() => undefined);
         await cleanupPage.waitForFunction(() => Boolean(document.querySelector("#root")?.childElementCount), undefined, {
           timeout: 15_000,
@@ -3645,30 +3707,19 @@ try {
         }));
         const finalStorageRestored = finalStorageState.localStorageRestored;
         await cleanupPage.unrouteAll({ behavior: "wait" }).catch(() => undefined);
-        for (const domain of authCookieDomains) {
-          await context.clearCookies({ name: cookieName, domain }).catch(() => undefined);
-        }
-        if (previousCookies.length > 0) await context.addCookies(previousCookies);
-        const normalizeAuthCookies = (items) => items
-          .filter((cookie) => cookie.name === cookieName)
-          .map(({ name, value, domain, path, httpOnly, secure, sameSite }) => ({
-            name, value, domain, path, httpOnly, secure, sameSite,
-          }))
-          .sort((left, right) => `${left.domain}${left.path}${left.value}`.localeCompare(`${right.domain}${right.path}${right.value}`));
-        const remainingCookies = await context.cookies(appUrl);
-        const cookieRestored = JSON.stringify(normalizeAuthCookies(remainingCookies))
-          === JSON.stringify(normalizeAuthCookies(previousCookies));
+        const cookieRestored = await restoreAppCookies(context).catch(() => false);
         report = {
           ...report,
           cleanup: {
             ...(cleanupResult ?? { storageRestored: false, syntheticRowsRemoved: false }),
             storageRestoredAfterReload: finalStorageRestored,
             sessionStorageRestoredAfterReload: finalStorageState.sessionStorageRestored,
+            cookiesRestoredBeforeReload,
             cookieRestored,
           },
           pass: Boolean(report?.pass && cleanupResult?.storageRestored && cleanupResult?.sessionStorageRestored
             && cleanupResult?.syntheticRowsRemoved && finalStorageRestored
-            && finalStorageState.sessionStorageRestored && cookieRestored),
+            && finalStorageState.sessionStorageRestored && cookiesRestoredBeforeReload && cookieRestored),
         };
       }
     } finally {

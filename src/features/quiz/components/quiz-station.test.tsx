@@ -505,11 +505,14 @@ describe("ResultView star rating", () => {
 
     const correctIcon = document.querySelector('[data-result-card="correct"] svg');
     const incorrectIcon = document.querySelector('[data-result-card="incorrect"] svg');
-    const learnedIcon = document.querySelector('[data-result-card="learned"] svg');
+    const learnedIcon = document.querySelector<HTMLElement>(
+      '[data-result-card="learned"] [aria-hidden="true"]',
+    );
 
     expect(correctIcon).toHaveClass("size-8", "stroke-[3.5]");
     expect(incorrectIcon).toHaveClass("size-8", "stroke-[3.5]");
-    expect(learnedIcon).toHaveClass("size-8", "fill-current");
+    expect(learnedIcon).toHaveClass("size-8", "bg-[#fbbf24]");
+    expect(learnedIcon?.style.maskImage).toContain("/quiz/result-learned-trophy.webp");
   });
 
   it("uses the result tone on the menu close bar", () => {
@@ -1381,7 +1384,7 @@ describe("QuizStation streak celebration", () => {
       cloudError: "",
     });
 
-    renderQuizStation();
+    renderQuizStation("tr", undefined, "active", undefined, "classic", 6);
     fireEvent.click(screen.getByRole("button", { name: /English|Ä°ngilizce/i }));
 
     await waitFor(() => {
@@ -1433,7 +1436,7 @@ describe("QuizStation streak celebration", () => {
       cloudError: "",
     });
 
-    renderQuizStation();
+    renderQuizStation("tr", undefined, "active", undefined, "classic", 6);
     fireEvent.click(screen.getByRole("button", { name: /English|Ä°ngilizce/i }));
 
     await waitFor(() => {
@@ -1494,7 +1497,7 @@ describe("QuizStation rank-up flow", () => {
       cloudError: "",
     });
 
-    renderQuizStation();
+    renderQuizStation("tr", undefined, "active", undefined, "classic", 2);
     fireEvent.click(screen.getByRole("button", { name: /English|Ä°ngilizce/i }));
     await waitFor(() => {
       expect(document.querySelector('[data-quiz-card-term="' + englishCards[0]!.term + '"]')).toBeInTheDocument();
@@ -2620,12 +2623,13 @@ describe("QuizStation sound feedback", () => {
   });
 
   it("shows the subscription restriction when the server rejects exhausted free AI quota", async () => {
-    const fetchSpy = vi.fn(() =>
-      Promise.resolve({
+    const fetchSpy = vi.fn((input: RequestInfo | URL) => {
+      void input;
+      return Promise.resolve({
         status: 429,
         json: () => Promise.resolve({ errorCode: "ai_daily_limit" }),
-      }),
-    );
+      });
+    });
     vi.stubGlobal("fetch", fetchSpy as unknown as typeof fetch);
 
     useInventoryStore.setState({
@@ -2646,7 +2650,10 @@ describe("QuizStation sound feedback", () => {
     fireEvent.keyDown(input, { key: "Enter" });
 
     await waitFor(() => expect(screen.getByRole("dialog")).toBeVisible());
-    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    const validationCalls = fetchSpy.mock.calls.filter(([input]) =>
+      String(input) === "/api/quiz/validate-answer",
+    );
+    expect(validationCalls).toHaveLength(1);
     expect(playSoundEffect).not.toHaveBeenCalledWith("incorrect");
   });
 });

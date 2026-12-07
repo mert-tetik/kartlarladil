@@ -46,6 +46,7 @@ try {
   await waitForCdp();
   process.env.FOXIESDECK_ANDROID_CDP_URL = `http://127.0.0.1:${debugPort}`;
   process.env.FOXIESDECK_ANDROID_TEST_ORIGIN = origin;
+  process.env.FOXIESDECK_ANDROID_ALLOW_FULL_RETURNING_USER = "1";
   process.env.FOXIESDECK_ANDROID_QUIZ_REPORT ??= path.join(root, ".android-migration-artifacts", "v19-browser-quiz-smoke.json");
   process.env.FOXIESDECK_ANDROID_QUIZ_SCREENSHOT ??= path.join(root, ".android-migration-artifacts", "v19-browser-quiz-smoke.png");
   await import("./test-vite-migration-android-returning-user.mjs");
