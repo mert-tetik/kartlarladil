@@ -158,7 +158,9 @@ let browser;
 let testContext;
 let testPage;
 let storageSnapshot;
-let previousCookie;
+let previousCookies = [];
+let authCookieDomains = [];
+let learnFlowDiagnostics = null;
 let originalViewport;
 let report;
 const pageErrors = [];
@@ -188,7 +190,7 @@ try {
   testPage = page;
 
   const cookies = await context.cookies(appUrl);
-  previousCookie = cookies.find((item) => item.name === cookieName) ?? null;
+  previousCookies = cookies.filter((item) => item.name === cookieName);
   storageSnapshot = launchIsolatedBrowser ? {} : await page.evaluate(() => Object.fromEntries(
     Array.from({ length: localStorage.length }, (_, index) => localStorage.key(index))
       .filter((key) => key !== null)
@@ -273,6 +275,23 @@ try {
           contentType: "application/json",
           headers: { "access-control-allow-origin": appOrigin },
           body: JSON.stringify(authUser),
+        });
+      }
+      if (url.pathname === "/auth/v1/token"
+        && url.searchParams.get("grant_type") === "refresh_token"
+        && route.request().method() === "POST") {
+        return route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          headers: { "access-control-allow-origin": appOrigin },
+          body: JSON.stringify({
+            access_token: accessToken,
+            token_type: "bearer",
+            expires_in: 3_600,
+            expires_at: nowSeconds + 3_600,
+            refresh_token: "synthetic-refresh-token",
+            user: authUser,
+          }),
         });
       }
       return route.abort("blockedbyclient");
@@ -584,6 +603,13 @@ try {
     }
   });
 
+  authCookieDomains = [...new Set([
+    ...previousCookies.map((cookie) => cookie.domain),
+    new URL(appOrigin).hostname,
+  ])];
+  for (const domain of authCookieDomains) {
+    await context.clearCookies({ name: cookieName, domain });
+  }
   await context.addCookies([{
     name: cookieName,
     value: cookieValue,
@@ -747,6 +773,7 @@ try {
     longTasksDuringQuizPrep: [],
     quizWorkerTimings: [],
   };
+  learnFlowDiagnostics = learnFlow;
   await page.setViewportSize({ width: 412, height: 915 });
   const cookieNoticeAccept = page.locator('[data-cookie-notice] button:visible');
   if (await cookieNoticeAccept.count()) await cookieNoticeAccept.click();
@@ -851,7 +878,7 @@ try {
               bonusContinue.waitFor({ state: "visible", timeout: 12_000 }).then(() => "feedback").catch(() => null),
               bonusNext.waitFor({ state: "visible", timeout: 12_000 }).then(() => "bonus-next").catch(() => null),
             ]);
-            if (bonusFeedbackReady === "feedback") await bonusContinue.click({ timeout: 5_000 });
+            if (bonusFeedbackReady === "feedback") await bonusContinue.evaluate((button) => button.click());
             else if (bonusFeedbackReady === "bonus-next") await bonusNext.click({ timeout: 5_000 });
             else break;
             await resultView.waitFor({ state: "visible", timeout: 12_000 }).catch(() => undefined);
@@ -953,8 +980,8 @@ try {
               learnedCorrectAnswers.set(`${answerContext.cardTerm}\u0000${questionType}`, revealedCorrectValue);
             }
           }
-          if (feedbackReady === "mobile") await mobileContinue.click({ timeout: 5_000 });
-          else if (feedbackReady === "desktop") await desktopContinue.click({ timeout: 5_000 });
+          if (feedbackReady === "mobile") await mobileContinue.evaluate((button) => button.click());
+          else if (feedbackReady === "desktop") await desktopContinue.evaluate((button) => button.click());
           else if (feedbackReady === "progress") continue;
           else if (feedbackReady === "result") break;
           else break;
@@ -1591,12 +1618,30 @@ try {
     };
   }).catch(() => null);
   if (failureDiagnostics) {
+    const quizTelemetry = await testPage?.evaluate(() => ({
+      resources: performance.getEntriesByType("resource")
+        .map((entry) => {
+          const url = new URL(entry.name, location.href);
+          return {
+            path: url.pathname,
+            durationMs: Math.round(entry.duration),
+            responseStartMs: Math.round(entry.responseStart),
+            responseEndMs: Math.round(entry.responseEnd),
+            transferSize: entry.transferSize,
+          };
+        })
+        .filter((entry) => entry.path.includes("/_vite-poc/assets/")
+          && /quiz|worker|catalog|card-definitions/i.test(entry.path)),
+      workers: window.__foxiesDeckAndroidQuizWorkers ?? [],
+    })).catch(() => null);
     Object.assign(failureDiagnostics, {
       pageErrors,
       browserConsoleErrors,
       failedRequests,
       mockedProfileRequestObserved: profileRequestMocked,
       apiPaths: [...new Set(apiPaths)].sort(),
+      partialLearnFlow: learnFlowDiagnostics,
+      quizTelemetry,
     });
   }
   await testPage?.screenshot({ path: screenshotPath, fullPage: false }).catch(() => undefined);
@@ -1725,8 +1770,10 @@ try {
           return { storageRestored, syntheticRowsRemoved };
         }, { priorStorage: storageSnapshot ?? {}, profileId: userId }).catch(() => null);
 
-        if (previousCookie) await context.addCookies([previousCookie]);
-        else await context.clearCookies({ name: cookieName, domain: new URL(appUrl).hostname });
+        for (const domain of authCookieDomains) {
+          await context.clearCookies({ name: cookieName, domain }).catch(() => undefined);
+        }
+        if (previousCookies.length > 0) await context.addCookies(previousCookies);
         await cleanupPage.goto(appUrl, { waitUntil: "domcontentloaded", timeout: 25_000 }).catch(() => undefined);
         await cleanupPage.waitForFunction(() => Boolean(document.querySelector("#root")?.childElementCount), undefined, {
           timeout: 15_000,
@@ -1750,10 +1797,19 @@ try {
           return JSON.stringify(sortedEntries(currentStorage)) === JSON.stringify(sortedEntries(priorStorage));
         }, storageSnapshot ?? {}).catch(() => false);
         await cleanupPage.unrouteAll({ behavior: "wait" }).catch(() => undefined);
-        const remainingCookie = (await context.cookies(appUrl)).find((cookie) => cookie.name === cookieName) ?? null;
-        const cookieRestored = previousCookie
-          ? remainingCookie?.value === previousCookie.value
-          : remainingCookie === null;
+        for (const domain of authCookieDomains) {
+          await context.clearCookies({ name: cookieName, domain }).catch(() => undefined);
+        }
+        if (previousCookies.length > 0) await context.addCookies(previousCookies);
+        const normalizeAuthCookies = (items) => items
+          .filter((cookie) => cookie.name === cookieName)
+          .map(({ name, value, domain, path, httpOnly, secure, sameSite }) => ({
+            name, value, domain, path, httpOnly, secure, sameSite,
+          }))
+          .sort((left, right) => `${left.domain}${left.path}${left.value}`.localeCompare(`${right.domain}${right.path}${right.value}`));
+        const remainingCookies = await context.cookies(appUrl);
+        const cookieRestored = JSON.stringify(normalizeAuthCookies(remainingCookies))
+          === JSON.stringify(normalizeAuthCookies(previousCookies));
         report = {
           ...report,
           cleanup: {

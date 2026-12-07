@@ -271,11 +271,20 @@ function loadTsModule(relativePath: string) {
 
 function quizWorkerCatalogAssetPlugin(): Plugin {
   let catalogManifestJson: string | undefined;
+  let catalogManifestPackagedJson: string | undefined;
   let catalogManifestAssetName: string | undefined;
   let catalogAssets = new Map<string, string>();
+  let catalogAssetsGzip = new Map<string, Buffer>();
 
   function getCatalogAssets() {
-    if (catalogManifestJson !== undefined) return { manifest: catalogManifestJson, files: catalogAssets };
+    if (catalogManifestJson !== undefined) {
+      return {
+        manifest: catalogManifestJson,
+        packagedManifest: catalogManifestPackagedJson!,
+        files: catalogAssets,
+        gzipFiles: catalogAssetsGzip,
+      };
+    }
     const { VOCABULARY_CARDS } = loadTsModule("src/data/cards.ts") as {
       VOCABULARY_CARDS: import("./src/types/domain").VocabularyCard[];
     };
@@ -305,6 +314,7 @@ function quizWorkerCatalogAssetPlugin(): Plugin {
 
     const payloads = createQuizWorkerCatalogAssets(VOCABULARY_CARDS, CARD_DEFINITIONS, LOCALE_CODES, LANGUAGE_CODES);
     const files = new Map<string, string>();
+    const gzipFiles = new Map<string, Buffer>();
     const urls: Record<string, string> = {};
     let totalRawBytes = 0;
     let totalGzipBytes = 0;
@@ -312,11 +322,13 @@ function quizWorkerCatalogAssetPlugin(): Plugin {
     function addAsset(kind: string, key: string, value: unknown) {
       const body = JSON.stringify(value);
       const rawBytes = Buffer.byteLength(body);
-      const compressedBytes = gzipSync(body).byteLength;
+      const compressedBody = gzipSync(body);
+      const compressedBytes = compressedBody.byteLength;
       const contentHash = createHash("sha256").update(body).digest("hex").slice(0, 16);
       const assetName = `assets/quiz-worker-catalog-${kind}-${key}-${contentHash}.json`;
       const assetUrl = `${viteBasePath}${assetName}`;
       files.set(assetName, body);
+      gzipFiles.set(`${assetName}.gz`, compressedBody);
       urls[`${kind}:${key}`] = assetUrl;
       totalRawBytes += rawBytes;
       totalGzipBytes += compressedBytes;
@@ -347,9 +359,23 @@ function quizWorkerCatalogAssetPlugin(): Plugin {
       },
     };
     catalogManifestJson = JSON.stringify(manifest);
-    const manifestHash = createHash("sha256").update(catalogManifestJson).digest("hex").slice(0, 16);
+    const packagedManifest = {
+      ...manifest,
+      assets: {
+        core: `${manifest.assets.core}.gz`,
+        translations: Object.fromEntries(Object.entries(manifest.assets.translations)
+          .map(([locale, url]) => [locale, `${url}.gz`])),
+        definitions: Object.fromEntries(Object.entries(manifest.assets.definitions)
+          .map(([locale, url]) => [locale, `${url}.gz`])),
+        examples: Object.fromEntries(Object.entries(manifest.assets.examples)
+          .map(([language, url]) => [language, `${url}.gz`])),
+      },
+    };
+    catalogManifestPackagedJson = JSON.stringify(packagedManifest);
+    const manifestHash = createHash("sha256").update(catalogManifestPackagedJson).digest("hex").slice(0, 16);
     catalogManifestAssetName = `assets/quiz-worker-catalog-manifest-${manifestHash}.json`;
     catalogAssets = files;
+    catalogAssetsGzip = gzipFiles;
     const manifestRawBytes = Buffer.byteLength(catalogManifestJson);
     totalRawBytes += manifestRawBytes;
     totalGzipBytes += gzipSync(catalogManifestJson).byteLength;
@@ -362,7 +388,12 @@ function quizWorkerCatalogAssetPlugin(): Plugin {
     console.info(`[vite-poc-quiz-catalog:translations] ${JSON.stringify(translationStats)}`);
     console.info(`[vite-poc-quiz-catalog:definitions] ${JSON.stringify(definitionStats)}`);
     console.info(`[vite-poc-quiz-catalog:examples] ${JSON.stringify(exampleStats)}`);
-    return { manifest: catalogManifestJson, files };
+    return {
+      manifest: catalogManifestJson,
+      packagedManifest: catalogManifestPackagedJson,
+      files,
+      gzipFiles,
+    };
   }
 
   const middleware = (
@@ -390,18 +421,46 @@ function quizWorkerCatalogAssetPlugin(): Plugin {
     response.end(body);
   };
 
+  const previewMiddleware = (
+    request: import("vite").Connect.IncomingMessage,
+    response: import("node:http").ServerResponse,
+    next: (error?: unknown) => void,
+  ) => {
+    if (request.method !== "GET" || !request.url) return next();
+
+    let pathname: string;
+    try {
+      pathname = new URL(request.url, "http://localhost").pathname;
+    } catch {
+      return next();
+    }
+    if (!pathname.startsWith(viteBasePath)) return next();
+    const relativePath = pathname.slice(viteBasePath.length);
+    const body = getCatalogAssets().gzipFiles.get(relativePath);
+    if (!body) return next();
+    response.statusCode = 200;
+    response.setHeader("Content-Type", "application/json; charset=utf-8");
+    response.setHeader("Content-Encoding", "gzip");
+    response.setHeader("Content-Length", body.byteLength);
+    response.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+    response.end(body);
+  };
+
   return {
     name: "vite-poc-packaged-quiz-worker-catalog",
     applyToEnvironment(environment) {
       return !environment.config.isWorker;
     },
     buildStart() {
-      const { manifest, files } = getCatalogAssets();
-      for (const [fileName, source] of files) this.emitFile({ type: "asset", fileName, source });
-      this.emitFile({ type: "asset", fileName: catalogManifestAssetName!, source: manifest });
+      const { packagedManifest, gzipFiles } = getCatalogAssets();
+      for (const [fileName, source] of gzipFiles) this.emitFile({ type: "asset", fileName, source });
+      this.emitFile({ type: "asset", fileName: catalogManifestAssetName!, source: packagedManifest });
     },
     configureServer(server) {
       server.middlewares.use(middleware);
+    },
+    configurePreviewServer(server) {
+      server.middlewares.use(previewMiddleware);
     },
     generateBundle(_options, bundle) {
       if (!catalogManifestAssetName) this.error("Quiz worker catalog manifest was not generated.");
