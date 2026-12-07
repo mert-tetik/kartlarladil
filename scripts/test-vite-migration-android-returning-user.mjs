@@ -198,13 +198,17 @@ let browser;
 let testContext;
 let testPage;
 let storageSnapshot;
+let sessionStorageSnapshot = {};
 let previousCookies = [];
 let authCookieDomains = [];
 let learnFlowDiagnostics = null;
 let originalViewport;
 let landingReadyMs = null;
+let landingReadyDocumentMs = null;
+let landingWaitStrategy = null;
 let landingNavigationTiming = null;
 let landingReadinessMilestones = [];
+let slowConnectionPromptDiagnostics = null;
 let report;
 const pageErrors = [];
 const browserConsoleErrors = [];
@@ -239,6 +243,11 @@ try {
     Array.from({ length: localStorage.length }, (_, index) => localStorage.key(index))
       .filter((key) => key !== null)
       .map((key) => [key, localStorage.getItem(key)]),
+  ));
+  sessionStorageSnapshot = launchIsolatedBrowser ? {} : await page.evaluate(() => Object.fromEntries(
+    Array.from({ length: sessionStorage.length }, (_, index) => sessionStorage.key(index))
+      .filter((key) => key !== null)
+      .map((key) => [key, sessionStorage.getItem(key)]),
   ));
 
   const routeTransitions = [`${new URL(page.url()).pathname}${new URL(page.url()).search}`];
@@ -762,8 +771,29 @@ try {
   else await page.evaluate(seedSyntheticStorage, syntheticStorage);
   const landingNavigationStartedAt = Date.now();
   await page.goto(appUrl, { waitUntil: "commit", timeout: 25_000 });
-  await page.locator("[data-mobile-landing-dashboard]").waitFor({ state: "visible", timeout: 30_000 });
+  landingWaitStrategy = "native-landing-ready signal + painted dashboard + painted account action";
+  await page.waitForFunction(() => {
+    const dashboard = document.querySelector("[data-mobile-landing-dashboard]");
+    const accountAction = document.querySelector('button[aria-haspopup="menu"]');
+    const isPainted = (element) => {
+      if (!(element instanceof HTMLElement)) return false;
+      const rect = element.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0 || rect.bottom <= 0 || rect.top >= innerHeight) return false;
+      for (let current = element; current; current = current.parentElement) {
+        const style = getComputedStyle(current);
+        if (style.display === "none" || style.visibility === "hidden"
+          || Number.parseFloat(style.opacity || "1") <= 0.01
+          || current.getAttribute("aria-hidden") === "true" || current.hasAttribute("inert")) return false;
+      }
+      return true;
+    };
+    return window.__foxiesDeckNativeLandingReady === true
+      && !document.querySelector("[data-mobile-auth-gateway]")
+      && isPainted(dashboard)
+      && isPainted(accountAction);
+  }, undefined, { timeout: 90_000, polling: 100 });
   landingReadyMs = Date.now() - landingNavigationStartedAt;
+  landingReadyDocumentMs = await page.evaluate(() => Math.round(performance.now()));
   const landingStartupMetrics = await page.evaluate(() => {
     const entry = performance.getEntriesByType("navigation")[0];
     return {
@@ -840,8 +870,9 @@ try {
     };
   } else {
   const accountButton = page.locator('button[aria-haspopup="menu"]');
-  await accountButton.first().waitFor({ state: "visible", timeout: 10_000 });
-  if (requestedSurfaceTest !== "account-menu-touch") {
+  await accountButton.first().waitFor({ state: "visible", timeout: 5_000 });
+  const skipAccountMenuSetup = ["account-menu-touch", "missions-panel-touch"].includes(requestedSurfaceTest ?? "");
+  if (!skipAccountMenuSetup) {
     await accountButton.first().click();
     await page.getByText(email, { exact: true }).waitFor({ state: "visible", timeout: 10_000 });
     await page.screenshot({ path: screenshotPath, fullPage: false });
@@ -871,7 +902,143 @@ try {
     await page.getByText(email, { exact: true }).waitFor({ state: "hidden", timeout: 5_000 }).catch(() => undefined);
   }
 
-  if (requestedSurfaceTest === "theme-picker-touch") {
+  if (requestedSurfaceTest === "missions-panel-touch") {
+    const landingReadinessSnapshot = await page.evaluate(() => ({
+      documentReadyState: document.readyState,
+      documentElapsedMs: Math.round(performance.now()),
+      nativeLandingReadySignal: window.__foxiesDeckNativeLandingReady === true,
+      authGatewayPresent: Boolean(document.querySelector("[data-mobile-auth-gateway]")),
+      screenInteractiveMilestone: (window.__foxiesDeckVitePocMilestones ?? [])
+        .find((item) => item?.name === "screen_interactive") ?? null,
+      milestones: window.__foxiesDeckVitePocMilestones ?? [],
+    }));
+    const slowConnectionPrompt = page.locator('[data-slow-connection-prompt="true"]');
+    const slowPromptShown = await slowConnectionPrompt.isVisible().catch(() => false);
+    slowConnectionPromptDiagnostics = {
+      shownAtReadiness: slowPromptShown,
+      appearedDuringMissionsInteraction: false,
+      dismissedByRealAndroidTouch: false,
+      touchPoints: [],
+    };
+    const dismissSlowConnectionPrompt = async () => {
+      if (!await slowConnectionPrompt.isVisible().catch(() => false)) return false;
+      slowConnectionPromptDiagnostics.appearedDuringMissionsInteraction ||= !slowPromptShown;
+      const continueButton = slowConnectionPrompt.locator("button").nth(1);
+      await continueButton.waitFor({ state: "visible", timeout: 5_000 });
+      const continueBox = await continueButton.boundingBox();
+      if (!continueBox) throw new Error("Slow-connection continue action has no visible Android touch target.");
+      const touchPoint = await dispatchAndroidTouchTap(
+        page,
+        continueBox.x + continueBox.width / 2,
+        continueBox.y + continueBox.height / 2,
+      );
+      slowConnectionPromptDiagnostics.touchPoints.push(touchPoint);
+      const dismissed = await slowConnectionPrompt.waitFor({ state: "hidden", timeout: 10_000 })
+        .then(() => true)
+        .catch(() => false);
+      slowConnectionPromptDiagnostics.dismissedByRealAndroidTouch ||= dismissed;
+      if (!dismissed) throw new Error("Slow-connection prompt remained visible after a real Android continue touch.");
+      return true;
+    };
+    if (slowPromptShown) await dismissSlowConnectionPrompt();
+    const trigger = page.locator("button:has([data-mobile-missions-icon])");
+    await trigger.waitFor({ state: "visible", timeout: 10_000 });
+    const triggerHitTest = await trigger.evaluate((element) => {
+      const rect = element.getBoundingClientRect();
+      const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+      window.__foxiesDeckMissionsTouchTrace = [];
+      if (!element.hasAttribute("data-missions-touch-traced")) {
+        element.setAttribute("data-missions-touch-traced", "true");
+        for (const type of ["pointerdown", "pointerup", "click"]) {
+          element.addEventListener(type, () => window.__foxiesDeckMissionsTouchTrace.push({ type, elapsedMs: Math.round(performance.now()) }), { capture: true });
+        }
+      }
+      return {
+        rect: rect.toJSON(),
+        hitTag: hit?.tagName ?? null,
+        hitClass: String(hit?.className ?? ""),
+        hitIsMissionsTrigger: hit === element || Boolean(hit?.closest("button") === element),
+      };
+    });
+
+    const sheet = page.locator('[data-mobile-bottom-sheet][aria-hidden="false"][aria-label="Missions"]');
+    const alreadyOpen = await sheet.isVisible().catch(() => false);
+    const missionTouchPoints = [];
+    const tapMissionsTrigger = async () => {
+      const box = await trigger.boundingBox();
+      if (!box) throw new Error("Missions trigger lost its visible Android touch target.");
+      missionTouchPoints.push(await dispatchAndroidTouchTap(page, box.x + box.width / 2, box.y + box.height / 2));
+      return page.waitForFunction(() => {
+        if (document.querySelector('[data-mobile-bottom-sheet][aria-hidden="false"][aria-label="Missions"]')) return "missions";
+        if (document.querySelector('[data-slow-connection-prompt="true"]')) return "slow-connection-prompt";
+        return null;
+      }, undefined, { timeout: 15_000, polling: 100 }).then((handle) => handle.jsonValue()).catch(() => null);
+    };
+    let interactionOutcome = alreadyOpen ? "missions" : await tapMissionsTrigger();
+    if (interactionOutcome === "slow-connection-prompt") {
+      await dismissSlowConnectionPrompt();
+      interactionOutcome = await tapMissionsTrigger();
+    }
+    const opened = interactionOutcome === "missions"
+      && await sheet.waitFor({ state: "visible", timeout: 15_000 }).then(() => true).catch(() => false);
+    const missionTouchTrace = await page.evaluate(() => window.__foxiesDeckMissionsTouchTrace ?? []);
+    let closeTouchPoint = null;
+    let closedByTouch = false;
+    let screenshotCaptured = false;
+    if (opened) {
+      screenshotCaptured = await page.screenshot({ path: screenshotPath, fullPage: false, timeout: 5_000 })
+        .then(() => true)
+        .catch(() => false);
+      const closeButton = sheet.locator("button[data-mobile-back-close]").first();
+      const closeBox = await closeButton.boundingBox();
+      if (closeBox) {
+        closeTouchPoint = await dispatchAndroidTouchTap(
+          page,
+          closeBox.x + closeBox.width / 2,
+          closeBox.y + closeBox.height / 2,
+        );
+        closedByTouch = await sheet.waitFor({ state: "hidden", timeout: 15_000 })
+          .then(() => true)
+          .catch(() => false);
+      }
+    }
+    if (!opened) {
+      screenshotCaptured = await page.screenshot({ path: screenshotPath, fullPage: false, timeout: 5_000 })
+        .then(() => true)
+        .catch(() => false);
+    }
+    report = {
+      mode: "android-webview-local-vite-with-synthetic-auth-and-mocked-backend",
+      focusedSurface: requestedSurfaceTest,
+      classification: "focused Missions panel shell open/close; mission data/actions/reward claim are not tested",
+      interactionMethod: "adb shell input tap through Android InputManager; DOM used only to locate controls and observe state",
+      route: await page.evaluate(() => `${location.pathname}${location.search}`),
+      landingVisible,
+      landingReadyMs,
+      landingReadyDocumentMs,
+      landingWaitStrategy,
+      landingNavigationTiming,
+      landingReadinessSnapshot,
+      slowConnectionPrompt: slowConnectionPromptDiagnostics,
+      accountMenuUsedAsSetup: false,
+      alreadyOpen,
+      triggerHitTest,
+      missionTouchPoints,
+      missionTouchTrace,
+      interactionOutcome,
+      opened,
+      closeTouchPoint,
+      closedByTouch,
+      screenshotCaptured,
+      pageErrors,
+      screenshotPath: path.relative(root, screenshotPath),
+      apiPaths,
+      apiResponses,
+      failedRequests,
+      pass: landingVisible && !alreadyOpen && opened && closedByTouch
+        && missionTouchTrace.some((event) => event.type === "click") && pageErrors.length === 0,
+    };
+  } else if (requestedSurfaceTest === "theme-picker-touch") {
     const trigger = page.locator('button[aria-label="Themes"]');
     await trigger.waitFor({ state: "visible", timeout: 10_000 });
     const triggerBox = await trigger.boundingBox();
@@ -2454,6 +2621,27 @@ try {
         devicePixelRatio: window.devicePixelRatio,
       },
       landingVisible: Boolean(document.querySelector("[data-mobile-landing-dashboard]")),
+      readinessDiagnostics: (() => {
+        const navigation = performance.getEntriesByType("navigation")[0];
+        const dashboard = document.querySelector("[data-mobile-landing-dashboard]");
+        const accountAction = document.querySelector('button[aria-haspopup="menu"]');
+        const metrics = (element) => {
+          if (!element) return null;
+          const rect = element.getBoundingClientRect();
+          const style = getComputedStyle(element);
+          return { display: style.display, visibility: style.visibility, opacity: style.opacity, rect: rect.toJSON() };
+        };
+        return {
+          documentReadyState: document.readyState,
+          documentElapsedMs: Math.round(performance.now()),
+          domInteractiveMs: navigation ? Math.round(navigation.domInteractive) : null,
+          domContentLoadedMs: navigation ? Math.round(navigation.domContentLoadedEventEnd) : null,
+          nativeLandingReadySignal: window.__foxiesDeckNativeLandingReady === true,
+          authGatewayPresent: Boolean(document.querySelector("[data-mobile-auth-gateway]")),
+          dashboard: metrics(dashboard),
+          accountAction: metrics(accountAction),
+        };
+      })(),
       dashboardLayout: (() => {
         const element = document.querySelector("[data-mobile-landing-dashboard]");
         if (!element) return null;
@@ -2569,6 +2757,9 @@ try {
     pass: false,
     error: error instanceof Error ? error.message : String(error),
     landingReadyMs,
+    landingReadyDocumentMs,
+    landingWaitStrategy,
+    slowConnectionPrompt: slowConnectionPromptDiagnostics,
     landingNavigationTiming,
     landingReadinessMilestones,
     failureDiagnostics,
@@ -2598,7 +2789,7 @@ try {
         if (originalViewport) {
           await cleanupPage.setViewportSize(originalViewport).catch(() => undefined);
         }
-        const cleanupResult = await cleanupPage.evaluate(async ({ priorStorage, profileId }) => {
+        const cleanupResult = await cleanupPage.evaluate(async ({ priorStorage, priorSessionStorage, profileId }) => {
           const priorKeys = new Set(Object.keys(priorStorage));
           for (let index = localStorage.length - 1; index >= 0; index -= 1) {
             const key = localStorage.key(index);
@@ -2678,6 +2869,15 @@ try {
             if (value === null) localStorage.removeItem(key);
             else localStorage.setItem(key, value);
           }
+          const priorSessionKeys = new Set(Object.keys(priorSessionStorage));
+          for (let index = sessionStorage.length - 1; index >= 0; index -= 1) {
+            const key = sessionStorage.key(index);
+            if (key && !priorSessionKeys.has(key)) sessionStorage.removeItem(key);
+          }
+          for (const [key, value] of Object.entries(priorSessionStorage)) {
+            if (value === null) sessionStorage.removeItem(key);
+            else sessionStorage.setItem(key, value);
+          }
           const finalStorage = Object.fromEntries(
             Array.from({ length: localStorage.length }, (_, index) => localStorage.key(index))
               .filter((key) => key !== null)
@@ -2685,8 +2885,15 @@ try {
           );
           const storageRestored = JSON.stringify(sortedEntries(finalStorage))
             === JSON.stringify(sortedEntries(priorStorage));
-          return { storageRestored, syntheticRowsRemoved };
-        }, { priorStorage: storageSnapshot ?? {}, profileId: userId }).catch(() => null);
+          const finalSessionStorage = Object.fromEntries(
+            Array.from({ length: sessionStorage.length }, (_, index) => sessionStorage.key(index))
+              .filter((key) => key !== null)
+              .map((key) => [key, sessionStorage.getItem(key)]),
+          );
+          const sessionStorageRestored = JSON.stringify(sortedEntries(finalSessionStorage))
+            === JSON.stringify(sortedEntries(priorSessionStorage));
+          return { storageRestored, sessionStorageRestored, syntheticRowsRemoved };
+        }, { priorStorage: storageSnapshot ?? {}, priorSessionStorage: sessionStorageSnapshot ?? {}, profileId: userId }).catch(() => null);
 
         for (const domain of authCookieDomains) {
           await context.clearCookies({ name: cookieName, domain }).catch(() => undefined);
@@ -2696,7 +2903,7 @@ try {
         await cleanupPage.waitForFunction(() => Boolean(document.querySelector("#root")?.childElementCount), undefined, {
           timeout: 15_000,
         }).catch(() => undefined);
-        const finalStorageRestored = await cleanupPage.evaluate((priorStorage) => {
+        const finalStorageState = await cleanupPage.evaluate(({ priorStorage, priorSessionStorage }) => {
           const priorKeys = new Set(Object.keys(priorStorage));
           for (let index = localStorage.length - 1; index >= 0; index -= 1) {
             const key = localStorage.key(index);
@@ -2706,14 +2913,36 @@ try {
             if (value === null) localStorage.removeItem(key);
             else localStorage.setItem(key, value);
           }
+          const priorSessionKeys = new Set(Object.keys(priorSessionStorage));
+          for (let index = sessionStorage.length - 1; index >= 0; index -= 1) {
+            const key = sessionStorage.key(index);
+            if (key && !priorSessionKeys.has(key)) sessionStorage.removeItem(key);
+          }
+          for (const [key, value] of Object.entries(priorSessionStorage)) {
+            if (value === null) sessionStorage.removeItem(key);
+            else sessionStorage.setItem(key, value);
+          }
           const sortedEntries = (value) => Object.entries(value).sort(([left], [right]) => left.localeCompare(right));
           const currentStorage = Object.fromEntries(
             Array.from({ length: localStorage.length }, (_, index) => localStorage.key(index))
               .filter((key) => key !== null)
               .map((key) => [key, localStorage.getItem(key)]),
           );
-          return JSON.stringify(sortedEntries(currentStorage)) === JSON.stringify(sortedEntries(priorStorage));
-        }, storageSnapshot ?? {}).catch(() => false);
+          const currentSessionStorage = Object.fromEntries(
+            Array.from({ length: sessionStorage.length }, (_, index) => sessionStorage.key(index))
+              .filter((key) => key !== null)
+              .map((key) => [key, sessionStorage.getItem(key)]),
+          );
+          return {
+            localStorageRestored: JSON.stringify(sortedEntries(currentStorage)) === JSON.stringify(sortedEntries(priorStorage)),
+            sessionStorageRestored: JSON.stringify(sortedEntries(currentSessionStorage))
+              === JSON.stringify(sortedEntries(priorSessionStorage)),
+          };
+        }, { priorStorage: storageSnapshot ?? {}, priorSessionStorage: sessionStorageSnapshot ?? {} }).catch(() => ({
+          localStorageRestored: false,
+          sessionStorageRestored: false,
+        }));
+        const finalStorageRestored = finalStorageState.localStorageRestored;
         await cleanupPage.unrouteAll({ behavior: "wait" }).catch(() => undefined);
         for (const domain of authCookieDomains) {
           await context.clearCookies({ name: cookieName, domain }).catch(() => undefined);
@@ -2733,9 +2962,12 @@ try {
           cleanup: {
             ...(cleanupResult ?? { storageRestored: false, syntheticRowsRemoved: false }),
             storageRestoredAfterReload: finalStorageRestored,
+            sessionStorageRestoredAfterReload: finalStorageState.sessionStorageRestored,
             cookieRestored,
           },
-          pass: Boolean(report?.pass && cleanupResult?.storageRestored && cleanupResult?.syntheticRowsRemoved && finalStorageRestored && cookieRestored),
+          pass: Boolean(report?.pass && cleanupResult?.storageRestored && cleanupResult?.sessionStorageRestored
+            && cleanupResult?.syntheticRowsRemoved && finalStorageRestored
+            && finalStorageState.sessionStorageRestored && cookieRestored),
         };
       }
     } finally {
