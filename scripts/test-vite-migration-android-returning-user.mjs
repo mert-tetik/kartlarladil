@@ -892,7 +892,10 @@ try {
       {
         name: "image-translate",
         trigger: '[data-tutorial-target="landing-image-translate"]',
-        overlay: '[data-mobile-bottom-sheet][data-tutorial-layer="image-translate"]',
+        // This surface intentionally does not set tutorialLayer on its shared
+        // sheet shell. Identify the actual open dialog by its accessible name
+        // instead of treating a missing test-only data attribute as an app failure.
+        overlay: '[data-mobile-bottom-sheet][aria-hidden="false"][aria-label="Batch Text Translation"]',
         tutorial: "[data-image-text-translate-tutorial]",
         tutorialContinue: "[data-image-text-translate-tutorial-next]",
       },
@@ -932,9 +935,11 @@ try {
                 rect: rect?.toJSON() ?? null,
               } : null,
               hitTargetTutorial: hit?.closest("[data-tutorial-target]")?.getAttribute("data-tutorial-target") ?? null,
-              openImageSheetCount: Array.from(document.querySelectorAll("[data-mobile-bottom-sheet]"))
-                .filter((sheet) => sheet.dataset.tutorialLayer === "image-translate" && sheet.getAttribute("aria-hidden") !== "true")
+              openImageSheetCount: Array.from(document.querySelectorAll('[data-mobile-bottom-sheet][aria-hidden="false"]'))
+                .filter((sheet) => sheet.getAttribute("aria-label") === "Batch Text Translation")
                 .length,
+              openSheetLayers: Array.from(document.querySelectorAll('[data-mobile-bottom-sheet][aria-hidden="false"]'))
+                .map((sheet) => ({ label: sheet.getAttribute("aria-label"), tutorialLayer: sheet.dataset.tutorialLayer ?? null })),
               translateTutorialVisible: Boolean(document.querySelector("[data-image-text-translate-tutorial]")?.getClientRects().length),
             };
           }, surface.trigger);
