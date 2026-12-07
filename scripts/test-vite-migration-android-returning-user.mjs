@@ -714,9 +714,12 @@ try {
           learnFlow.answeredQuestionCount += 1;
           const mobileContinue = page.locator("[data-quiz-mobile-feedback-next]");
           const desktopContinue = page.locator("[data-quiz-next-button]:visible").first();
+          const answerProgressReveal = page.locator("[data-quiz-card-progress-reveal]:visible").first();
           const feedbackReady = await Promise.race([
             mobileContinue.waitFor({ state: "visible", timeout: 12_000 }).then(() => "mobile").catch(() => null),
             desktopContinue.waitFor({ state: "visible", timeout: 12_000 }).then(() => "desktop").catch(() => null),
+            answerProgressReveal.waitFor({ state: "visible", timeout: 12_000 }).then(() => "progress").catch(() => null),
+            resultView.waitFor({ state: "visible", timeout: 12_000 }).then(() => "result").catch(() => null),
           ]);
           if (selector) {
             const correctButton = page.locator(`${selector}[data-quiz-answer-feedback="correct"]`).first();
@@ -731,6 +734,8 @@ try {
           }
           if (feedbackReady === "mobile") await mobileContinue.click({ timeout: 5_000 });
           else if (feedbackReady === "desktop") await desktopContinue.click({ timeout: 5_000 });
+          else if (feedbackReady === "progress") continue;
+          else if (feedbackReady === "result") break;
           else break;
 
           await resultView.waitFor({ state: "visible", timeout: 12_000 }).catch(() => undefined);
