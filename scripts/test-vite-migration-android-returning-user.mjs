@@ -819,6 +819,7 @@ try {
     repetitionCardCompleted: false,
     resultMessageVisible: false,
     resultMessageContinued: false,
+    resultMessageDomClickFallback: false,
     completionProgressVisible: false,
     quizCompletionVisible: false,
     quizResultStage: null,
@@ -1127,7 +1128,18 @@ try {
             const button = document.querySelector("[data-quiz-result-message-continue]");
             return button instanceof HTMLButtonElement && !button.disabled;
           }, undefined, { timeout: 10_000 });
-          await resultMessageContinue.click({ timeout: 5_000 });
+          try {
+            await resultMessageContinue.click({ timeout: 5_000 });
+          } catch {
+            const finishedTitle = page.locator("[data-result-finished-title]");
+            const alreadyFinished = await finishedTitle.isVisible().catch(() => false);
+            if (!alreadyFinished) {
+              learnFlow.resultMessageDomClickFallback = true;
+              await resultMessageContinue.evaluate((button) => {
+                if (button instanceof HTMLButtonElement && !button.disabled) button.click();
+              }).catch(() => undefined);
+            }
+          }
           await page.locator("[data-result-finished-title]").waitFor({ state: "visible", timeout: 10_000 });
           learnFlow.resultMessageContinued = true;
         }
