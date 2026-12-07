@@ -27,6 +27,25 @@ const isViteAppUrl = (value) => {
     return false;
   }
 };
+async function navigateToReactRouterRoute(page, routePath) {
+  const normalizedPath = routePath.startsWith("/") ? routePath : `/${routePath}`;
+  const destination = normalizedPath === "/"
+    ? "/_vite-poc/"
+    : `/_vite-poc${normalizedPath}`;
+  await page.evaluate((pathname) => {
+    const previousState = window.history.state && typeof window.history.state === "object"
+      ? window.history.state
+      : {};
+    const state = {
+      ...previousState,
+      usr: null,
+      key: `android-acceptance-${Date.now()}`,
+      idx: Number.isSafeInteger(previousState.idx) ? previousState.idx + 1 : 1,
+    };
+    window.history.pushState(state, "", pathname);
+    window.dispatchEvent(new PopStateEvent("popstate", { state }));
+  }, destination);
+}
 const envDirectory = path.resolve(process.env.FOXIESDECK_ENV_DIR ?? path.resolve(root, "..", "kartlarladil"));
 const publicEnv = loadEnv("production", envDirectory, "NEXT_PUBLIC_");
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL ?? publicEnv.NEXT_PUBLIC_SUPABASE_URL;
@@ -705,16 +724,22 @@ try {
     mutationObserved: false,
     localInventoryPersisted: false,
     routeAfterNavigation: null,
+    routeNavigationMethod: null,
     visibleMatchingCardCount: 0,
     cardVisibleAfterNavigation: false,
   };
-  await page.locator('a[href$="/card-draw"]:visible').first().click();
+  // Android's compact bottom navigation intentionally has no standalone
+  // Card Draw item. Exercise the migrated route through the same browser
+  // history event React Router handles, rather than widening the viewport or
+  // relying on a desktop-only navigation link.
+  await navigateToReactRouterRoute(page, "/card-draw");
+  inventoryAdd.routeNavigationMethod = "react-router-browser-history-popstate";
   await page.locator("[data-card-draw-workbench]").waitFor({ state: "visible", timeout: 20_000 });
   await page.waitForFunction(() => {
-    const button = document.querySelector("[data-card-draw-draw-actions] button");
-    return Boolean(button && !button.disabled);
+    const button = document.querySelector("[data-card-draw-main-action] button");
+    return Boolean(button && button.getClientRects().length > 0 && !button.disabled);
   }, undefined, { timeout: 20_000 });
-  await page.locator("[data-card-draw-draw-actions] button").first().click();
+  await page.locator("[data-card-draw-main-action] button").click();
   const firstCardBack = page.locator('[data-card-deal-index="0"] article[data-card-face="back"]');
   await firstCardBack.waitFor({ state: "visible", timeout: 20_000 });
   inventoryAdd.cardTerm = await firstCardBack.getAttribute("aria-label");
@@ -739,7 +764,7 @@ try {
     }
   }, inventoryAdd.mutationSourceKey, { timeout: 10_000 });
   inventoryAdd.localInventoryPersisted = true;
-  await page.locator('a[href$="/my-cards"]:visible').first().click();
+  await navigateToReactRouterRoute(page, "/my-cards");
   await page.locator("[data-my-cards-page]").waitFor({ state: "visible", timeout: 20_000 });
   inventoryAdd.routeAfterNavigation = await page.evaluate(() => `${location.pathname}${location.search}`);
   const visibleCardTerm = inventoryAdd.cardTerm?.replace(/:\s*Click to flip$/, "") ?? "";
