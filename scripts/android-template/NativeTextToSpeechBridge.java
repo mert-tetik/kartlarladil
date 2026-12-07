@@ -14,9 +14,15 @@ import java.util.Locale;
 
 /** Exposes Android's installed, offline-capable TextToSpeech engine to the WebView. */
 public final class NativeTextToSpeechBridge implements TextToSpeech.OnInitListener {
+    public interface LocalPageVerifier {
+        boolean isVerifiedPackagedVitePage(String url);
+    }
+
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final TextToSpeech textToSpeech;
     private final WebView webView;
+    private final LocalPageVerifier localPageVerifier;
+    private final boolean requireVerifiedLocalPage;
     private volatile boolean ready;
     private volatile boolean initializationComplete;
     private volatile boolean closed;
@@ -25,8 +31,15 @@ public final class NativeTextToSpeechBridge implements TextToSpeech.OnInitListen
     private String pendingRequestId;
     private float pendingRate;
 
-    public NativeTextToSpeechBridge(Activity activity, WebView webView) {
+    public NativeTextToSpeechBridge(
+            Activity activity,
+            WebView webView,
+            LocalPageVerifier localPageVerifier,
+            boolean requireVerifiedLocalPage
+    ) {
         this.webView = webView;
+        this.localPageVerifier = localPageVerifier;
+        this.requireVerifiedLocalPage = requireVerifiedLocalPage;
         textToSpeech = new TextToSpeech(activity.getApplicationContext(), this);
         textToSpeech.setOnUtteranceProgressListener(new UtteranceProgressListener() {
             @Override
@@ -173,11 +186,15 @@ public final class NativeTextToSpeechBridge implements TextToSpeech.OnInitListen
 
     private void dispatchSpeechStatus(String requestId, String state) {
         if (closed || webView == null || requestId == null) return;
+        if (requireVerifiedLocalPage
+                && (localPageVerifier == null || !localPageVerifier.isVerifiedPackagedVitePage(webView.getUrl()))) return;
         String script = "if (typeof window.FoxiesDeckNativeSpeechStatus === 'function') {"
                 + "window.FoxiesDeckNativeSpeechStatus(" + JSONObject.quote(requestId) + ","
                 + JSONObject.quote(state) + ");}";
         webView.post(() -> {
             if (closed) return;
+            if (requireVerifiedLocalPage
+                    && (localPageVerifier == null || !localPageVerifier.isVerifiedPackagedVitePage(webView.getUrl()))) return;
             try {
                 webView.evaluateJavascript(script, null);
             } catch (RuntimeException ignored) {

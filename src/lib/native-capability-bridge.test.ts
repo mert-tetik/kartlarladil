@@ -1,0 +1,84 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  hasNativeCapability,
+  installNativeCapabilityBridge,
+  notifyNativeCapability,
+  requestNativeCapability,
+} from "@/lib/native-capability-bridge";
+
+function installChannel() {
+  const channel = {
+    postMessage: vi.fn(),
+    onmessage: null as ((event: MessageEvent<string>) => void) | null,
+  };
+  window.FoxiesDeckNativeApp = channel;
+  return channel;
+}
+
+afterEach(() => {
+  delete window.FoxiesDeckNativeApp;
+  delete window.FoxiesDeckNativeLoading;
+  vi.restoreAllMocks();
+});
+
+describe("native capability message bridge", () => {
+  it("installs a single receiver and sends a typed capability envelope", () => {
+    const channel = installChannel();
+
+    expect(installNativeCapabilityBridge()).toBe(true);
+    expect(installNativeCapabilityBridge()).toBe(true);
+    expect(notifyNativeCapability("loading", "setLocalDataReady")).toBe(true);
+    expect(channel.postMessage).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(channel.postMessage.mock.calls[0][0])).toMatchObject({
+      capability: "loading",
+      method: "setLocalDataReady",
+      args: [],
+    });
+    expect(channel.onmessage).toBeTypeOf("function");
+  });
+
+  it("resolves only the request matching the native reply id", async () => {
+    const channel = installChannel();
+    const response = requestNativeCapability<string>("loading", "getPerformanceDeviceInfo");
+    const request = JSON.parse(channel.postMessage.mock.calls[0][0]) as { id: string };
+
+    channel.onmessage?.(new MessageEvent("message", {
+      data: JSON.stringify({ id: "unrelated-request", result: "ignored" }),
+    }));
+    channel.onmessage?.(new MessageEvent("message", {
+      data: JSON.stringify({ id: request.id, result: "device-info" }),
+    }));
+
+    await expect(response).resolves.toBe("device-info");
+  });
+
+  it("rejects native error envelopes", async () => {
+    const channel = installChannel();
+    const response = requestNativeCapability("entry", "openGoogleAuthUrl", "https://accounts.google.com/");
+    const request = JSON.parse(channel.postMessage.mock.calls[0][0]) as { id: string };
+    channel.onmessage?.(new MessageEvent("message", {
+      data: JSON.stringify({ id: request.id, error: "request rejected" }),
+    }));
+
+    await expect(response).rejects.toThrow("request rejected");
+  });
+
+  it("keeps legacy shell calls working without weakening the async Vite channel", () => {
+    const setReady = vi.fn();
+    Object.defineProperty(window, "FoxiesDeckNativeLoading", {
+      configurable: true,
+      value: { setBootstrapReady: setReady },
+    });
+
+    expect(hasNativeCapability("loading")).toBe(true);
+    expect(notifyNativeCapability("loading", "setBootstrapReady")).toBe(true);
+    expect(setReady).toHaveBeenCalledOnce();
+  });
+
+  it("reports the capability unavailable in an ordinary browser", async () => {
+    expect(hasNativeCapability("entry")).toBe(false);
+    expect(notifyNativeCapability("entry", "reportWebBridgeReady")).toBe(false);
+    await expect(requestNativeCapability("entry", "reportWebBridgeReady"))
+      .rejects.toThrow("Native entry capability is unavailable.");
+  });
+});

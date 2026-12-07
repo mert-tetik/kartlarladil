@@ -6,6 +6,7 @@ import { clearGoogleAuthPending, markGoogleAuthPending } from "@/features/auth/g
 import { getSafeNextPath } from "@/features/auth/auth-redirects";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { useT } from "@/i18n/locale-provider";
+import { notifyNativeCapability } from "@/lib/native-capability-bridge";
 
 export const NATIVE_GOOGLE_AUTH_CALLBACK_EVENT = "foxiesdeck:native-google-auth-callback";
 export const NATIVE_GOOGLE_AUTH_CALLBACK_QUEUE_KEY = "__foxiesdeckNativeGoogleAuthQueue";
@@ -55,14 +56,7 @@ function getCallbackKey(payload: NativeGoogleAuthCallbackPayload) {
 }
 
 function reportNativeAuthError(message: string): boolean {
-  try {
-    const report = window.FoxiesDeckNativeEntry?.reportAuthError;
-    if (!report) return false;
-    report(message);
-    return true;
-  } catch {
-    return false;
-  }
+  return notifyNativeCapability("entry", "reportAuthError", message);
 }
 
 export function NativeGoogleAuthCallback() {

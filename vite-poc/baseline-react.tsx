@@ -1,17 +1,14 @@
 import { Profiler, useEffect, useLayoutEffect } from "react";
 import { createRoot } from "react-dom/client";
+import { notifyNativeCapability } from "@/lib/native-capability-bridge";
 
 type ProfileWindow = Window & {
-  FoxiesDeckNativeLoading?: {
-    reportVitePocMilestone?: (name: string, elapsedMs: number) => void;
-  };
   __foxiesDeckVitePocReactProfiles?: Array<Record<string, number | string>>;
 };
 
 function report(name: string) {
   performance.mark(`foxies:${name}`);
-  const bridge = (window as ProfileWindow).FoxiesDeckNativeLoading?.reportVitePocMilestone;
-  if (bridge) bridge.call((window as ProfileWindow).FoxiesDeckNativeLoading, name, Math.round(performance.now()));
+  notifyNativeCapability("loading", "reportVitePocMilestone", name, Math.round(performance.now()));
 }
 
 function MinimalReactScreen() {

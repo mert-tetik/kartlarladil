@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect } from "react";
 import { hasPersistedSupabaseAuth } from "./auth-session-storage";
+import { notifyNativeCapability } from "@/lib/native-capability-bridge";
 
 declare global {
   interface Window {
@@ -63,17 +64,7 @@ export function reportPocMilestone(name: string) {
   window.__foxiesDeckVitePocMilestones.push({ name, javascriptElapsedMs });
   window.__foxiesDeckVitePocReport = reportPocMilestone;
 
-  const nativeLoadingBridge = (window as unknown as {
-    FoxiesDeckNativeLoading?: { reportVitePocMilestone?: (stage: string, elapsedMs: number) => void };
-  }).FoxiesDeckNativeLoading;
-  const bridge = nativeLoadingBridge?.reportVitePocMilestone;
-  if (!bridge) return;
-
-  try {
-    bridge.call(nativeLoadingBridge, name, javascriptElapsedMs);
-  } catch {
-    // The probe is optional in a regular browser and must not affect rendering.
-  }
+  notifyNativeCapability("loading", "reportVitePocMilestone", name, javascriptElapsedMs);
 
   if (IS_DIAGNOSTIC_PROFILE && name === "screen_interactive" && !diagnosticsReported) {
     diagnosticsReported = true;
@@ -87,7 +78,6 @@ function reportVitePocDiagnostics() {
   const paints = performance.getEntriesByType("paint");
   const profileWindow = window as Window & {
     __foxiesDeckVitePocReactProfiles?: Window["__foxiesDeckVitePocReactProfiles"];
-    FoxiesDeckNativeLoading?: { reportVitePocDiagnostics?: (payload: string) => void };
   };
   const toPath = (resourceName: string) => {
     try {
@@ -120,11 +110,7 @@ function reportVitePocDiagnostics() {
     reactProfiles: (profileWindow.__foxiesDeckVitePocReactProfiles ?? []).slice(0, 40),
   };
 
-  try {
-    profileWindow.FoxiesDeckNativeLoading?.reportVitePocDiagnostics?.(JSON.stringify(payload));
-  } catch {
-    // Profiling data is optional and must never affect startup readiness.
-  }
+  notifyNativeCapability("loading", "reportVitePocDiagnostics", JSON.stringify(payload));
 }
 
 export function recordVitePocReactProfile(

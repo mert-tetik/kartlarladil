@@ -20,8 +20,14 @@
       performance.mark("foxies:html_bundle_entry");
       const report = (name) => {
         performance.mark(`foxies:${name}`);
-        const bridge = window.FoxiesDeckNativeLoading?.reportVitePocMilestone;
-        if (bridge) bridge.call(window.FoxiesDeckNativeLoading, name, Math.round(performance.now()));
+        try {
+          window.FoxiesDeckNativeApp?.postMessage(JSON.stringify({
+            id: `baseline-${Date.now()}`,
+            capability: "loading",
+            method: "reportVitePocMilestone",
+            args: [name, Math.round(performance.now())],
+          }));
+        } catch {}
       };
       try {
         new PerformanceObserver((entries) => {

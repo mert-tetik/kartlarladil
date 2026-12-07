@@ -1,4 +1,5 @@
 import type { LanguageCode } from "@/types/domain";
+import { hasNativeCapability, notifyNativeCapability } from "@/lib/native-capability-bridge";
 
 export type SpeechVoiceGender = "female" | "male";
 export type SpeechVoiceAge = "young" | "adult" | "elder";
@@ -152,11 +153,7 @@ export function stopSpeakingText() {
   }
   nativeSpeechRequests.clear();
 
-  try {
-    window.FoxiesDeckNativeSpeech?.stop();
-  } catch {
-    // A stale native bridge must not prevent the user from continuing.
-  }
+  notifyNativeCapability("speech", "stop");
 }
 
 export function speakText(
@@ -173,30 +170,17 @@ export function speakText(
   }
 
   const lang = getSpeechLanguage(language);
-  const nativeSpeech = window.FoxiesDeckNativeSpeech;
-  if (nativeSpeech) {
+  if (hasNativeCapability("speech")) {
     const requestId = createSpeechRequestId();
-    try {
-      // Android TTS voice metadata is not reliable across engines. A voice
-      // can match the requested gender/age but still be unavailable or fail
-      // silently when selected. The native path therefore always uses the
-      // engine's known-good voice for the requested language. The browser
-      // fallback follows the same language-only rule below.
-      if (nativeSpeech.speakWithLifecycle) {
-        nativeSpeechRequests.set(requestId, { text, language });
-        window.FoxiesDeckNativeSpeechStatus = handleNativeSpeechStatus;
-        if (nativeSpeech.speakWithLifecycle(text, lang, options?.rate ?? 0.95, requestId) !== false) {
-          return true;
-        }
-        nativeSpeechRequests.delete(requestId);
-      } else if (nativeSpeech.speak(text, lang, options?.rate ?? 0.95) !== false) {
-        return true;
-      }
-    } catch {
-      nativeSpeechRequests.delete(requestId);
-      // A stale bridge can survive a WebView navigation for one turn. Let the
-      // browser implementation take over instead of silently dropping speech.
+    // Android TTS voice metadata is not reliable across engines. The native
+    // path uses the engine's known-good voice for the requested language.
+    nativeSpeechRequests.set(requestId, { text, language });
+    window.FoxiesDeckNativeSpeechStatus = handleNativeSpeechStatus;
+    if (notifyNativeCapability("speech", "speakWithLifecycle", text, lang, options?.rate ?? 0.95, requestId)) {
+      return true;
     }
+    nativeSpeechRequests.delete(requestId);
+    if (notifyNativeCapability("speech", "speak", text, lang, options?.rate ?? 0.95)) return true;
   }
 
   if (!("speechSynthesis" in window) || !("SpeechSynthesisUtterance" in window)) {

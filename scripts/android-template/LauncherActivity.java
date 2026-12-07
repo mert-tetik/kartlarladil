@@ -2,6 +2,7 @@ package __PACKAGE__;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.Intent;
 import android.content.IntentSender;
@@ -82,6 +83,7 @@ public class LauncherActivity extends Activity {
     private NativeEntryCopy nativeEntryCopy;
     private NativeBillingBridge billingBridge;
     private NativeBillingAsyncBridge asyncBillingBridge;
+    private NativeCapabilitiesAsyncBridge capabilitiesAsyncBridge;
     private NativeTextToSpeechBridge textToSpeechBridge;
     private NativeVibrationBridge vibrationBridge;
     private LocalMediaWebViewClient mediaWebViewClient;
@@ -99,6 +101,7 @@ public class LauncherActivity extends Activity {
     private boolean nativeLoadingTestMode;
     private boolean nativeLoadingDiagnosticsEnabled;
     private boolean vitePocMode;
+    private boolean viteNativeBridgeReady;
     private boolean vitePocServiceWorkerPreflightInProgress;
     private boolean vitePocReinitializingWebViewAfterServiceWorkerPreflight;
     private boolean vitePocDetailedProfileEnabled;
@@ -568,6 +571,7 @@ public class LauncherActivity extends Activity {
     }
 
     private boolean isNativeEntryEnabled() {
+        if (vitePocMode) return false;
         try {
             return getResources().getBoolean(R.bool.native_entry_enabled)
                     && !getIntent().getBooleanExtra("disableNativeEntry", false);
@@ -737,7 +741,7 @@ public class LauncherActivity extends Activity {
                 + ",payload=" + serializedPayload
                 + ",selector=" + quoteForJavaScript(targetSelector)
                 + ",started=Date.now();"
-                + "function release(){try{if(window.FoxiesDeckNativeEntry&&window.FoxiesDeckNativeEntry.releaseNativeEntryAfterHandoff)window.FoxiesDeckNativeEntry.releaseNativeEntryAfterHandoff();}catch(_){}}"
+                + "function release(){try{if(window.FoxiesDeckNativeApp){window.FoxiesDeckNativeApp.postMessage(JSON.stringify({id:'handoff-'+Date.now(),capability:'entry',method:'releaseNativeEntryAfterHandoff',args:[]}));return;}if(window.FoxiesDeckNativeEntry&&window.FoxiesDeckNativeEntry.releaseNativeEntryAfterHandoff)window.FoxiesDeckNativeEntry.releaseNativeEntryAfterHandoff();}catch(_){}}"
                 + "function deliver(){"
                 + "var ready=typeof window.__foxiesDeckNativeOpenIntent==='function'&&window.__foxiesDeckNativeLandingReady===true;"
                 + "if(ready){if(intent){window.__foxiesDeckNativeOpenIntent(intent,payload);}window.setTimeout(release,220);return;}"
@@ -2068,34 +2072,63 @@ public class LauncherActivity extends Activity {
         Trace.beginSection("FD:WebView.javascriptBridges");
         billingBridge = new NativeBillingBridge(this);
         if (vitePocMode) {
-            if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
-                asyncBillingBridge = new NativeBillingAsyncBridge(
-                        billingBridge,
-                        webView,
-                        mediaWebViewClient::isVerifiedPackagedVitePage
-                );
-                Set<String> billingOrigins = new HashSet<>(Arrays.asList(
+            boolean webMessageListenerSupported = WebViewFeature.isFeatureSupported(
+                    WebViewFeature.WEB_MESSAGE_LISTENER
+            );
+            if (webMessageListenerSupported) {
+                Set<String> nativeMessageOrigins = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
                         "https://www.foxiesdeck.com",
                         "https://foxiesdeck.com"
-                ));
-                WebViewCompat.addWebMessageListener(
-                        webView,
-                        "FoxiesDeckNativeBillingAsync",
-                        Collections.unmodifiableSet(billingOrigins),
-                        asyncBillingBridge
-                );
+                )));
+                try {
+                    capabilitiesAsyncBridge = new NativeCapabilitiesAsyncBridge(
+                            webView,
+                            mediaWebViewClient::isVerifiedPackagedViteCapabilityDocument,
+                            LauncherActivity.this::dispatchViteNativeCapability
+                    );
+                    WebViewCompat.addWebMessageListener(
+                            webView,
+                            "FoxiesDeckNativeApp",
+                            nativeMessageOrigins,
+                            capabilitiesAsyncBridge
+                    );
+                    asyncBillingBridge = new NativeBillingAsyncBridge(
+                            billingBridge,
+                            webView,
+                            mediaWebViewClient::isVerifiedPackagedVitePage
+                    );
+                    WebViewCompat.addWebMessageListener(
+                            webView,
+                            "FoxiesDeckNativeBillingAsync",
+                            nativeMessageOrigins,
+                            asyncBillingBridge
+                    );
+                    viteNativeBridgeReady = true;
+                } catch (RuntimeException bridgeSetupError) {
+                    Log.e(NATIVE_STARTUP_LOG_TAG, "Secure Vite WebMessageListener setup failed", bridgeSetupError);
+                    showViteBridgeCompatibilityError();
+                }
+            } else {
+                showViteBridgeCompatibilityError();
             }
+            textToSpeechBridge = new NativeTextToSpeechBridge(
+                    this,
+                    webView,
+                    mediaWebViewClient::isVerifiedPackagedVitePage,
+                    true
+            );
+            vibrationBridge = new NativeVibrationBridge(this);
         } else {
-            // Legacy Next.js/NativeEntryView consumers retain the old bridge.
-            // Vite billing uses the origin/frame-verified WebMessageListener.
+            // Existing installed Next.js shells retain their legacy bridge
+            // contract. New Vite APKs never install a JavaScript interface.
             webView.addJavascriptInterface(billingBridge, "FoxiesDeckNativeBilling");
+            textToSpeechBridge = new NativeTextToSpeechBridge(this, webView, null, false);
+            webView.addJavascriptInterface(textToSpeechBridge, "FoxiesDeckNativeSpeech");
+            vibrationBridge = new NativeVibrationBridge(this);
+            webView.addJavascriptInterface(vibrationBridge, "FoxiesDeckNativeVibration");
+            webView.addJavascriptInterface(nativeLoadingBridge, "FoxiesDeckNativeLoading");
+            webView.addJavascriptInterface(nativeEntryBridge, "FoxiesDeckNativeEntry");
         }
-        textToSpeechBridge = new NativeTextToSpeechBridge(this, webView);
-        webView.addJavascriptInterface(textToSpeechBridge, "FoxiesDeckNativeSpeech");
-        vibrationBridge = new NativeVibrationBridge(this);
-        webView.addJavascriptInterface(vibrationBridge, "FoxiesDeckNativeVibration");
-        webView.addJavascriptInterface(nativeLoadingBridge, "FoxiesDeckNativeLoading");
-        webView.addJavascriptInterface(nativeEntryBridge, "FoxiesDeckNativeEntry");
         Trace.endSection();
 
         Trace.beginSection("FD:WebView.attachToWindow");
@@ -2429,6 +2462,21 @@ public class LauncherActivity extends Activity {
         });
     }
 
+    private void showViteBridgeCompatibilityError() {
+        Log.e(NATIVE_STARTUP_LOG_TAG,
+                "Packaged Vite UI blocked: secure main-frame WebMessageListener is unavailable.");
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed()) return;
+            new AlertDialog.Builder(LauncherActivity.this)
+                    .setTitle("Android component update required")
+                    .setMessage("FoxiesDeck needs an updated Android System WebView to open securely. "
+                            + "Update Android System WebView or Chrome, then open the app again.")
+                    .setCancelable(false)
+                    .setPositiveButton("Close", (dialog, which) -> finish())
+                    .show();
+        });
+    }
+
     private void maybeHideNativeLaunchOverlay() {
         // In the Vite PoC, only the real React screen's measured interactive
         // milestone may release the native loader. Legacy remote-shell signals
@@ -2694,7 +2742,8 @@ public class LauncherActivity extends Activity {
             logNativeStartupStage(saved
                     ? "legacy_sw_preflight_success_persisted"
                     : "legacy_sw_preflight_success_not_persisted");
-            runOnUiThread(LauncherActivity.this::restartWebViewAfterViteServiceWorkerCleanup);
+            WebView current = webView;
+            if (current != null) current.post(LauncherActivity.this::restartWebViewAfterViteServiceWorkerCleanup);
         }
 
         @JavascriptInterface
@@ -2966,6 +3015,120 @@ public class LauncherActivity extends Activity {
         }
     }
 
+    private Object dispatchViteNativeCapability(String sourceUrl, String capability, String method, JSONArray args)
+            throws Exception {
+        boolean startupPreflight = false;
+        try {
+            Uri current = sourceUrl == null ? null : Uri.parse(sourceUrl);
+            startupPreflight = current != null
+                    && "/_vite-poc/__native_preflight__.html".equals(current.getPath());
+        } catch (RuntimeException ignored) {
+            // A malformed URL is rejected below by the page verifier.
+        }
+        if (startupPreflight && (!"loading".equals(capability)
+                || !("logStage".equals(method) || "completeVitePocServiceWorkerPreflight".equals(method)))) {
+            throw new IllegalArgumentException("Capability is not available to the startup preflight.");
+        }
+
+        switch (capability) {
+            case "loading":
+                switch (method) {
+                    case "setPreferences": requireArgCount(args, 2); nativeLoadingBridge.setPreferences(stringArg(args, 0, 40), stringArg(args, 1, 40)); return null;
+                    case "logStage": requireArgCount(args, 1); nativeLoadingBridge.logStage(stringArg(args, 0, 80)); return null;
+                    case "completeVitePocServiceWorkerPreflight": requireArgCount(args, 0); nativeLoadingBridge.completeVitePocServiceWorkerPreflight(); return null;
+                    case "reportVitePocMilestone": requireArgCount(args, 2); nativeLoadingBridge.reportVitePocMilestone(stringArg(args, 0, 64), integerArg(args, 1)); return null;
+                    case "reportVitePocDiagnostics": requireArgCount(args, 1); nativeLoadingBridge.reportVitePocDiagnostics(stringArg(args, 0, 16_000)); return null;
+                    case "setWebNavigationTiming": requireArgCount(args, 1); nativeLoadingBridge.setWebNavigationTiming(stringArg(args, 0, 16_000)); return null;
+                    case "setTitle": requireArgCount(args, 1); nativeLoadingBridge.setTitle(stringArg(args, 0, 300)); return null;
+                    case "setStatusTexts": requireArgCount(args, 1); nativeLoadingBridge.setStatusTexts(stringArg(args, 0, 8_000)); return null;
+                    case "setCards": requireArgCount(args, 1); nativeLoadingBridge.setCards(stringArg(args, 0, 16_000)); return null;
+                    case "setBootstrapReady": requireArgCount(args, 0); nativeLoadingBridge.setBootstrapReady(); return null;
+                    case "setEssentialDataReady": requireArgCount(args, 0); nativeLoadingBridge.setEssentialDataReady(); return null;
+                    case "setLocalDataReady": requireArgCount(args, 0); nativeLoadingBridge.setLocalDataReady(); return null;
+                    case "setProfileDataReady": requireArgCount(args, 0); nativeLoadingBridge.setProfileDataReady(); return null;
+                    case "setPerformanceDiagnosticsContext": requireArgCount(args, 2); nativeLoadingBridge.setPerformanceDiagnosticsContext(booleanArg(args, 0), stringArg(args, 1, 64)); return null;
+                    case "getPerformanceDeviceInfo": requireArgCount(args, 0); return nativeLoadingBridge.getPerformanceDeviceInfo();
+                    case "getPendingPerformanceSnapshots": requireArgCount(args, 0); return nativeLoadingBridge.getPendingPerformanceSnapshots();
+                    case "acknowledgePerformanceSnapshot": requireArgCount(args, 1); nativeLoadingBridge.acknowledgePerformanceSnapshot(stringArg(args, 0, 36)); return null;
+                    default: throw new IllegalArgumentException("Unsupported loading method.");
+                }
+            case "entry":
+                switch (method) {
+                    case "setEntryContext": requireArgCount(args, 1); nativeEntryBridge.setEntryContext(stringArg(args, 0, 120_000)); return null;
+                    case "setEntryReady": requireArgCount(args, 0); nativeEntryBridge.setEntryReady(); return null;
+                    case "openGoogleAuthUrl": requireArgCount(args, 1); return nativeEntryBridge.openGoogleAuthUrl(stringArg(args, 0, 8_000));
+                    case "reportWebBridgeReady": requireArgCount(args, 0); nativeEntryBridge.reportWebBridgeReady(); return null;
+                    case "reportWebLandingReady": requireArgCount(args, 0); nativeEntryBridge.reportWebLandingReady(); return null;
+                    case "releaseNativeEntryAfterHandoff": requireArgCount(args, 0); nativeEntryBridge.releaseNativeEntryAfterHandoff(); return null;
+                    case "reportAuthError": requireArgCount(args, 1); nativeEntryBridge.reportAuthError(stringArg(args, 0, 500)); return null;
+                    case "reportAuthConfirmation": requireArgCount(args, 1); nativeEntryBridge.reportAuthConfirmation(stringArg(args, 0, 500)); return null;
+                    case "onNativeMutation": requireArgCount(args, 1); nativeEntryBridge.onNativeMutation(stringArg(args, 0, 16_000)); return null;
+                    default: throw new IllegalArgumentException("Unsupported entry method.");
+                }
+            case "speech":
+                if (textToSpeechBridge == null) throw new IllegalStateException("Speech is unavailable.");
+                switch (method) {
+                    case "speak": requireArgCount(args, 3); return textToSpeechBridge.speak(stringArg(args, 0, 2_000), stringArg(args, 1, 40), numberArg(args, 2));
+                    case "speakWithLifecycle": requireArgCount(args, 4); return textToSpeechBridge.speakWithLifecycle(stringArg(args, 0, 2_000), stringArg(args, 1, 40), numberArg(args, 2), stringArg(args, 3, 96));
+                    case "speakWithProfile": requireArgCount(args, 5); return textToSpeechBridge.speakWithProfile(stringArg(args, 0, 2_000), stringArg(args, 1, 40), numberArg(args, 2), optionalStringArg(args, 3, 20), optionalStringArg(args, 4, 20));
+                    case "stop": requireArgCount(args, 0); textToSpeechBridge.stop(); return null;
+                    default: throw new IllegalArgumentException("Unsupported speech method.");
+                }
+            case "vibration":
+                if (vibrationBridge == null) throw new IllegalStateException("Vibration is unavailable.");
+                switch (method) {
+                    case "vibrate": requireArgCount(args, 1); return vibrationBridge.vibrate(stringArg(args, 0, 2_000));
+                    case "cancel": requireArgCount(args, 0); vibrationBridge.cancel(); return null;
+                    default: throw new IllegalArgumentException("Unsupported vibration method.");
+                }
+            default:
+                throw new IllegalArgumentException("Unsupported native capability.");
+        }
+    }
+
+    private static void requireArgCount(JSONArray args, int expected) {
+        if (args == null || args.length() != expected) throw new IllegalArgumentException("Invalid argument count.");
+    }
+
+    private static String stringArg(JSONArray args, int index, int maximumLength) throws Exception {
+        Object value = args.opt(index);
+        if (!(value instanceof String) || ((String) value).length() > maximumLength) {
+            throw new IllegalArgumentException("Invalid string argument.");
+        }
+        return (String) value;
+    }
+
+    private static String optionalStringArg(JSONArray args, int index, int maximumLength) {
+        Object value = args.opt(index);
+        if (value == null || value == JSONObject.NULL) return null;
+        if (!(value instanceof String) || ((String) value).length() > maximumLength) {
+            throw new IllegalArgumentException("Invalid optional string argument.");
+        }
+        return (String) value;
+    }
+
+    private static double numberArg(JSONArray args, int index) {
+        Object value = args.opt(index);
+        if (!(value instanceof Number)) throw new IllegalArgumentException("Invalid number argument.");
+        double number = ((Number) value).doubleValue();
+        if (!Double.isFinite(number)) throw new IllegalArgumentException("Invalid number argument.");
+        return number;
+    }
+
+    private static int integerArg(JSONArray args, int index) {
+        double number = numberArg(args, index);
+        if (number < 0 || number > 300_000 || number != Math.rint(number)) {
+            throw new IllegalArgumentException("Invalid integer argument.");
+        }
+        return (int) number;
+    }
+
+    private static boolean booleanArg(JSONArray args, int index) {
+        Object value = args.opt(index);
+        if (!(value instanceof Boolean)) throw new IllegalArgumentException("Invalid boolean argument.");
+        return (Boolean) value;
+    }
+
     private void restartWebViewAfterViteServiceWorkerCleanup() {
         if (!vitePocMode || !vitePocServiceWorkerPreflightInProgress || webView == null || isFinishing()) return;
 
@@ -2997,6 +3160,9 @@ public class LauncherActivity extends Activity {
         if (asyncBillingBridge != null) {
             asyncBillingBridge.close();
         }
+        if (capabilitiesAsyncBridge != null) {
+            capabilitiesAsyncBridge.close();
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             ServiceWorkerController.getInstance().setServiceWorkerClient(null);
         }
@@ -3006,6 +3172,10 @@ public class LauncherActivity extends Activity {
             if (asyncBillingBridge != null
                     && WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
                 WebViewCompat.removeWebMessageListener(current, "FoxiesDeckNativeBillingAsync");
+            }
+            if (capabilitiesAsyncBridge != null
+                    && WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+                WebViewCompat.removeWebMessageListener(current, "FoxiesDeckNativeApp");
             }
             current.removeJavascriptInterface("FoxiesDeckNativeBilling");
             current.removeJavascriptInterface("FoxiesDeckNativeBillingAsync");
@@ -3021,6 +3191,8 @@ public class LauncherActivity extends Activity {
         }
 
         asyncBillingBridge = null;
+        capabilitiesAsyncBridge = null;
+        viteNativeBridgeReady = false;
         if (billingBridge != null) {
             billingBridge.close();
             billingBridge = null;
@@ -3481,10 +3653,10 @@ public class LauncherActivity extends Activity {
     }
 
     private void continueLaunch() {
-        // The native intro/auth surface is an overlay. The trusted remote
-        // WebView must still load underneath it so the OAuth PKCE and callback
-        // bridge are ready before the user taps Google.
-        if (webView == null || startUrlLoaded || isFinishing()) return;
+        // The native intro/auth surface is an overlay. The local Vite WebView
+        // must be ready underneath it before the launch flow can continue.
+        if (webView == null || startUrlLoaded || isFinishing()
+                || (vitePocMode && !viteNativeBridgeReady)) return;
         startUrlLoaded = true;
         loadStartUrl(pendingLaunchIntent != null ? pendingLaunchIntent : getIntent());
     }
@@ -3723,7 +3895,10 @@ public class LauncherActivity extends Activity {
         String localScope = JSONObject.quote(appOrigin + "/_vite-poc/");
         String script = "(function(){"
                 + "var localScope=" + localScope + ";"
-                + "var log=function(value){try{window.FoxiesDeckNativeLoading.logStage(value);}catch(_){}};"
+                + "var bridge=window.FoxiesDeckNativeApp;"
+                + "var send=function(method,args){try{if(!bridge||typeof bridge.postMessage!=='function')return false;"
+                + "bridge.postMessage(JSON.stringify({id:'preflight-'+Date.now(),capability:'loading',method:method,args:args}));return true;}catch(_){return false;}};"
+                + "var log=function(value){send('logStage',[value]);};"
                 + "var fail=function(){log('legacy_sw_preflight_failed');"
                 + "document.body.innerHTML='<main style=\"font:16px sans-serif;padding:24px;color:#222\">"
                 + "<h2>FoxiesDeck could not safely start</h2>"
@@ -3731,9 +3906,7 @@ public class LauncherActivity extends Activity {
                 + "<button id=\"retry\" style=\"padding:12px 18px\">Retry</button></main>';"
                 + "document.getElementById('retry').onclick=function(){location.reload();};};"
                 + "var complete=function(){log('legacy_sw_preflight_complete');"
-                + "try{var bridge=window.FoxiesDeckNativeLoading;"
-                + "if(!bridge||typeof bridge.completeVitePocServiceWorkerPreflight!=='function')throw Error('native_bridge_missing');"
-                + "bridge.completeVitePocServiceWorkerPreflight();}catch(_){fail();}};"
+                + "if(!send('completeVitePocServiceWorkerPreflight',[]))fail();};"
                 + "var workers=navigator.serviceWorker;"
                 + "if(!workers||typeof workers.getRegistrations!=='function'){complete();return;}"
                 + "log('legacy_sw_preflight_started');"

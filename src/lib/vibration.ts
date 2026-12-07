@@ -1,19 +1,9 @@
 "use client";
 
 import { useCallback, useSyncExternalStore } from "react";
+import { hasNativeCapability, notifyNativeCapability } from "@/lib/native-capability-bridge";
 
 const STORAGE_KEY = "foxiesdeck:vibration-enabled";
-
-interface NativeVibrationBridge {
-  vibrate: (serializedPattern: string) => boolean | void;
-  cancel?: () => void;
-}
-
-declare global {
-  interface Window {
-    FoxiesDeckNativeVibration?: NativeVibrationBridge;
-  }
-}
 
 export type VibrationPatternName = "tap" | "firm-tap" | "reward-arrival" | "flip" | "correct" | "incorrect" | "learned" | "confetti" | "result" | "draw" | "chest-tap" | "chest-land" | "chest-open" | "bonus-reward-loot" | "streak-break" | "streak-reward-tap" | "streak-count-reveal" | "streak-shockwave" | "streak-exit" | "result-medal-collect" | "quiz-reward-pulse" | "quiz-animation-fast-forward" | "word-challenge-correct" | "word-challenge-incorrect" | "tutorial-next";
 
@@ -70,12 +60,6 @@ export const VIBRATION_PATTERNS: Record<VibrationPatternName, number | number[]>
   "word-challenge-incorrect": [48, 34, 48, 34, 78],
 };
 
-function getNativeVibrationBridge(): NativeVibrationBridge | null {
-  if (typeof window === "undefined") return null;
-  const bridge = window.FoxiesDeckNativeVibration;
-  return bridge && typeof bridge.vibrate === "function" ? bridge : null;
-}
-
 function isBrowserVibrationSupported(): boolean {
   return typeof navigator !== "undefined"
     && "vibrate" in navigator
@@ -83,7 +67,7 @@ function isBrowserVibrationSupported(): boolean {
 }
 
 export function isVibrationSupported(): boolean {
-  return getNativeVibrationBridge() !== null || isBrowserVibrationSupported();
+  return hasNativeCapability("vibration") || isBrowserVibrationSupported();
 }
 
 function readEnabledState(): boolean {
@@ -121,15 +105,9 @@ export function vibrate(patternName: VibrationPatternName): void {
 
   const pattern = VIBRATION_PATTERNS[patternName];
 
-  const nativeBridge = getNativeVibrationBridge();
-  if (nativeBridge) {
-    try {
-      const serializedPattern = JSON.stringify(Array.isArray(pattern) ? pattern : [pattern]);
-      const accepted = nativeBridge.vibrate(serializedPattern);
-      if (accepted !== false) return;
-    } catch {
-      // Fall through to the browser API when the native bridge is unavailable.
-    }
+  if (hasNativeCapability("vibration")) {
+    notifyNativeCapability("vibration", "vibrate", JSON.stringify(Array.isArray(pattern) ? pattern : [pattern]));
+    return;
   }
 
   if (!isBrowserVibrationSupported()) return;

@@ -1,6 +1,7 @@
 import { Profiler, StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { DEFAULT_LOCALE, LOCALE_STORAGE_KEY, normalizeLocale } from "@/i18n/config";
+import { installNativeCapabilityBridge } from "@/lib/native-capability-bridge";
 import "./fonts.css";
 import "@/app/globals.css";
 import { recordVitePocReactProfile, reportPocMilestone } from "./readiness-probe";
@@ -10,6 +11,7 @@ import { createVitePocRouter } from "./router";
 import { installVersionedMobileFetch } from "./compat/versioned-fetch";
 import { retireLegacyServiceWorkers } from "./compat/legacy-service-worker";
 
+installNativeCapabilityBridge();
 reportPocMilestone("bundle_entry");
 installVersionedMobileFetch();
 void retireLegacyServiceWorkers(undefined, new URL("/_vite-poc/", window.location.origin).toString());

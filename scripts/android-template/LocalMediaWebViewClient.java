@@ -103,7 +103,7 @@ public final class LocalMediaWebViewClient extends WebViewClient {
         long callbackElapsedRealtimeMs = SystemClock.elapsedRealtime();
         if (isVitePocMode()) {
             committedPackagedViteMainDocument = interceptedPackagedViteMainDocument.get()
-                    && isVitePocUiDocumentUrl(url);
+                    && isVitePocCapabilityDocumentUrl(url);
             interceptedPackagedViteMainDocument.set(false);
         }
         super.onPageCommitVisible(view, url);
@@ -155,6 +155,13 @@ public final class LocalMediaWebViewClient extends WebViewClient {
         return isVitePocMode()
                 && committedPackagedViteMainDocument
                 && isVitePocUiDocumentUrl(url);
+    }
+
+    /** Also accepts the one packaged, script-restricted startup preflight document. */
+    public boolean isVerifiedPackagedViteCapabilityDocument(String url) {
+        return isVitePocMode()
+                && committedPackagedViteMainDocument
+                && isVitePocCapabilityDocumentUrl(url);
     }
 
     @Override
@@ -325,6 +332,7 @@ public final class LocalMediaWebViewClient extends WebViewClient {
         if ("/_vite-poc/__native_preflight__.html".equals(path)) {
             String html = ((LauncherActivity) activity).getVitePocServiceWorkerPreflightHtml();
             if (html == null) return vitePocNotFound("The local startup preflight is unavailable.");
+            if (isMainFrame) interceptedPackagedViteMainDocument.set(true);
             Map<String, String> headers = new LinkedHashMap<>();
             headers.put("Cache-Control", "no-store");
             headers.put("X-Content-Type-Options", "nosniff");
@@ -524,6 +532,20 @@ public final class LocalMediaWebViewClient extends WebViewClient {
                     && !"/~offline".equals(path)
                     && !isViteServerAuthCallback(uri)
                     && !"/_vite-poc/__native_preflight__.html".equals(path);
+        } catch (RuntimeException ignored) {
+            return false;
+        }
+    }
+
+    private static boolean isVitePocCapabilityDocumentUrl(String value) {
+        if (isVitePocUiDocumentUrl(value)) return true;
+        if (value == null) return false;
+        try {
+            Uri uri = Uri.parse(value);
+            return "https".equalsIgnoreCase(uri.getScheme())
+                    && isAppHost(uri.getHost())
+                    && (uri.getPort() == -1 || uri.getPort() == 443)
+                    && "/_vite-poc/__native_preflight__.html".equals(uri.getPath());
         } catch (RuntimeException ignored) {
             return false;
         }

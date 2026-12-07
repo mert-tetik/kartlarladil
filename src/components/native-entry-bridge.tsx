@@ -16,6 +16,11 @@ import { useProgressStats } from "@/features/progress/progress-client";
 import { useOptionalMobileDayStreakOverlay } from "@/app/components/mobile-day-streak-overlay-provider";
 import { useMissionWaitingCount } from "@/features/missions/use-mission-waiting-count";
 import { useLeaderboardData } from "@/features/leaderboard/use-leaderboard";
+import {
+  hasNativeCapability,
+  notifyNativeCapability,
+  requestNativeCapability,
+} from "@/lib/native-capability-bridge";
 
 export const NATIVE_ENTRY_INTENT_EVENT = "foxiesdeck:native-entry-intent";
 
@@ -26,15 +31,6 @@ export type NativeEntryIntent = {
 
 declare global {
   interface Window {
-    FoxiesDeckNativeEntry?: {
-      reportAuthError?: (message: string) => void;
-      reportAuthConfirmation?: (message: string) => void;
-      openGoogleAuthUrl?: (url: string) => boolean;
-      reportWebBridgeReady?: () => void;
-      reportWebLandingReady?: () => void;
-      setEntryContext?: (payload: string) => void;
-      setEntryReady?: () => void;
-    };
     __foxiesDeckNativeOpenIntent?: (
       intent: string,
       payload?: Record<string, unknown> | null,
@@ -48,16 +44,12 @@ declare global {
 }
 
 function notifyNative(method: "reportAuthError" | "reportAuthConfirmation", message: string) {
-  try {
-    window.FoxiesDeckNativeEntry?.[method]?.(message);
-  } catch {
-    // Native callbacks are optional; the web flow remains authoritative.
-  }
+  notifyNativeCapability("entry", method, message);
 }
 
 function getNativeAuthDestination(nextPath: string | undefined) {
   const destination = nextPath ?? "/";
-  if (typeof window === "undefined" || !window.FoxiesDeckNativeEntry) return destination;
+  if (typeof window === "undefined" || !hasNativeCapability("entry")) return destination;
 
   try {
     const url = new URL(destination, window.location.origin);
@@ -118,7 +110,8 @@ export function NativeEntryBridge() {
         // OAuth URL to the system browser. Navigating the hidden WebView here
         // would replace the page that owns the PKCE/callback bridge and could
         // reveal the WebView intro before Google opens.
-        const openedExternally = window.FoxiesDeckNativeEntry?.openGoogleAuthUrl?.(data.url) === true;
+        const openedExternally = await requestNativeCapability<boolean>("entry", "openGoogleAuthUrl", data.url)
+          .catch(() => false);
         if (!openedExternally) window.location.assign(data.url);
       } catch {
         notifyNative("reportAuthError", "Google sign-in could not be started.");
@@ -181,7 +174,7 @@ export function NativeEntryBridge() {
     // native surface is dismissed. Tell Android that the callback functions
     // above are installed before it flushes a queued auth/intent action.
     try {
-      window.FoxiesDeckNativeEntry?.reportWebBridgeReady?.();
+      notifyNativeCapability("entry", "reportWebBridgeReady");
     } catch {
       // The native bridge is optional in ordinary browser sessions.
     }
@@ -196,8 +189,7 @@ export function NativeEntryBridge() {
   }, [applyNativeSnapshot, loadCloudInventory]);
 
   useEffect(() => {
-    const bridge = window.FoxiesDeckNativeEntry;
-    if (!bridge?.setEntryContext || !bridge.setEntryReady) return;
+    if (!hasNativeCapability("entry")) return;
     if (hasSupabaseBrowserConfig() && !isSessionReady) return;
     if (user && !inventoryHydrated) return;
 
@@ -229,7 +221,7 @@ export function NativeEntryBridge() {
     const isNativeEntryRoute = pathname === "/" || pathname === "/native-launch";
     const nativeSurfaceAllowed = isNativeEntryRoute && !Boolean(dayStreakOverlay?.isOpen);
 
-    bridge.setEntryContext(JSON.stringify({
+    notifyNativeCapability("entry", "setEntryContext", JSON.stringify({
       authenticated: Boolean(user),
       userId: user?.id ?? null,
       displayName: profile?.displayName ?? "",
@@ -262,10 +254,10 @@ export function NativeEntryBridge() {
       waitingMissionCount,
       nativeSurfaceAllowed,
     }));
-    if (isNativeEntryRoute) bridge.setEntryReady();
+    if (isNativeEntryRoute) notifyNativeCapability("entry", "setEntryReady");
     if (pathname === "/" && user && isSessionReady && inventoryHydrated) {
       try {
-        bridge.reportWebLandingReady?.();
+        notifyNativeCapability("entry", "reportWebLandingReady");
       } catch {
         // The native shell may be an older build without the handoff callback.
       }

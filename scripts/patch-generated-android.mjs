@@ -44,6 +44,7 @@ export const ANDROID_JAVA_TEMPLATE_FILES = [
   "NativeMediaStore.java",
   "NativeBillingBridge.java",
   "NativeBillingAsyncBridge.java",
+  "NativeCapabilitiesAsyncBridge.java",
   "NativeTextToSpeechBridge.java",
   "NativeVibrationBridge.java",
   "NativeLoadingIndicatorView.java",

@@ -104,6 +104,7 @@ describe("reproducible Android Firebase bootstrap", () => {
     expect(patcherSource).toContain('"NativeMetaAnalytics.java"');
     expect(patcherSource).toContain('"NativeWebViewStartup.java"');
     expect(patcherSource).toContain('"NativeBillingAsyncBridge.java"');
+    expect(patcherSource).toContain('"NativeCapabilitiesAsyncBridge.java"');
 
     const applicationTemplate = fs.readFileSync(
       path.join(PROJECT_ROOT, "scripts", "android-template", "Application.java"),
@@ -201,6 +202,34 @@ describe("reproducible Android Firebase bootstrap", () => {
     expect(serviceWorkerSetupIndex).toBeGreaterThanOrEqual(0);
     expect(serviceWorkerSetupIndex).toBeLessThan(webViewConstructionIndex);
     expect(launcherActivitySource).toContain("mediaWebViewClient.attachWebView(webView)");
+    const bridgeSetupStart = launcherActivitySource.indexOf('Trace.beginSection("FD:WebView.javascriptBridges")');
+    const bridgeSetupEnd = launcherActivitySource.indexOf("Trace.endSection();", bridgeSetupStart);
+    const bridgeSetupSource = launcherActivitySource.slice(bridgeSetupStart, bridgeSetupEnd);
+    const legacyBridgeBranch = bridgeSetupSource.indexOf("Existing installed Next.js shells retain");
+    expect(bridgeSetupSource).toContain("WebViewCompat.addWebMessageListener(");
+    expect(bridgeSetupSource.slice(0, legacyBridgeBranch)).not.toContain("addJavascriptInterface(");
+    expect(bridgeSetupSource.slice(legacyBridgeBranch)).toContain("addJavascriptInterface(");
+    expect(launcherActivitySource).toContain("if (vitePocMode) return false;");
+    expect(launcherActivitySource).toContain("dispatchViteNativeCapability");
+    expect(launcherActivitySource).toContain("FoxiesDeckNativeApp");
+    expect(launcherActivitySource).toContain("showViteBridgeCompatibilityError");
+
+    const capabilitiesBridgeSource = fs.readFileSync(
+      path.join(PROJECT_ROOT, "scripts", "android-template", "NativeCapabilitiesAsyncBridge.java"),
+      "utf8",
+    );
+    expect(capabilitiesBridgeSource).toContain("isMainFrame");
+    expect(capabilitiesBridgeSource).toContain('"www.foxiesdeck.com"');
+    expect(capabilitiesBridgeSource).toContain('"foxiesdeck.com"');
+    expect(capabilitiesBridgeSource).toContain("isVerifiedPackagedViteDocument");
+    expect(capabilitiesBridgeSource).toContain("MAX_MESSAGE_CHARS = 128_000");
+
+    const ttsBridgeSource = fs.readFileSync(
+      path.join(PROJECT_ROOT, "scripts", "android-template", "NativeTextToSpeechBridge.java"),
+      "utf8",
+    );
+    expect(ttsBridgeSource).toContain("requireVerifiedLocalPage");
+    expect(ttsBridgeSource).toContain("isVerifiedPackagedVitePage(webView.getUrl())");
 
     const reviewActivitySource = fs.readFileSync(
       path.join(PROJECT_ROOT, "scripts", "android-template", "EventReceiverActivity.java"),
@@ -267,6 +296,10 @@ describe("reproducible Android Firebase bootstrap", () => {
         path.join(packageJavaDir, "NativeLoadingCatalog.java"),
         "utf8",
       );
+      const capabilitiesBridgeSource = fs.readFileSync(
+        path.join(packageJavaDir, "NativeCapabilitiesAsyncBridge.java"),
+        "utf8",
+      );
       const patchedGradle = fs.readFileSync(path.join(projectDir, "app", "build.gradle"), "utf8");
       const patchedManifest = fs.readFileSync(
         path.join(projectDir, "app", "src", "main", "AndroidManifest.xml"),
@@ -283,6 +316,7 @@ describe("reproducible Android Firebase bootstrap", () => {
       expect(nativeLoadingCatalogSource).toContain("random.nextInt(index + 1)");
       expect(nativeLoadingCatalogSource).toContain("Foxy is getting ready to open");
       expect(nativeLoadingCatalogSource).toContain("new String[Math.min(8, candidates.length)]");
+      expect(capabilitiesBridgeSource).toContain("package com.example.app;");
       expect(patchedGradle).toContain("id 'com.google.gms.google-services'");
       expect(patchedGradle).toContain("implementation 'com.google.firebase:firebase-analytics'");
       expect(patchedGradle).toContain("implementation 'com.facebook.android:facebook-core:19.0.1'");
