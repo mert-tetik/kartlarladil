@@ -448,49 +448,6 @@ try {
     await customCardLayer.waitFor({ state: "hidden", timeout: 5_000 }).catch(() => undefined);
   }
 
-  await page.locator('[data-tutorial-target="landing-card-groups"]').click();
-  const groupsLayer = page.locator('[data-tutorial-layer="card-groups"]');
-  landingCardActions.groupsOverlayOpened = await groupsLayer.waitFor({ state: "visible", timeout: 10_000 })
-    .then(() => true)
-    .catch(() => false);
-  if (landingCardActions.groupsOverlayOpened) {
-    const firstGroup = groupsLayer.locator("article").first();
-    const expandGroup = firstGroup.locator('button[aria-expanded]').first();
-    await expandGroup.click();
-    landingCardActions.groupExpanded = await expandGroup.getAttribute("aria-expanded") === "true";
-    const addCardButton = firstGroup.locator('button[aria-label$="Add to cards"]').first();
-    const addGroupCardResponse = page.waitForResponse((response) => {
-      const url = new URL(response.url());
-      return url.origin === appOrigin
-        && url.pathname === "/api/mobile/v1/mutate"
-        && response.request().method() === "POST";
-    }, { timeout: 15_000 });
-    if (await addCardButton.isVisible().catch(() => false)) {
-      landingCardActions.groupCardSourceKey = await addCardButton.getAttribute("aria-label");
-      await addCardButton.click();
-      const batchResponse = await addGroupCardResponse;
-      landingCardActions.batchMutationObserved = batchResponse.request().postDataJSON().operation === "add_cards"
-        && inventoryBatchMutation?.operation === "add_cards"
-        && Array.isArray(inventoryBatchMutation.sourceKeys)
-        && inventoryBatchMutation.sourceKeys.length === 1;
-      const persistedSourceKey = inventoryBatchMutation?.sourceKeys?.[0] ?? null;
-      landingCardActions.groupCardPersistedLocally = typeof persistedSourceKey === "string"
-        && await page.waitForFunction((sourceKey) => {
-          try {
-            const persisted = JSON.parse(localStorage.getItem("foxiesdeck:v3") ?? "null");
-            return Array.isArray(persisted?.state?.cards)
-              && persisted.state.cards.some((card) => card.cardId === sourceKey && card.status === "active");
-          } catch {
-            return false;
-          }
-        }, persistedSourceKey, { timeout: 10_000 }).then(() => true).catch(() => false);
-    } else {
-      await addGroupCardResponse.catch(() => undefined);
-    }
-    await groupsLayer.locator("button[data-mobile-back-close]").click();
-    await groupsLayer.waitFor({ state: "hidden", timeout: 5_000 }).catch(() => undefined);
-  }
-
   await page.setViewportSize({ width: 1280, height: 900 });
 
   const inventoryAdd = {
@@ -665,6 +622,7 @@ try {
           group: "[data-quiz-group-option]",
           "sentence-completion": "[data-quiz-sentence-option]",
         };
+        const learnedCorrectAnswers = new Map();
         for (let attempt = 0; attempt < 10; attempt += 1) {
           if (await resultView.isVisible().catch(() => false)) break;
           const activeBonusQuestion = page.locator("[data-bonus-question]:visible").first();
@@ -702,13 +660,53 @@ try {
           const activeQuestion = page.locator("[data-quiz-question-content]:visible").first();
           const questionType = await activeQuestion.getAttribute("data-quiz-question-content").catch(() => null);
           const selector = questionType ? answerSelectors[questionType] : null;
-          if (selector && await page.locator(selector).first().isVisible().catch(() => false)) {
-            await page.locator(selector).first().click({ timeout: 5_000 });
-          } else if (questionType === "text") {
+          const answerContext = await page.evaluate(() => {
+            const visible = (element) => Boolean(element && element.getClientRects().length);
+            const card = Array.from(document.querySelectorAll("[data-quiz-mobile-card]")).find(visible);
+            const cardTerm = card?.getAttribute("data-quiz-card-term") ?? "";
+            const cardFace = Array.from(card?.querySelectorAll("article[data-card-face]") ?? []).find(visible);
+            const text = (element) => element?.textContent?.trim() ?? "";
+            return {
+              cardTerm,
+              cardTranslation: text(cardFace?.querySelector('[data-testid="card-translation"]')),
+              cardGroupImage: cardFace?.querySelector("[data-card-group-image]")?.getAttribute("src") ?? null,
+              proposedMeaning: text(document.querySelector("[data-quiz-true-false-meaning]")),
+            };
+          });
+          const answerKey = `${answerContext.cardTerm}\u0000${questionType ?? ""}`;
+          if (questionType === "text") {
             const answerInput = page.locator('[data-quiz-question-content="text"] input[type="text"]');
-            if (!await answerInput.isVisible().catch(() => false)) break;
-            await answerInput.fill("synthetic quiz answer");
+            if (!await answerInput.isVisible().catch(() => false) || !answerContext.cardTerm) break;
+            await answerInput.fill(answerContext.cardTerm);
             await page.locator('[data-quiz-question-content="text"] button').first().click({ timeout: 5_000 });
+          } else if (selector && await page.locator(selector).first().isVisible().catch(() => false)) {
+            const normalize = (value) => value.normalize("NFKC").trim().toLocaleLowerCase().replace(/\s+/gu, " ");
+            const options = await page.locator(selector).evaluateAll((buttons) => buttons.map((button) => ({
+              value: button.getAttribute(button.getAttributeNames().find((name) => name.startsWith("data-quiz-") && name.endsWith("-option")) ?? "") ?? "",
+              text: button.textContent?.trim() ?? "",
+              image: button.querySelector("img")?.getAttribute("src") ?? null,
+            })));
+            let correctValue = learnedCorrectAnswers.get(answerKey) ?? null;
+            const normalizedTerm = normalize(answerContext.cardTerm);
+            const normalizedTranslation = normalize(answerContext.cardTranslation.split(",")[0] ?? "");
+            if (questionType === "true-false") {
+              const proposedMeaning = answerContext.proposedMeaning.match(/=\s*([^\n]+)/u)?.[1] ?? "";
+              const proposed = normalize(proposedMeaning);
+              const actual = normalize(answerContext.cardTranslation);
+              const matchesActual = proposed.length > 0
+                && (actual === proposed || actual.split(",").some((meaning) => normalize(meaning) === proposed));
+              correctValue = matchesActual ? "true" : "false";
+            } else if (questionType === "choice") {
+              correctValue = options.find((option) => normalize(option.value) === normalizedTranslation)?.value ?? correctValue;
+            } else if (questionType === "listening" || questionType === "sentence-completion") {
+              correctValue = options.find((option) => normalize(option.value) === normalizedTerm)?.value ?? correctValue;
+            } else if (questionType === "group" && answerContext.cardGroupImage) {
+              correctValue = options.find((option) => option.image?.endsWith(answerContext.cardGroupImage.split("/").pop()))?.value ?? correctValue;
+            }
+            const optionIndex = correctValue
+              ? options.findIndex((option) => option.value === correctValue)
+              : -1;
+            await page.locator(selector).nth(optionIndex >= 0 ? optionIndex : 0).click({ timeout: 5_000 });
           } else {
             break;
           }
@@ -720,6 +718,17 @@ try {
             mobileContinue.waitFor({ state: "visible", timeout: 12_000 }).then(() => "mobile").catch(() => null),
             desktopContinue.waitFor({ state: "visible", timeout: 12_000 }).then(() => "desktop").catch(() => null),
           ]);
+          if (selector) {
+            const correctButton = page.locator(`${selector}[data-quiz-answer-feedback="correct"]`).first();
+            const correctAttribute = await correctButton.evaluate((button) => button.getAttributeNames()).catch(() => []);
+            const optionAttribute = correctAttribute.find((name) => name.startsWith("data-quiz-") && name.endsWith("-option"));
+            const revealedCorrectValue = optionAttribute
+              ? await correctButton.getAttribute(optionAttribute).catch(() => null)
+              : null;
+            if (revealedCorrectValue && answerContext.cardTerm) {
+              learnedCorrectAnswers.set(`${answerContext.cardTerm}\u0000${questionType}`, revealedCorrectValue);
+            }
+          }
           if (feedbackReady === "mobile") await mobileContinue.click({ timeout: 5_000 });
           else if (feedbackReady === "desktop") await desktopContinue.click({ timeout: 5_000 });
           else break;
@@ -779,6 +788,54 @@ try {
   learnFlow.quizPreparationResources = quizPerformance.resources;
   learnFlow.longTasksDuringQuizPrep = quizPerformance.longTasks;
   learnFlow.quizWorkerTimings = quizPerformance.workers;
+
+  // Run the batch-add regression after the one-card quiz attempt so this
+  // scenario cannot change the quiz fixture by adding a second active card.
+  await page.goto(appUrl, { waitUntil: "domcontentloaded", timeout: 25_000 });
+  await page.locator("[data-mobile-landing-dashboard]").waitFor({ state: "visible", timeout: 15_000 });
+  await page.locator('[data-tutorial-target="landing-card-groups"]').click();
+  const groupsLayer = page.locator('[data-tutorial-layer="card-groups"]');
+  landingCardActions.groupsOverlayOpened = await groupsLayer.waitFor({ state: "visible", timeout: 10_000 })
+    .then(() => true)
+    .catch(() => false);
+  if (landingCardActions.groupsOverlayOpened) {
+    const firstGroup = groupsLayer.locator("article").first();
+    const expandGroup = firstGroup.locator('button[aria-expanded]').first();
+    await expandGroup.click();
+    landingCardActions.groupExpanded = await expandGroup.getAttribute("aria-expanded") === "true";
+    const addCardButton = firstGroup.locator('button[aria-label$="Add to cards"]').first();
+    const addGroupCardResponse = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return url.origin === appOrigin
+        && url.pathname === "/api/mobile/v1/mutate"
+        && response.request().method() === "POST";
+    }, { timeout: 15_000 });
+    if (await addCardButton.isVisible().catch(() => false)) {
+      landingCardActions.groupCardSourceKey = await addCardButton.getAttribute("aria-label");
+      await addCardButton.click();
+      const batchResponse = await addGroupCardResponse;
+      landingCardActions.batchMutationObserved = batchResponse.request().postDataJSON().operation === "add_cards"
+        && inventoryBatchMutation?.operation === "add_cards"
+        && Array.isArray(inventoryBatchMutation.sourceKeys)
+        && inventoryBatchMutation.sourceKeys.length === 1;
+      const persistedSourceKey = inventoryBatchMutation?.sourceKeys?.[0] ?? null;
+      landingCardActions.groupCardPersistedLocally = typeof persistedSourceKey === "string"
+        && await page.waitForFunction((sourceKey) => {
+          try {
+            const persisted = JSON.parse(localStorage.getItem("foxiesdeck:v3") ?? "null");
+            return Array.isArray(persisted?.state?.cards)
+              && persisted.state.cards.some((card) => card.cardId === sourceKey && card.status === "active");
+          } catch {
+            return false;
+          }
+        }, persistedSourceKey, { timeout: 10_000 }).then(() => true).catch(() => false);
+    } else {
+      await addGroupCardResponse.catch(() => undefined);
+    }
+    await groupsLayer.locator("button[data-mobile-back-close]").click();
+    await groupsLayer.waitFor({ state: "hidden", timeout: 5_000 }).catch(() => undefined);
+  }
+
   await page.screenshot({ path: screenshotPath, fullPage: false });
 
   report = {
@@ -825,7 +882,6 @@ try {
       && learnFlow.quizCompletionVisible
       && learnFlow.quizResultStage === "summary"
       && Boolean(learnFlow.questionType)
-      && await page.locator('[data-quiz-result-view][data-quiz-result-stage="summary"]:visible').isVisible()
       && Boolean(await page.evaluate(() => Array.from(document.scripts)
         .map((script) => script.src)
         .some((src) => new URL(src, location.href).pathname.startsWith("/_vite-poc/assets/index-")))),
