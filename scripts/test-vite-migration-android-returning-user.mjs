@@ -49,7 +49,9 @@ const profile = {
   quizResultMedals: 0,
   gamePoints: 0,
   gemPoints: 0,
-  blueGems: 0,
+  // Supply synthetic-only balance so the real podium removal confirmation is
+  // enabled; the corresponding mocked mutation spends the exact 40-gem cost.
+  blueGems: 100,
   greenGems: 0,
   purpleGems: 0,
   pushMarketingEnabled: false,
@@ -106,7 +108,7 @@ const profileRow = {
   quiz_result_medals: 0,
   game_points: 0,
   gem_points: 0,
-  blue_gems: 0,
+  blue_gems: 100,
   green_gems: 0,
   purple_gems: 0,
   push_marketing_enabled: false,
@@ -146,6 +148,7 @@ try {
   const apiPaths = [];
   const routeTransitions = [`${new URL(page.url()).pathname}${new URL(page.url()).search}`];
   let profileRequestMocked = false;
+  let gemCardRemovalMutation = null;
   let syntheticInventory = [];
   let syntheticAttempts = [];
   let inventoryAddMutation = null;
@@ -217,6 +220,7 @@ try {
       } else if (url.pathname.endsWith("/mutate") && route.request().method() === "POST") {
         const mutation = route.request().postDataJSON();
         let batchResult = null;
+        let gemActionResult = null;
         if (mutation.operation === "add_card" && typeof mutation.sourceKey === "string") {
           inventoryAddMutation = { operation: mutation.operation, sourceKey: mutation.sourceKey };
           if (!syntheticInventory.some((item) => item.cardId === mutation.sourceKey)) {
@@ -253,8 +257,26 @@ try {
             mode: mutation.mode === "learned" ? "learned" : "active",
             createdAt: new Date().toISOString(),
           }, ...syntheticAttempts].slice(0, 100);
+        } else if (mutation.operation === "gem_card_action" && mutation.action === "remove") {
+          gemCardRemovalMutation = {
+            operation: mutation.operation,
+            action: mutation.action,
+            sourceKey: mutation.sourceKey,
+          };
+          const cardIndex = syntheticInventory.findIndex((card) => card.cardId === mutation.sourceKey);
+          if (cardIndex >= 0 && profile.blueGems >= 40) {
+            syntheticInventory.splice(cardIndex, 1);
+            profile.blueGems -= 40;
+            profileRow.blue_gems = profile.blueGems;
+            gemActionResult = {
+              status: "success",
+              balances: { blue: profile.blueGems, green: profile.greenGems, purple: profile.purpleGems },
+            };
+          } else {
+            gemActionResult = { status: "error", errorCode: "synthetic_gem_remove_rejected" };
+          }
         }
-        body = {
+        body = gemActionResult ?? {
           status: "success",
           message: "",
           data: {
@@ -945,6 +967,80 @@ try {
     await groupsLayer.waitFor({ state: "hidden", timeout: 5_000 }).catch(() => undefined);
   }
 
+  // Exercise the owned-card podium's real gem-confirmed remove action against
+  // the synthetic API fixture, then verify both the mock server and local store
+  // reconcile the same source key.
+  const cardRemoval = {
+    podiumOpened: false,
+    removeActionEnabled: false,
+    confirmationOpened: false,
+    mutationObserved: false,
+    serverInventoryUpdated: false,
+    localInventoryUpdated: false,
+    gemBalanceDebited: false,
+    sourceKey: null,
+  };
+  await page.setViewportSize(originalViewport);
+  await page.locator("#main-content").waitFor({ state: "visible", timeout: 15_000 });
+  const cardCenterToggle = page.locator('[data-tutorial-target="landing-card-center"]');
+  await cardCenterToggle.waitFor({ state: "visible", timeout: 10_000 });
+  if (await cardCenterToggle.getAttribute("aria-expanded") !== "true") {
+    await cardCenterToggle.click({ position: { x: 64, y: 28 } });
+  }
+  await page.locator("[data-mobile-card-filters]").waitFor({ state: "visible", timeout: 10_000 });
+  const ownedCard = page.locator("[data-mobile-vocabulary-card]").first();
+  await ownedCard.waitFor({ state: "visible", timeout: 10_000 });
+  await ownedCard.click();
+  const podium = page.locator("[data-mobile-card-podium-overlay]");
+  cardRemoval.podiumOpened = await podium.waitFor({ state: "visible", timeout: 10_000 }).then(() => true).catch(() => false);
+  if (cardRemoval.podiumOpened) {
+    const removeButton = podium.locator("[data-card-gem-actions] button").first();
+    cardRemoval.removeActionEnabled = await removeButton.isEnabled().catch(() => false);
+    if (cardRemoval.removeActionEnabled) {
+      await removeButton.click();
+      const confirmation = page.locator('[role="alertdialog"]');
+      cardRemoval.confirmationOpened = await confirmation.waitFor({ state: "visible", timeout: 5_000 })
+        .then(() => true)
+        .catch(() => false);
+      if (cardRemoval.confirmationOpened) {
+        const removeResponse = page.waitForResponse((response) => {
+          const url = new URL(response.url());
+          return url.origin === appOrigin
+            && url.pathname === "/api/mobile/v1/mutate"
+            && response.request().method() === "POST";
+        }, { timeout: 15_000 });
+        await confirmation.locator("button").nth(1).click();
+        const response = await removeResponse;
+        const mutation = response.request().postDataJSON();
+        cardRemoval.sourceKey = mutation.sourceKey ?? null;
+        cardRemoval.mutationObserved = response.ok()
+          && mutation.operation === "gem_card_action"
+          && mutation.action === "remove"
+          && gemCardRemovalMutation?.sourceKey === mutation.sourceKey;
+        cardRemoval.serverInventoryUpdated = typeof mutation.sourceKey === "string"
+          && !syntheticInventory.some((card) => card.cardId === mutation.sourceKey);
+        cardRemoval.localInventoryUpdated = typeof mutation.sourceKey === "string"
+          && await page.waitForFunction((sourceKey) => {
+            try {
+              const persisted = JSON.parse(localStorage.getItem("foxiesdeck:v3") ?? "null");
+              return Array.isArray(persisted?.state?.cards)
+                && !persisted.state.cards.some((card) => card.cardId === sourceKey);
+            } catch {
+              return false;
+            }
+          }, mutation.sourceKey, { timeout: 10_000 }).then(() => true).catch(() => false);
+        cardRemoval.gemBalanceDebited = profile.blueGems === 60
+          && response.status() === 200
+          && response.request().postDataJSON().action === "remove";
+        await podium.locator("button[data-mobile-back-close]").click();
+        await podium.waitFor({ state: "hidden", timeout: 5_000 }).catch(() => undefined);
+        if (await cardCenterToggle.getAttribute("aria-expanded") === "true") {
+          await cardCenterToggle.click({ position: { x: 64, y: 28 } });
+        }
+      }
+    }
+  }
+
   await page.screenshot({ path: screenshotPath, fullPage: false });
 
   report = {
@@ -961,6 +1057,7 @@ try {
     mockedProfileRequest: profileRequestMocked,
     landingCardActions,
     inventoryAdd,
+    cardRemoval,
     learnFlow,
     routeTransitions: [...new Set(routeTransitions)],
     apiPaths: [...new Set(apiPaths)].sort(),
@@ -985,6 +1082,13 @@ try {
       && inventoryAdd.localInventoryPersisted
       && inventoryAdd.routeAfterNavigation === "/_vite-poc/my-cards"
       && inventoryAdd.cardVisibleAfterNavigation
+      && cardRemoval.podiumOpened
+      && cardRemoval.removeActionEnabled
+      && cardRemoval.confirmationOpened
+      && cardRemoval.mutationObserved
+      && cardRemoval.serverInventoryUpdated
+      && cardRemoval.localInventoryUpdated
+      && cardRemoval.gemBalanceDebited
       && learnFlow.startLearningEnabled
       && learnFlow.route?.startsWith("/_vite-poc/learn")
       && learnFlow.presentationSelectionVisible
@@ -1015,7 +1119,28 @@ try {
       });
     return {
       route: `${location.pathname}${location.search}`,
+      viewport: {
+        innerWidth: window.innerWidth,
+        innerHeight: window.innerHeight,
+        screenWidth: window.screen.width,
+        screenHeight: window.screen.height,
+        devicePixelRatio: window.devicePixelRatio,
+      },
       landingVisible: Boolean(document.querySelector("[data-mobile-landing-dashboard]")),
+      drawCardTargets: Array.from(document.querySelectorAll('[data-tutorial-target="landing-draw-cards"]')).map((element) => ({
+        visible: Boolean(element.getClientRects().length),
+        display: getComputedStyle(element).display,
+        rect: element.getBoundingClientRect().toJSON(),
+      })),
+      drawCardLayers: Array.from(document.querySelectorAll('[data-tutorial-layer="draw-cards"]')).map((element) => ({
+        visible: Boolean(element.getClientRects().length),
+        ariaHidden: element.getAttribute("aria-hidden"),
+        phase: element.getAttribute("data-card-swipe-phase"),
+        display: getComputedStyle(element).display,
+        visibility: getComputedStyle(element).visibility,
+        opacity: getComputedStyle(element).opacity,
+        rect: element.getBoundingClientRect().toJSON(),
+      })),
       authGatewayVisible: Boolean(document.querySelector("[data-mobile-auth-gateway]")),
       accountButtonCount: document.querySelectorAll('button[aria-haspopup="menu"]').length,
       syntheticEmailVisible: document.body.innerText.includes("android-returning-user@example.invalid"),
