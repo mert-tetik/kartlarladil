@@ -17,6 +17,7 @@ const {
   frameSequencePlayerMock,
   trackAnalyticsEventMock,
   sendTwaAnalyticsEventMock,
+  trackTwaQualityActivationMock,
 } = vi.hoisted(() => ({
   playFlowButtonSoundMock: vi.fn(),
   resetFlowButtonSoundMock: vi.fn(),
@@ -36,6 +37,7 @@ const {
   },
   trackAnalyticsEventMock: vi.fn(),
   sendTwaAnalyticsEventMock: vi.fn(),
+  trackTwaQualityActivationMock: vi.fn(),
 }));
 
 vi.mock("@/components/webp-frame-sequence-player", async () => {
@@ -99,7 +101,10 @@ vi.mock("@/i18n/locale-provider", () => ({
 
 vi.mock("@/lib/vibration", () => ({ vibrate: vi.fn() }));
 vi.mock("@/lib/analytics-events", () => ({ trackAnalyticsEvent: trackAnalyticsEventMock }));
-vi.mock("@/lib/twa-analytics", () => ({ sendTwaAnalyticsEvent: sendTwaAnalyticsEventMock }));
+vi.mock("@/lib/twa-analytics", () => ({
+  sendTwaAnalyticsEvent: sendTwaAnalyticsEventMock,
+  trackTwaQualityActivation: trackTwaQualityActivationMock,
+}));
 vi.mock("@/lib/flow-button-sound", () => ({
   playFlowButtonSound: (...args: unknown[]) => playFlowButtonSoundMock(...args),
   resetFlowButtonSoundSequence: (...args: unknown[]) => resetFlowButtonSoundMock(...args),
