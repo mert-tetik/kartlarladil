@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ThemeProvider } from "@/components/theme-provider";
 import { LocaleProvider } from "@/i18n/locale-provider";
 import { AuthSessionProvider } from "@/features/auth/auth-client";
@@ -11,9 +11,27 @@ vi.mock("@/features/leaderboard/use-leaderboard", () => ({
   useLeaderboardData: () => ({ data: null }),
 }));
 
-const user = { id: "user-for-streak-reminder-test" } as AuthShellUser;
+const user: AuthShellUser = {
+  id: "user-for-streak-reminder-test",
+  email: "streak-reminder@example.test",
+  profile: {
+    displayName: "Streak Reminder Test",
+    preferredLanguageCode: null,
+    preferredUiLocale: "tr",
+    preferredTier: null,
+    onboardingCompleted: true,
+    aiPracticePoints: 0,
+    chestPoints: 0,
+    theme: "default-dark",
+  },
+};
 
 describe("MobileDayStreakOverlayProvider landing reminder", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
   it("opens once after a quiz returns to landing and does not reopen on the same day", () => {
     vi.useFakeTimers();
     window.localStorage.clear();
@@ -43,6 +61,9 @@ describe("MobileDayStreakOverlayProvider landing reminder", () => {
       </LocaleProvider>,
     );
 
+    act(() => {
+      vi.advanceTimersByTime(0);
+    });
     expect(screen.getByRole("dialog")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Kapat" }));
@@ -56,7 +77,5 @@ describe("MobileDayStreakOverlayProvider landing reminder", () => {
       vi.advanceTimersByTime(1);
     });
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-
-    vi.restoreAllMocks();
   });
 });

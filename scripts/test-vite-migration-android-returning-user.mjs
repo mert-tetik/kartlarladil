@@ -856,6 +856,10 @@ try {
   const landingNavigationStartedAt = Date.now();
   await page.goto(appUrl, { waitUntil: "commit", timeout: 25_000 });
   landingWaitStrategy = "native-landing-ready signal + painted dashboard + painted account action";
+  await page.evaluate(() => {
+    window.__foxiesDeckLandingReadinessGateTransitions = [];
+    window.__foxiesDeckLandingReadinessGateLast = {};
+  });
   await page.waitForFunction(() => {
     const dashboard = document.querySelector("[data-mobile-landing-dashboard]");
     const accountAction = document.querySelector('button[aria-haspopup="menu"]');
@@ -871,10 +875,27 @@ try {
       }
       return true;
     };
-    return window.__foxiesDeckNativeLandingReady === true
-      && !document.querySelector("[data-mobile-auth-gateway]")
-      && isPainted(dashboard)
-      && isPainted(accountAction);
+    const gates = {
+      nativeLandingReady: window.__foxiesDeckNativeLandingReady === true,
+      authGatewayAbsent: !document.querySelector("[data-mobile-auth-gateway]"),
+      dashboardPainted: isPainted(dashboard),
+      accountActionFound: Boolean(accountAction),
+      accountActionPainted: isPainted(accountAction),
+    };
+    const last = window.__foxiesDeckLandingReadinessGateLast;
+    const transitions = window.__foxiesDeckLandingReadinessGateTransitions;
+    for (const [gate, ready] of Object.entries(gates)) {
+      if (last[gate] !== ready) {
+        transitions.push({ gate, ready, documentElapsedMs: Math.round(performance.now()) });
+        last[gate] = ready;
+      }
+    }
+    const allReady = Object.values(gates).every(Boolean);
+    if (last.allReady !== allReady) {
+      transitions.push({ gate: "allReady", ready: allReady, documentElapsedMs: Math.round(performance.now()) });
+      last.allReady = allReady;
+    }
+    return allReady;
   }, undefined, { timeout: 90_000, polling: 100 });
   landingReadyMs = Date.now() - landingNavigationStartedAt;
   landingReadyDocumentMs = await page.evaluate(() => Math.round(performance.now()));
@@ -937,6 +958,7 @@ try {
         } : null,
         milestones,
         readinessEvents,
+        gateTransitions: window.__foxiesDeckLandingReadinessGateTransitions ?? [],
         screenInteractiveState,
         reactProfiles: window.__foxiesDeckVitePocReactProfiles ?? [],
         cpuProfile: cpuProfileSummary,
