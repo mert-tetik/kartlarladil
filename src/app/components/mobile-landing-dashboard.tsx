@@ -571,11 +571,22 @@ export function MobileLandingDashboard() {
 
     window.addEventListener(NATIVE_ENTRY_INTENT_EVENT, handleNativeIntent);
     window.__foxiesDeckNativeLandingReady = true;
+    window.dispatchEvent(new Event("foxiesdeck:landing-dashboard-mounted"));
     return () => {
       window.__foxiesDeckNativeLandingReady = false;
+      window.__foxiesDeckNativeLandingDataReady = false;
       window.removeEventListener(NATIVE_ENTRY_INTENT_EVENT, handleNativeIntent);
     };
   }, []);
+
+  useEffect(() => {
+    if (!isSessionReady || !hydrated || !inventorySnapshotSafe) {
+      window.__foxiesDeckNativeLandingDataReady = false;
+      return;
+    }
+    window.__foxiesDeckNativeLandingDataReady = true;
+    window.dispatchEvent(new Event("foxiesdeck:landing-local-data-ready"));
+  }, [hydrated, inventorySnapshotSafe, isSessionReady]);
 
   useEffect(() => {
     router.prefetch("/create-card");

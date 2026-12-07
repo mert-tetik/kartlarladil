@@ -4,7 +4,7 @@ import { DEFAULT_LOCALE, LOCALE_STORAGE_KEY, normalizeLocale } from "@/i18n/conf
 import { installNativeCapabilityBridge } from "@/lib/native-capability-bridge";
 import "./fonts.css";
 import "@/app/globals.css";
-import { recordVitePocReactProfile, reportPocMilestone } from "./readiness-probe";
+import { recordVitePocReactProfile, reportDocumentReadyMilestone, reportPocMilestone } from "./readiness-probe";
 import { hasPersistedSupabaseAuth } from "./auth-session-storage";
 import { RouterProvider } from "react-router";
 import { createVitePocRouter } from "./router";
@@ -13,6 +13,7 @@ import { retireLegacyServiceWorkers } from "./compat/legacy-service-worker";
 
 installNativeCapabilityBridge();
 reportPocMilestone("bundle_entry");
+reportDocumentReadyMilestone();
 installVersionedMobileFetch();
 void retireLegacyServiceWorkers(undefined, new URL("/_vite-poc/", window.location.origin).toString());
 

@@ -18,6 +18,7 @@ declare global {
       commitTime: number;
     }>;
     __foxiesDeckNativeLandingReady?: boolean;
+    __foxiesDeckNativeLandingDataReady?: boolean;
   }
 }
 
@@ -25,6 +26,7 @@ const JAVASCRIPT_BOOT_AT = performance.now();
 const IS_DIAGNOSTIC_PROFILE = new URLSearchParams(window.location.search).get("__poc_profile") === "1";
 let firstContentfulPaintReported = false;
 let diagnosticsReported = false;
+let domContentLoadedReported = false;
 const observedLongTasks: Array<{ startTime: number; duration: number }> = [];
 
 if (IS_DIAGNOSTIC_PROFILE && typeof PerformanceObserver !== "undefined") {
@@ -74,6 +76,23 @@ export function reportPocMilestone(name: string) {
     diagnosticsReported = true;
     reportVitePocDiagnostics();
   }
+}
+
+export function reportDocumentReadyMilestone() {
+  if (domContentLoadedReported) return;
+
+  const navigation = performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined;
+  if (document.readyState === "complete" || (navigation?.domContentLoadedEventEnd ?? 0) > 0) {
+    domContentLoadedReported = true;
+    reportPocMilestone("dom_content_loaded");
+    return;
+  }
+
+  document.addEventListener("DOMContentLoaded", () => {
+    if (domContentLoadedReported) return;
+    domContentLoadedReported = true;
+    reportPocMilestone("dom_content_loaded");
+  }, { once: true });
 }
 
 function reportVitePocDiagnostics() {
@@ -140,6 +159,26 @@ export function VitePocReadinessProbe() {
   useEffect(() => {
     reportPocMilestone("react_interactive");
 
+    let landingMountReported = false;
+    let landingDataReported = false;
+
+    const reportLandingMount = () => {
+      if (landingMountReported || !window.__foxiesDeckNativeLandingReady) return;
+      landingMountReported = true;
+      reportPocMilestone("landing_dashboard_mounted");
+    };
+
+    const reportLandingData = () => {
+      if (landingDataReported || !window.__foxiesDeckNativeLandingDataReady) return;
+      landingDataReported = true;
+      reportPocMilestone("landing_local_data_ready");
+    };
+
+    window.addEventListener("foxiesdeck:landing-dashboard-mounted", reportLandingMount);
+    window.addEventListener("foxiesdeck:landing-local-data-ready", reportLandingData);
+    reportLandingMount();
+    reportLandingData();
+
     let disposed = false;
     let firstDrawReported = false;
     let interactiveReported = false;
@@ -169,12 +208,14 @@ export function VitePocReadinessProbe() {
     const findInteractiveTarget = () => {
       const gateway = document.querySelector<HTMLElement>("[data-mobile-auth-gateway]");
       const gatewayAction = gateway?.querySelector<HTMLElement>("button:not(:disabled),a[href],input:not(:disabled)");
-      if (gatewayAction && isPainted(gatewayAction)) return gatewayAction;
+      if (gatewayAction && isPainted(gatewayAction)) return { element: gatewayAction, surface: "auth_gateway" as const };
 
       if (!window.__foxiesDeckNativeLandingReady) return null;
       const dashboard = document.querySelector<HTMLElement>("[data-mobile-landing-dashboard]");
       const dashboardAction = dashboard?.querySelector<HTMLElement>("button:not(:disabled),a[href],input:not(:disabled)");
-      return dashboardAction && isPainted(dashboardAction) ? dashboardAction : null;
+      return dashboardAction && isPainted(dashboardAction)
+        ? { element: dashboardAction, surface: "landing" as const }
+        : null;
     };
 
     const schedulePaintConfirmation = () => {
@@ -191,9 +232,13 @@ export function VitePocReadinessProbe() {
           if (!firstDrawReported) {
             firstDrawReported = true;
             reportPocMilestone("screen_first_draw");
+            const drawnTarget = findInteractiveTarget();
+            if (drawnTarget) reportPocMilestone(`screen_first_draw_target_${drawnTarget.surface}`);
           }
-          if (!disposed && findInteractiveTarget() && !interactiveReported) {
+          const interactiveTarget = findInteractiveTarget();
+          if (!disposed && interactiveTarget && !interactiveReported) {
             interactiveReported = true;
+            reportPocMilestone(`screen_interactive_target_${interactiveTarget.surface}`);
             reportPocMilestone("screen_interactive");
             window.clearInterval(retryTimer);
             observer.disconnect();
@@ -213,6 +258,8 @@ export function VitePocReadinessProbe() {
 
     return () => {
       disposed = true;
+      window.removeEventListener("foxiesdeck:landing-dashboard-mounted", reportLandingMount);
+      window.removeEventListener("foxiesdeck:landing-local-data-ready", reportLandingData);
       window.clearTimeout(timeout);
       window.clearInterval(retryTimer);
       observer.disconnect();

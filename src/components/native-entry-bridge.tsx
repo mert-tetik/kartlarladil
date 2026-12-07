@@ -36,6 +36,7 @@ declare global {
       payload?: Record<string, unknown> | null,
     ) => void;
     __foxiesDeckNativeLandingReady?: boolean;
+    __foxiesDeckNativeLandingDataReady?: boolean;
     __foxiesDeckNativeStartGoogleAuth?: (register: boolean, nextPath: string) => void;
     __foxiesDeckNativeSubmitEmailAuth?: (payload: string) => void;
     __foxiesDeckNativeTrack?: (eventName: string) => void;
