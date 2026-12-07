@@ -99,7 +99,7 @@ function buildGradle(projectDirectory, environment) {
   return new Promise((resolve, reject) => {
     const command = process.platform === "win32" ? "cmd.exe" : "./gradlew";
     const args = process.platform === "win32"
-      ? ["/d", "/s", "/c", "gradlew.bat assembleDebug --stacktrace"]
+      ? ["/d", "/s", "/c", "call .\\gradlew.bat assembleDebug --stacktrace"]
       : ["assembleDebug", "--stacktrace"];
     const child = spawn(command, args, { cwd: projectDirectory, env: environment, stdio: "inherit" });
     child.on("error", reject);

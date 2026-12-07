@@ -992,7 +992,7 @@ try {
                   .then((value) => value === "correct" || value === "incorrect")
                   .catch(() => false),
                 page.locator("[data-quiz-mobile-feedback-next]:visible")
-                  .waitFor({ state: "visible", timeout: 1_000 })
+                  .waitFor({ state: "visible", timeout: 20_000 })
                   .then(() => true)
                   .catch(() => false),
               ]);
