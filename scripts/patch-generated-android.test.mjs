@@ -437,6 +437,29 @@ describe("reproducible Android Firebase bootstrap", () => {
   }, 60_000);
 });
 
+describe("packaged Vite startup failure handling", () => {
+  it("shows a retryable local error for failed critical bundle loads without remote UI fallback", () => {
+    const webViewClient = fs.readFileSync(
+      path.join(PROJECT_ROOT, "scripts", "android-template", "LocalMediaWebViewClient.java"),
+      "utf8",
+    );
+    const launcherActivity = fs.readFileSync(
+      path.join(PROJECT_ROOT, "scripts", "android-template", "LauncherActivity.java"),
+      "utf8",
+    );
+
+    expect(webViewClient).toContain("onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse errorResponse)");
+    expect(webViewClient).toContain('path.startsWith("/_vite-poc/assets/")');
+    expect(webViewClient).toContain("isVitePocUiDocumentUrl(uri.toString())");
+    expect(webViewClient).toContain("showVitePocStartupFailure(failedPath, statusOrErrorCode)");
+    expect(launcherActivity).toContain("no remote UI fallback will be attempted.");
+    expect(launcherActivity).toContain('.setPositiveButton("Retry"');
+    expect(launcherActivity).toContain("webView.reload();");
+    expect(launcherActivity).toContain('.setNegativeButton("Close"');
+    expect(launcherActivity).toContain("vitePocHandoffCompleted || vitePocStartupFailureDialogVisible");
+  });
+});
+
 describe("Android WebView file input support", () => {
   it("forwards web file inputs to the native picker and returns the selected URIs", () => {
     const launcherSource = fs.readFileSync(

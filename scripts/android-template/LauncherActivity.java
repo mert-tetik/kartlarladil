@@ -106,6 +106,7 @@ public class LauncherActivity extends Activity {
     private boolean vitePocReinitializingWebViewAfterServiceWorkerPreflight;
     private boolean vitePocDetailedProfileEnabled;
     private boolean vitePocCdpEnabled;
+    private boolean vitePocStartupFailureDialogVisible;
     private Uri vitePocPendingLaunchAfterServiceWorkerPreflight;
     private volatile String vitePocServiceWorkerPreflightScript;
     private volatile String vitePocServiceWorkerPreflightHtml;
@@ -2473,6 +2474,42 @@ public class LauncherActivity extends Activity {
                             + "Update Android System WebView or Chrome, then open the app again.")
                     .setCancelable(false)
                     .setPositiveButton("Close", (dialog, which) -> finish())
+                    .show();
+        });
+    }
+
+    void showVitePocStartupFailure(String failedPath, int statusOrErrorCode) {
+        runOnUiThread(() -> {
+            if (!vitePocMode || vitePocHandoffCompleted || vitePocStartupFailureDialogVisible
+                    || isFinishing() || isDestroyed() || webView == null) return;
+
+            vitePocStartupFailureDialogVisible = true;
+            String safePath = failedPath == null || failedPath.isEmpty() ? "/<unknown>" : failedPath;
+            Log.e(NATIVE_STARTUP_LOG_TAG,
+                    "Packaged Vite startup resource failed; no remote UI fallback will be attempted."
+                            + " path=" + safePath + " status_or_error=" + statusOrErrorCode);
+            logNativeStartupStage("vite_bundle_startup_resource_failed");
+            if (nativeLoadingView != null) {
+                nativeLoadingView.stopAnimating();
+                nativeLoadingView.setLoadingState("The local app could not start.", 0);
+                nativeLoadingView.setLoadingDetail("A required on-device file could not be loaded. Your saved data is unchanged.");
+            }
+
+            new AlertDialog.Builder(this)
+                    .setTitle("FoxiesDeck could not start")
+                    .setMessage("A required file from the installed app could not be loaded. Your saved data has not been changed.")
+                    .setCancelable(false)
+                    .setPositiveButton("Retry", (dialog, which) -> {
+                        vitePocStartupFailureDialogVisible = false;
+                        if (nativeLoadingView != null) {
+                            setNativeLoadingState("Opening the word door...", 60);
+                            nativeLoadingView.startAnimating();
+                        }
+                        webView.stopLoading();
+                        webView.reload();
+                    })
+                    .setNegativeButton("Close", (dialog, which) -> finish())
+                    .setOnDismissListener(dialog -> vitePocStartupFailureDialogVisible = false)
                     .show();
         });
     }

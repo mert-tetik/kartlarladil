@@ -194,6 +194,10 @@ public final class LocalMediaWebViewClient extends WebViewClient {
     @Override
     public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
         Uri failedUrl = request == null ? null : request.getUrl();
+        if (isViteStartupFailureRequest(request)) {
+            reportViteStartupFailure(failedUrl, error == null ? -1 : error.getErrorCode());
+            return;
+        }
         if (request != null
                 && request.isForMainFrame()
                 && failedUrl != null
@@ -211,6 +215,39 @@ public final class LocalMediaWebViewClient extends WebViewClient {
             return;
         }
         super.onReceivedError(view, request, error);
+    }
+
+    @Override
+    public void onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse errorResponse) {
+        if (isViteStartupFailureRequest(request)) {
+            reportViteStartupFailure(
+                    request.getUrl(),
+                    errorResponse == null ? -1 : errorResponse.getStatusCode()
+            );
+        }
+        super.onReceivedHttpError(view, request, errorResponse);
+    }
+
+    private boolean isViteStartupFailureRequest(WebResourceRequest request) {
+        if (!isVitePocMode() || request == null || request.getUrl() == null
+                || !"GET".equalsIgnoreCase(request.getMethod())) return false;
+
+        Uri uri = request.getUrl();
+        if (!isAppHost(uri.getHost())) return false;
+        if (request.isForMainFrame()) return isVitePocUiDocumentUrl(uri.toString());
+
+        String path = uri.getPath();
+        if (path == null || !path.startsWith("/_vite-poc/assets/")) return false;
+        String normalizedPath = path.toLowerCase(Locale.ROOT);
+        return normalizedPath.endsWith(".js")
+                || normalizedPath.endsWith(".mjs")
+                || normalizedPath.endsWith(".css");
+    }
+
+    private void reportViteStartupFailure(Uri failedUrl, int statusOrErrorCode) {
+        if (!(activity instanceof LauncherActivity)) return;
+        String failedPath = failedUrl == null ? "" : failedUrl.getPath();
+        ((LauncherActivity) activity).showVitePocStartupFailure(failedPath, statusOrErrorCode);
     }
 
     private WebResourceResponse intercept(
