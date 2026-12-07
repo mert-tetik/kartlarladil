@@ -407,3 +407,8 @@ Both guest and synthetic-authenticated critical-resource budgets have passed in 
 
 - Focused inventory persistence tests passed (`4` files, `20/20` tests): offline snapshot shape/language coverage, auth-restoration session safety and account ownership isolation, local cache hydration/reconciliation (including native bootstrap merge), and optimistic mutation rollback. All are local Vitest tests with mocked storage/backend boundaries; they do not prove a real APK upgrade preserves on-device IndexedDB/localStorage or that live Supabase synchronization/RLS works.
 - No emulator storage was read or changed because a prior interrupted synthetic-auth run did not have a trustworthy complete restoration snapshot. No migration acceptance status changed; the relevant inventory/upgrade surfaces remain pending.
+
+### Service-worker scope regression checks (2026-12-07)
+
+- `legacy-service-worker.test.ts`, `push-client.test.ts`, and `patch-generated-android.test.mjs` passed (`3` files, `16/16` tests). The checks confirm the old root registration is selected for retirement, the Android Vite push worker remains scoped under `/_vite-poc/`, web routes do not replace the web push-worker scope, and the native WebView ServiceWorker client is installed before WebView construction.
+- This is source/unit/static-template evidence only. It does not simulate a years-old installed APK with an active stale worker, an offline app upgrade, or preserved browser storage on a real device. No emulator storage was touched and no migration acceptance status changed.
