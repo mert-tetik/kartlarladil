@@ -827,7 +827,7 @@ try {
   }
   if (learnFlow.countSelectionVisible) {
     const countOptionsStartedAt = Date.now();
-    const firstCountOption = page.locator("[data-quiz-count-selection] button").first();
+    const firstCountOption = page.locator("[data-quiz-count-options] button").first();
     const countOptionsDeadline = countOptionsStartedAt + 30_000;
     while (Date.now() < countOptionsDeadline) {
       const visible = await firstCountOption.isVisible().catch(() => false);
@@ -845,7 +845,7 @@ try {
       introVisible: Boolean(section.querySelector("[data-quiz-count-intro]")),
       introPhase: section.querySelector("[data-quiz-count-intro]")?.getAttribute("data-phase") ?? null,
     })).catch(() => null);
-    learnFlow.countOptionButtons = await page.locator("[data-quiz-count-selection] button").evaluateAll((buttons) =>
+    learnFlow.countOptionButtons = await page.locator("[data-quiz-count-options] button").evaluateAll((buttons) =>
       buttons.map((button) => ({
         label: button.getAttribute("aria-label"),
         disabled: button.disabled,
@@ -859,13 +859,14 @@ try {
       } catch (clickError) {
         // The one-card choice navigates within React immediately; Android
         // WebView/CDP can time out while waiting for that in-page transition
-        // even though the question has already rendered.
-        const questionAlreadyStarted = await page.locator("[data-quiz-question-content]:visible")
+        // even though the question is still moving through its entry animation.
+        const questionStartedAfterClickTimeout = await page.locator("[data-quiz-question-content]:visible")
           .first()
-          .waitFor({ state: "visible", timeout: 1_000 })
+          .waitFor({ state: "visible", timeout: 20_000 })
           .then(() => true)
           .catch(() => false);
-        if (!questionAlreadyStarted) throw clickError;
+        learnFlow.questionStartedAfterClickTimeout = questionStartedAfterClickTimeout;
+        if (!questionStartedAfterClickTimeout) throw clickError;
       }
       learnFlow.quizQuestionVisible = await page.locator("[data-quiz-question-content]:visible")
         .first()
