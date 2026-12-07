@@ -239,6 +239,7 @@ let landingReadinessMilestones = [];
 let slowConnectionPromptDiagnostics = null;
 let landingCpuProfileSummary = null;
 let landingProfilerSession = null;
+let pricingInteractionDiagnostics = null;
 let report;
 const pageErrors = [];
 const browserConsoleErrors = [];
@@ -1063,6 +1064,29 @@ try {
     const pricingPageVisible = pricingRouteReached && await visiblePricingPage.waitFor({ state: "visible", timeout: 15_000 })
       .then(() => true)
       .catch(() => false);
+    pricingInteractionDiagnostics = await visiblePricingPage
+      .locator("a, button, [role='button']")
+      .evaluateAll((elements) => elements.map((element) => {
+        const rect = element.getBoundingClientRect();
+        const style = getComputedStyle(element);
+        const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+        return {
+          tagName: element.tagName,
+          text: element.textContent?.trim().slice(0, 160) ?? "",
+          ariaLabel: element.getAttribute("aria-label"),
+          role: element.getAttribute("role"),
+          href: element.getAttribute("href"),
+          type: element.getAttribute("type"),
+          disabled: element instanceof HTMLButtonElement ? element.disabled : false,
+          rect: rect.toJSON(),
+          display: style.display,
+          visibility: style.visibility,
+          opacity: style.opacity,
+          centerHitTagName: hit?.tagName ?? null,
+          centerHitRole: hit?.getAttribute("role") ?? null,
+          centerHitAriaLabel: hit?.getAttribute("aria-label") ?? null,
+        };
+      }));
     const checkoutCta = visiblePricingPage.locator("a, button").filter({ hasText: /subscribe|free|month/i }).last();
     await checkoutCta.waitFor({ state: "visible", timeout: 10_000 });
     const checkoutBox = await checkoutCta.boundingBox();
@@ -1120,6 +1144,7 @@ try {
       pricingRouteReached,
       pricingPageVisible,
       pricingPageDiagnostics,
+      pricingInteractionDiagnostics,
       checkoutCtaTouch: ctaTouchTrace,
       checkoutDetailsTouch,
       detailsOpened,
@@ -3416,6 +3441,7 @@ try {
       apiPaths: [...new Set(apiPaths)].sort(),
       partialLearnFlow: learnFlowDiagnostics,
       quizTelemetry,
+      pricingInteractionDiagnostics,
       landingReadinessMilestones: await testPage?.evaluate(
         () => window.__foxiesDeckVitePocMilestones ?? [],
       ).catch(() => landingReadinessMilestones),
