@@ -5,6 +5,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { gunzipSync } from "node:zlib";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const SOURCE_REPO = path.resolve(process.env.FOXIESDECK_SOURCE_REPO ?? path.join(ROOT, "..", "kartlarladil"));
@@ -37,6 +38,51 @@ async function requiredFile(filePath, description) {
   } catch {
     throw new Error(`${description} is missing at the configured Android project.`);
   }
+}
+
+async function validateQuizCatalogAssets(directory, label) {
+  const assetDirectory = path.join(directory, "assets");
+  const manifestName = (await fs.readdir(assetDirectory))
+    .find((name) => /^quiz-worker-catalog-manifest-[a-f0-9]+\.json$/u.test(name));
+  if (!manifestName) throw new Error(`${label} is missing the packaged quiz-worker catalog manifest.`);
+
+  const manifest = JSON.parse(await fs.readFile(path.join(assetDirectory, manifestName), "utf8"));
+  const assetPaths = [
+    manifest.assets?.core,
+    ...Object.values(manifest.assets?.translations ?? {}),
+    ...Object.values(manifest.assets?.definitions ?? {}),
+    ...Object.values(manifest.assets?.examples ?? {}),
+  ];
+  if (!Number.isSafeInteger(manifest.cardCount) || manifest.cardCount < 1 || assetPaths.some((url) =>
+    typeof url !== "string" || !url.startsWith("/_vite-poc/assets/quiz-worker-catalog-") || !url.endsWith(".json.gzbin"))) {
+    throw new Error(`${label} has an invalid compressed quiz-worker catalog manifest.`);
+  }
+
+  let coreCardCount = 0;
+  for (const url of assetPaths) {
+    const relativePath = url.slice("/_vite-poc/".length);
+    const assetPath = path.resolve(directory, relativePath);
+    const relativeToRoot = path.relative(directory, assetPath);
+    if (!relativeToRoot || relativeToRoot.startsWith("..") || path.isAbsolute(relativeToRoot)) {
+      throw new Error(`${label} contains an unsafe quiz-worker catalog path.`);
+    }
+    const compressed = await fs.readFile(assetPath).catch(() => null);
+    if (!compressed?.byteLength) throw new Error(`${label} is missing compressed quiz-worker asset ${relativePath}.`);
+    if (url === manifest.assets.core) {
+      const core = JSON.parse(gunzipSync(compressed).toString("utf8"));
+      if (!Array.isArray(core)) throw new Error(`${label} core quiz-worker catalog is not an array.`);
+      coreCardCount = core.length;
+    }
+  }
+  if (coreCardCount !== manifest.cardCount) {
+    throw new Error(`${label} quiz-worker manifest count does not match its core catalog.`);
+  }
+  return {
+    manifest: manifestName,
+    compressedAssetCount: assetPaths.length,
+    cardCount: coreCardCount,
+    assetFiles: assetPaths.map((url) => url.slice("/_vite-poc/".length)),
+  };
 }
 
 async function remapFirebasePackageName(projectDirectory, sourcePackageName, targetPackageName) {
@@ -115,8 +161,19 @@ async function main() {
     ], { cwd: ROOT, env: viteEnvironment, stdio: "inherit" });
 
     const androidViteAssets = path.join(projectDirectory, "app", "src", "main", "assets", "foxiesdeck-vite");
+    const viteCatalogValidation = await validateQuizCatalogAssets(viteOutput, "Vite build output");
+    await fs.rm(androidViteAssets, { recursive: true, force: true });
     await fs.mkdir(path.dirname(androidViteAssets), { recursive: true });
     await fs.cp(viteOutput, androidViteAssets, { recursive: true });
+    const androidCatalogValidation = await validateQuizCatalogAssets(androidViteAssets, "Android asset staging directory");
+    if (JSON.stringify(viteCatalogValidation) !== JSON.stringify(androidCatalogValidation)) {
+      throw new Error("The packaged quiz-worker catalog changed while copying it into the Android project.");
+    }
+    console.log(`[android-vite-assets] ${JSON.stringify({
+      manifest: androidCatalogValidation.manifest,
+      compressedAssetCount: androidCatalogValidation.compressedAssetCount,
+      cardCount: androidCatalogValidation.cardCount,
+    })}`);
 
     const buildEnvironment = {
       ...process.env,
@@ -154,6 +211,15 @@ async function main() {
     await buildGradle(projectDirectory, buildEnvironment);
     const builtApk = path.join(projectDirectory, "app", "build", "outputs", "apk", "debug", "app-debug.apk");
     await requiredFile(builtApk, "Gradle debug APK");
+    const apkEntries = execFileSync("jar", ["tf", builtApk], { encoding: "utf8" }).split(/\r?\n/u);
+    const expectedApkAssets = [
+      `assets/foxiesdeck-vite/assets/${viteCatalogValidation.manifest}`,
+      ...viteCatalogValidation.assetFiles.map((assetFile) => `assets/foxiesdeck-vite/${assetFile}`),
+    ];
+    const missingApkAssets = expectedApkAssets.filter((entry) => !apkEntries.includes(entry));
+    if (missingApkAssets.length > 0) {
+      throw new Error(`The Android APK omitted packaged quiz-worker assets: ${missingApkAssets.join(", ")}`);
+    }
     await fs.mkdir(OUTPUT_DIRECTORY, { recursive: true });
     await fs.copyFile(builtApk, outputPath, fs.constants.COPYFILE_EXCL);
     const apkBytes = await fs.readFile(outputPath);

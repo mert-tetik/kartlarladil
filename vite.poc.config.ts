@@ -328,7 +328,9 @@ function quizWorkerCatalogAssetPlugin(): Plugin {
       const assetName = `assets/quiz-worker-catalog-${kind}-${key}-${contentHash}.json`;
       const assetUrl = `${viteBasePath}${assetName}`;
       files.set(assetName, body);
-      gzipFiles.set(`${assetName}.gz`, compressedBody);
+      // Android's asset merger strips a terminal `.gz` suffix and inflates the
+      // file, so keep the gzip payload under a non-special `.gzbin` extension.
+      gzipFiles.set(`${assetName}.gzbin`, compressedBody);
       urls[`${kind}:${key}`] = assetUrl;
       totalRawBytes += rawBytes;
       totalGzipBytes += compressedBytes;
@@ -362,13 +364,13 @@ function quizWorkerCatalogAssetPlugin(): Plugin {
     const packagedManifest = {
       ...manifest,
       assets: {
-        core: `${manifest.assets.core}.gz`,
+        core: `${manifest.assets.core}.gzbin`,
         translations: Object.fromEntries(Object.entries(manifest.assets.translations)
-          .map(([locale, url]) => [locale, `${url}.gz`])),
+          .map(([locale, url]) => [locale, `${url}.gzbin`])),
         definitions: Object.fromEntries(Object.entries(manifest.assets.definitions)
-          .map(([locale, url]) => [locale, `${url}.gz`])),
+          .map(([locale, url]) => [locale, `${url}.gzbin`])),
         examples: Object.fromEntries(Object.entries(manifest.assets.examples)
-          .map(([language, url]) => [language, `${url}.gz`])),
+          .map(([language, url]) => [language, `${url}.gzbin`])),
       },
     };
     catalogManifestPackagedJson = JSON.stringify(packagedManifest);

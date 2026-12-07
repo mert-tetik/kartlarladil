@@ -329,7 +329,7 @@ public final class LocalMediaWebViewClient extends WebViewClient {
             int availableBytes = profileEnabled ? input.available() : -1;
             Map<String, String> headers = new LinkedHashMap<>();
             headers.put("X-Content-Type-Options", "nosniff");
-            if (relativePath.toLowerCase(Locale.ROOT).endsWith(".json.gz")) {
+            if (relativePath.toLowerCase(Locale.ROOT).endsWith(".json.gzbin")) {
                 headers.put("Content-Encoding", "gzip");
                 if (availableBytes >= 0) headers.put("Content-Length", String.valueOf(availableBytes));
             }
@@ -386,7 +386,7 @@ public final class LocalMediaWebViewClient extends WebViewClient {
         if (normalized.endsWith(".html")) return "text/html";
         if (normalized.endsWith(".js")) return "text/javascript";
         if (normalized.endsWith(".css")) return "text/css";
-        if (normalized.endsWith(".json.gz")) return "application/json";
+        if (normalized.endsWith(".json.gzbin")) return "application/json";
         if (normalized.endsWith(".json")) return "application/json";
         if (normalized.endsWith(".map")) return "application/json";
         if (normalized.endsWith(".svg")) return "image/svg+xml";
@@ -403,7 +403,7 @@ public final class LocalMediaWebViewClient extends WebViewClient {
         String normalized = path.toLowerCase(Locale.ROOT);
         return normalized.endsWith(".html") || normalized.endsWith(".js")
                 || normalized.endsWith(".css") || normalized.endsWith(".json")
-                || normalized.endsWith(".json.gz") || normalized.endsWith(".map")
+                || normalized.endsWith(".json.gzbin") || normalized.endsWith(".map")
                 ? "utf-8"
                 : null;
     }

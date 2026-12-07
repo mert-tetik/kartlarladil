@@ -33,6 +33,7 @@ type LoadedAsset = {
   path: string;
   contentLength: string | null;
   transferMs: number;
+  decompressMs: number;
   parseMs: number;
   applyMs?: number;
   constructMs?: number;
@@ -54,8 +55,33 @@ async function fetchJsonAsset<T>(path: string): Promise<{ value: T; asset: Loade
   const startedAt = performance.now();
   const response = await fetch(new URL(path, workerScope.location.origin));
   if (!response.ok) throw new Error(`Quiz catalog asset failed (${response.status}): ${path}`);
-  const contentLength = response.headers.get("content-length");
-  const text = await response.text();
+  const contentLengthHeader = response.headers.get("content-length");
+  const contentLength = contentLengthHeader?.split(",", 1)[0]?.trim() || null;
+  const contentEncoding = response.headers.get("content-encoding")
+    ?.split(",")
+    .map((encoding) => encoding.trim().toLowerCase()) ?? [];
+  let text: string;
+  let transferMs: number;
+  let decompressMs = 0;
+
+  if (contentEncoding.includes("gzip")) {
+    if (typeof DecompressionStream === "undefined") {
+      throw new Error("This WebView cannot decompress the packaged quiz catalog.");
+    }
+    const compressedBody = await response.arrayBuffer();
+    const bodyReceivedAt = performance.now();
+    const decompressionStartedAt = bodyReceivedAt;
+    const decompressedBody = new Blob([compressedBody])
+      .stream()
+      .pipeThrough(new DecompressionStream("gzip"));
+    text = await new Response(decompressedBody).text();
+    decompressMs = performance.now() - decompressionStartedAt;
+    transferMs = bodyReceivedAt - startedAt;
+  } else {
+    text = await response.text();
+    transferMs = performance.now() - startedAt;
+  }
+
   const parsedAt = performance.now();
   const value = JSON.parse(text) as T;
   const finishedAt = performance.now();
@@ -64,7 +90,8 @@ async function fetchJsonAsset<T>(path: string): Promise<{ value: T; asset: Loade
     asset: {
       path,
       contentLength,
-      transferMs: parsedAt - startedAt,
+      transferMs,
+      decompressMs,
       parseMs: finishedAt - parsedAt,
     },
   };
