@@ -871,7 +871,77 @@ try {
     await page.getByText(email, { exact: true }).waitFor({ state: "hidden", timeout: 5_000 }).catch(() => undefined);
   }
 
-  if (requestedSurfaceTest === "landing-language-touch") {
+  if (requestedSurfaceTest === "theme-picker-touch") {
+    const trigger = page.locator('button[aria-label="Themes"]');
+    await trigger.waitFor({ state: "visible", timeout: 10_000 });
+    const triggerBox = await trigger.boundingBox();
+    if (!triggerBox) throw new Error("Theme-picker trigger has no visible Android touch target.");
+    const triggerHitTest = await trigger.evaluate((element) => {
+      window.__foxiesDeckThemeTouchTrace = [];
+      for (const type of ["pointerdown", "pointerup", "click"]) {
+        element.addEventListener(type, () => window.__foxiesDeckThemeTouchTrace.push(type), { capture: true, once: true });
+      }
+      const rect = element.getBoundingClientRect();
+      const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+      return {
+        rect: rect.toJSON(),
+        hitTag: hit?.tagName ?? null,
+        hitHasThemeTrigger: Boolean(hit?.closest('button[aria-label="Themes"]')),
+      };
+    });
+    const openTouchPoint = await dispatchAndroidTouchTap(
+      page,
+      triggerBox.x + triggerBox.width / 2,
+      triggerBox.y + triggerBox.height / 2,
+    );
+    await page.waitForTimeout(500);
+    const interactionDiagnostics = await page.evaluate(() => ({
+      triggerEvents: window.__foxiesDeckThemeTouchTrace ?? [],
+      sheets: Array.from(document.querySelectorAll("[data-mobile-bottom-sheet]")).map((element) => ({
+        label: element.getAttribute("aria-label"),
+        ariaHidden: element.getAttribute("aria-hidden"),
+        rect: element.getBoundingClientRect().toJSON(),
+      })),
+    }));
+    const sheet = page.locator('[data-mobile-bottom-sheet][aria-hidden="false"][aria-label="Themes"]');
+    const opened = await sheet.waitFor({ state: "visible", timeout: 10_000 })
+      .then(() => true)
+      .catch(() => false);
+    let closeTouchPoint = null;
+    let closedByTouch = false;
+    if (opened) {
+      const closeButton = sheet.locator("button[data-mobile-back-close]");
+      const closeBox = await closeButton.boundingBox();
+      if (closeBox) {
+        closeTouchPoint = await dispatchAndroidTouchTap(
+          page,
+          closeBox.x + closeBox.width / 2,
+          closeBox.y + closeBox.height / 2,
+        );
+        closedByTouch = await sheet.waitFor({ state: "hidden", timeout: 10_000 })
+          .then(() => true)
+          .catch(() => false);
+      }
+    }
+    report = {
+      mode: "android-webview-local-vite-with-synthetic-auth-and-mocked-backend",
+      focusedSurface: requestedSurfaceTest,
+      classification: "focused theme-picker sheet open/close; theme mutation and paid restriction are not tested",
+      interactionMethod: "adb shell input tap through Android InputManager; DOM used only to locate controls and observe state",
+      route: await page.evaluate(() => `${location.pathname}${location.search}`),
+      landingVisible,
+      authenticatedAccountMenuVisible,
+      setupAccountMenuClosedByTouch,
+      triggerHitTest,
+      openTouchPoint,
+      interactionDiagnostics,
+      opened,
+      closeTouchPoint,
+      closedByTouch,
+      pageErrors,
+      pass: landingVisible && setupAccountMenuClosedByTouch && opened && closedByTouch && pageErrors.length === 0,
+    };
+  } else if (requestedSurfaceTest === "landing-language-touch") {
     const trigger = page.locator("[data-mobile-landing-card-language]");
     await trigger.waitFor({ state: "visible", timeout: 10_000 });
     const triggerBox = await trigger.boundingBox();
