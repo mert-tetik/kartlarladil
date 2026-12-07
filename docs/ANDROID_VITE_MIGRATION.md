@@ -417,3 +417,8 @@ Both guest and synthetic-authenticated critical-resource budgets have passed in 
 
 - Shared game rules and UI support tests passed (`7` files, `41/41` tests): server reward authorization/free-level limit, card selection, game launch transitions, level/tier/point rules, persisted progress-store behavior, and Memory card rendering. The Vite feature-action adapter test additionally asserts the game reward uses same-origin `POST`, API version `1`, and `{ operation: "game_points", level }` on `/api/mobile/v1/rewards`. The shared server route invokes the same `addGamePointsAction`; no duplicated reward rule was introduced.
 - `npm run typecheck`, focused ESLint, and `git diff --check` passed after adding the request-contract assertion. This is unit/source evidence with mocked fetch/auth/database; no Android game touch flow, live points write, paid-level purchase, game visual parity, or physical-device behavior was tested. Games and reward surfaces remain pending acceptance.
+
+### Back-navigation contract checks (2026-12-08)
+
+- `mobile-back-navigation.test.tsx` and the Vite router-path tests passed (`2` files, `9/9` tests). Covered priority order (topmost closeable surface, auth-back, navbar override, non-root route to Home, root returns control to Android) plus mapping local `/_vite-poc/` URLs to React Router paths while retaining query/hash.
+- These are jsdom/router-helper tests only. Android system-back callback wiring, actual touch/overlay stack behavior, and emulator navigation history were not exercised; no interaction surface was accepted.
