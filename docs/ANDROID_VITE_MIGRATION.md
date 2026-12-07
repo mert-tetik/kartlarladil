@@ -159,6 +159,13 @@ The PoC bundle measurements recorded before this migration were 1.59 MB raw init
 - No comprehensive returning-user emulator scenario was rerun. Existing landing readiness evidence remains the event-driven sample above; it distinguished DOM readiness from the app's landing interactive marker, while exact main-thread function attribution remains unresolved.
 - C: free space was read as `2,894,151,680` bytes, below the goal's 3 GB heavy-operation guard. No new APK/build/profiling trace was started. Stale duplicate Vite output directories were inspected as generated assets, but no files were removed after the cleanup command was rejected; all original build/evidence artifacts remain intact. Resume heavy work only after safe free space is available, while source review and bounded low-resource checks may continue.
 
+### Android Vite bridge/source audit (2026-12-08)
+
+- The migration APK builders explicitly set `FOXIESDECK_NATIVE_ENTRY_ENABLED=0` and `FOXIESDECK_VITE_POC_MODE=1`; therefore the legacy `NativeEntryView`/intro copy is not created in those variants despite the legacy TWA patcher's default-on flag. Do not use the generic legacy `build-twa.mjs` environment by itself for the Vite migration APK.
+- In `vitePocMode`, `LauncherActivity` installs `WebMessageListener` capabilities and async billing bridges, not legacy `addJavascriptInterface` bridges. The listener allowlist is the two FoxiesDeck HTTPS origins, and its request and reply checks require the verified packaged Vite document and main frame. Same-origin iframes may be allowed by CSP, but the native capability channel rejects subframes. This is source-level review; the existing V26 emulator bridge probe is historical runtime evidence, not a test of the latest source APK.
+- `LocalMediaWebViewClient` serves packaged Vite UI locally, leaves `/api/*` as network traffic, and returns a local not-found response for missing UI/assets instead of falling through to remote Next HTML. Its connectivity error route resolves through the packaged offline shell. Existing emulator CSP/bridge tests are recorded above; no new APK or emulator data was touched in this review.
+- The client adapters rewrite legacy internal `/api/native-entry/*` call sites to `/api/mobile/v1/*`; the catch-all dispatcher forwards those paths to existing server route/action implementations. The API coverage checker passed 44 consumer mappings. This confirms mapping/wiring only, not end-to-end behavior for all 44 handlers.
+
 ## Acceptance gates
 
 | Phase | Scope | Status | Required evidence |
