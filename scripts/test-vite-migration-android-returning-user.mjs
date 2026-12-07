@@ -977,6 +977,7 @@ try {
     "account-settings-touch",
     "landing-language-selection-touch",
     "mobile-main-nav-touch",
+    "games-launch-touch",
   ].includes(requestedSurfaceTest ?? "");
   if (!skipAccountMenuSetup) {
     await accountButton.first().click();
@@ -1953,6 +1954,110 @@ try {
       pageErrors,
       screenshotPath: path.relative(root, screenshotPath),
       pass: landingVisible && surfaceResults.length === 3 && surfaceResults.every((surface) => surface.passed) && pageErrors.length === 0,
+    };
+  } else if (requestedSurfaceTest === "games-launch-touch") {
+    const gamesLink = page.locator('[data-mobile-main-nav] a[href$="/games"]');
+    await gamesLink.waitFor({ state: "visible", timeout: 10_000 });
+    const gamesLinkBox = await gamesLink.boundingBox();
+    if (!gamesLinkBox) throw new Error("Games navigation item has no visible Android touch target.");
+    const gamesNavigationTouchPoint = await dispatchAndroidTouchTap(
+      page,
+      gamesLinkBox.x + gamesLinkBox.width / 2,
+      gamesLinkBox.y + gamesLinkBox.height / 2,
+    );
+    const gamesRouteReached = await page.waitForURL((url) => url.pathname === "/_vite-poc/games", { timeout: 20_000 })
+      .then(() => true)
+      .catch(() => false);
+    const gamesRoot = page.locator("[data-games-active]");
+    const gamesRootVisible = gamesRouteReached
+      && await gamesRoot.waitFor({ state: "visible", timeout: 15_000 }).then(() => true).catch(() => false);
+    const initiallySelectedGame = gamesRootVisible
+      ? await gamesRoot.locator('[data-game-select][aria-pressed="true"]').getAttribute("data-game-select")
+      : null;
+    const targetGame = initiallySelectedGame === "memory" ? "wordChallenge" : "memory";
+    const gameOption = gamesRoot.locator(`[data-game-select="${targetGame}"]`);
+    const gameOptionBox = gamesRootVisible ? await gameOption.boundingBox() : null;
+    if (gamesRootVisible && !gameOptionBox) throw new Error(`${targetGame} has no visible Android touch target.`);
+    const gameOptionHitTest = gameOptionBox ? await gameOption.evaluate((element) => {
+      window.__foxiesDeckGameSelectionTouchTrace = [];
+      for (const type of ["pointerdown", "pointerup", "click"]) {
+        element.addEventListener(type, () => window.__foxiesDeckGameSelectionTouchTrace.push(type), { capture: true });
+      }
+      const rect = element.getBoundingClientRect();
+      const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+      return {
+        rect: rect.toJSON(),
+        hitTag: hit?.tagName ?? null,
+        hitIsGameOption: hit === element || Boolean(hit?.closest("[data-game-select]") === element),
+      };
+    }) : null;
+    const gameSelectionTouchPoint = gameOptionBox
+      ? await dispatchAndroidTouchTap(page, gameOptionBox.x + gameOptionBox.width / 2, gameOptionBox.y + gameOptionBox.height / 2)
+      : null;
+    const selectedGame = gameOptionBox
+      ? await page.waitForFunction((gameName) => {
+        const selected = document.querySelector(`[data-game-select="${gameName}"]`);
+        return selected?.getAttribute("aria-pressed") === "true" ? gameName : null;
+      }, targetGame, { timeout: 10_000 }).then((handle) => handle.jsonValue()).catch(() => null)
+      : null;
+    const playButtonGame = selectedGame
+      ? await gamesRoot.locator("[data-game-launch]").getAttribute("data-game-launch")
+      : null;
+    const playButton = selectedGame ? gamesRoot.locator(`[data-game-launch="${targetGame}"]`) : null;
+    const playButtonBox = playButton ? await playButton.boundingBox() : null;
+    if (selectedGame && !playButtonBox) throw new Error("Selected game's Play button has no visible Android touch target.");
+    const playTouchPoint = playButtonBox
+      ? await dispatchAndroidTouchTap(page, playButtonBox.x + playButtonBox.width / 2, playButtonBox.y + playButtonBox.height / 2)
+      : null;
+    const launchCover = page.locator("[data-game-launch-cover]");
+    const launchCoverOpened = playButtonBox
+      && await launchCover.waitFor({ state: "visible", timeout: 10_000 }).then(() => true).catch(() => false);
+    const expectedGamePath = targetGame === "memory"
+      ? "/_vite-poc/games/memory"
+      : targetGame === "wordChallenge"
+        ? "/_vite-poc/games/word-challenge"
+        : "/_vite-poc/games/word-match";
+    const gameRouteReached = await page.waitForURL((url) => url.pathname === expectedGamePath, { timeout: 15_000 })
+      .then(() => true)
+      .catch(() => false);
+    const gameUiReady = gameRouteReached
+      && await page.locator("[data-game-ui-ready]").waitFor({ state: "visible", timeout: 20_000 }).then(() => true).catch(() => false);
+    const launchCoverClosed = launchCoverOpened
+      && await launchCover.waitFor({ state: "hidden", timeout: 10_000 }).then(() => true).catch(() => false);
+    const selectionTouchTrace = await page.evaluate(() => window.__foxiesDeckGameSelectionTouchTrace ?? []);
+    report = {
+      mode: "android-webview-local-vite-with-synthetic-auth-and-mocked-backend",
+      focusedSurface: requestedSurfaceTest,
+      classification: "isolated game selection and launch transition using Android input; gameplay and rewards are not exercised",
+      interactionMethod: "adb shell input tap through Android InputManager; DOM used only to locate controls and observe state",
+      route: await page.evaluate(() => `${location.pathname}${location.search}`),
+      landingVisible,
+      gamesNavigationTouchPoint,
+      gamesRouteReached,
+      gamesRootVisible,
+      initiallySelectedGame,
+      targetGame,
+      gameOptionHitTest,
+      gameSelectionTouchPoint,
+      selectionTouchTrace,
+      selectedGame,
+      playButtonGame,
+      playTouchPoint,
+      launchCoverOpened,
+      expectedGamePath,
+      gameRouteReached,
+      gameUiReady,
+      launchCoverClosed,
+      pageErrors,
+      apiPaths,
+      apiResponses,
+      failedRequests,
+      pass: landingVisible && gamesRouteReached && gamesRootVisible
+        && Boolean(initiallySelectedGame) && Boolean(gameOptionHitTest?.hitIsGameOption)
+        && selectionTouchTrace.includes("pointerdown") && selectionTouchTrace.includes("pointerup")
+        && selectionTouchTrace.includes("click") && selectedGame === targetGame
+        && playButtonGame === targetGame && Boolean(playTouchPoint) && launchCoverOpened
+        && gameRouteReached && gameUiReady && launchCoverClosed && pageErrors.length === 0,
     };
   } else if (requestedSurfaceTest === "landing-card-sheets-touch" || requestedSurfaceTest === "image-translate-touch") {
     const cases = [
