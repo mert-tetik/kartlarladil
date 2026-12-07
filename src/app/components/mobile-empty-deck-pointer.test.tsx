@@ -46,17 +46,19 @@ describe("MobileEmptyDeckPointer", () => {
     });
   });
 
-  it("hides while the subscription success popup is open", async () => {
-    const dialog = document.createElement("div");
-    dialog.dataset.subscriptionPurchaseSuccessDialog = "";
-    setRect(dialog, { height: 200, width: 200 });
-    document.body.append(dialog);
+  it("keeps the pointer non-interactive under the non-modal purchase success toast", async () => {
+    const toast = document.createElement("div");
+    toast.setAttribute("role", "status");
+    toast.setAttribute("aria-live", "polite");
+    toast.dataset.appMessage = "success";
+    toast.textContent = "Subscription activated.";
+    setRect(toast, { height: 56, width: 320 });
+    document.body.append(toast);
 
     render(<MobileEmptyDeckPointer enabled />);
 
-    await waitFor(() => {
-      expect(screen.queryByTestId("mobile-empty-deck-pointer")).not.toBeInTheDocument();
-    });
+    const pointer = await screen.findByTestId("mobile-empty-deck-pointer");
+    expect(pointer).toHaveClass("pointer-events-none");
   });
 
   it("hides while any visible modal dialog is open", async () => {
