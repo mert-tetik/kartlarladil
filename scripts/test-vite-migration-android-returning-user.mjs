@@ -19,7 +19,7 @@ const quizStateScreenshotPath = path.resolve(process.env.FOXIESDECK_ANDROID_QUIZ
   ?? path.join(root, ".android-migration-artifacts", "emulator-returning-user-quiz-state.png"));
 const appOrigin = new URL(process.env.FOXIESDECK_ANDROID_TEST_ORIGIN ?? "https://www.foxiesdeck.com").origin;
 const appHost = new URL(appOrigin).host;
-const appUrl = `${appOrigin}/_vite-poc/`;
+const appUrl = `${appOrigin}/_vite-poc/${requestedSurfaceTest === "landing-readiness-only" ? "?__poc_profile=1" : ""}`;
 const isViteAppUrl = (value) => {
   try {
     const url = new URL(value);
@@ -590,7 +590,7 @@ try {
     if (url.origin !== appOrigin) return route.abort("blockedbyclient");
     return route.continue();
   });
-  await page.addInitScript(() => {
+  await page.addInitScript((captureLandingReadiness) => {
     const records = [];
     Object.defineProperty(window, "__foxiesDeckAndroidQuizLongTasks", {
       configurable: false,
@@ -603,6 +603,77 @@ try {
         }
       }).observe({ type: "longtask", buffered: true });
     } catch {}
+
+    if (captureLandingReadiness) {
+      const readinessEvents = [];
+      Object.defineProperty(window, "__foxiesDeckAndroidLandingReadinessEvents", { configurable: false, value: readinessEvents });
+      const isPainted = (element) => {
+        if (!element) return false;
+        const rect = element.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0 || rect.bottom <= 0 || rect.top >= innerHeight) return false;
+        for (let current = element; current; current = current.parentElement) {
+          const style = getComputedStyle(current);
+          if (style.display === "none" || style.visibility === "hidden"
+            || style.contentVisibility === "hidden" || Number.parseFloat(style.opacity || "1") <= 0.01
+            || current.getAttribute("aria-hidden") === "true" || current.hasAttribute("inert")) return false;
+        }
+        return true;
+      };
+      const captureReadiness = (phase) => {
+        const gateway = document.querySelector("[data-mobile-auth-gateway]");
+        const dashboard = document.querySelector("[data-mobile-landing-dashboard]");
+        const gatewayAction = gateway?.querySelector("button:not(:disabled),a[href],input:not(:disabled)");
+        const dashboardAction = dashboard?.querySelector("button:not(:disabled),a[href],input:not(:disabled)");
+        readinessEvents.push({
+          phase,
+          documentElapsedMs: Math.round(performance.now()),
+          nativeLandingReady: window.__foxiesDeckNativeLandingReady === true,
+          authGatewayPresent: Boolean(gateway),
+          authGatewayActionPainted: isPainted(gatewayAction),
+          dashboardPresent: Boolean(dashboard),
+          dashboardPainted: isPainted(dashboard),
+          dashboardActionPainted: isPainted(dashboardAction),
+          longTaskCount: window.__foxiesDeckAndroidQuizLongTasks?.length ?? 0,
+        });
+      };
+      let nativeLandingReady = false;
+      Object.defineProperty(window, "__foxiesDeckNativeLandingReady", {
+        configurable: true,
+        get: () => nativeLandingReady,
+        set: (value) => {
+          nativeLandingReady = value === true;
+          if (nativeLandingReady) {
+            captureReadiness("native_landing_ready_set");
+            requestAnimationFrame(() => requestAnimationFrame(() => captureReadiness("native_landing_ready_two_frames")));
+          }
+        },
+      });
+      const milestones = [];
+      const pushMilestones = Array.prototype.push;
+      milestones.push = function (...items) {
+        const result = pushMilestones.apply(this, items);
+        if (items.some((item) => item?.name === "screen_interactive")) captureReadiness("screen_interactive");
+        return result;
+      };
+      Object.defineProperty(window, "__foxiesDeckVitePocMilestones", { configurable: false, value: milestones });
+      let dashboardDomObserved = false;
+      const readinessObserver = new MutationObserver(() => {
+        if (dashboardDomObserved || !document.querySelector("[data-mobile-landing-dashboard]")) return;
+        dashboardDomObserved = true;
+        captureReadiness("dashboard_dom_inserted");
+        requestAnimationFrame(() => requestAnimationFrame(() => captureReadiness("dashboard_dom_inserted_two_frames")));
+        readinessObserver.disconnect();
+      });
+      const observeDocumentTree = () => {
+        if (!document.documentElement) return false;
+        readinessObserver.observe(document.documentElement, { childList: true, subtree: true });
+        return true;
+      };
+      if (!observeDocumentTree()) {
+        document.addEventListener("DOMContentLoaded", observeDocumentTree, { once: true });
+      }
+      document.addEventListener("DOMContentLoaded", () => captureReadiness("dom_content_loaded"), { once: true });
+    }
 
     const workers = [];
     Object.defineProperty(window, "__foxiesDeckAndroidQuizWorkers", {
@@ -658,7 +729,7 @@ try {
         },
       });
     }
-  });
+  }, requestedSurfaceTest === "landing-readiness-only");
 
   authCookieDomains = [...new Set([
     ...previousCookies.map((cookie) => cookie.domain),
@@ -706,6 +777,68 @@ try {
   });
   landingNavigationTiming = landingStartupMetrics.navigationTiming;
   landingReadinessMilestones = landingStartupMetrics.readinessMilestones;
+  if (requestedSurfaceTest === "landing-readiness-only") {
+    const landingReadinessTrace = await page.evaluate(() => {
+      const dashboard = document.querySelector("[data-mobile-landing-dashboard]");
+      const dashboardRect = dashboard?.getBoundingClientRect();
+      const dashboardStyle = dashboard ? getComputedStyle(dashboard) : null;
+      const milestones = window.__foxiesDeckVitePocMilestones ?? [];
+      const readinessEvents = window.__foxiesDeckAndroidLandingReadinessEvents ?? [];
+      const screenInteractiveState = readinessEvents.find((event) => event.phase === "screen_interactive") ?? null;
+      const longTasks = window.__foxiesDeckAndroidQuizLongTasks ?? [];
+      const resources = performance.getEntriesByType("resource")
+        .map((entry) => ({
+          path: new URL(entry.name, location.href).pathname,
+          startMs: Math.round(entry.startTime),
+          durationMs: Math.round(entry.duration),
+          transferSize: entry.transferSize,
+          encodedBodySize: entry.encodedBodySize,
+          initiatorType: entry.initiatorType,
+        }))
+        .filter((entry) => entry.path.startsWith("/_vite-poc/") || entry.path.startsWith("/api/mobile/v1/"));
+      return {
+        route: `${location.pathname}${location.search}`,
+        nativeLandingReady: window.__foxiesDeckNativeLandingReady === true,
+        authGatewayPresentAtCapture: Boolean(document.querySelector("[data-mobile-auth-gateway]")),
+        dashboard: dashboard ? {
+          display: dashboardStyle?.display,
+          visibility: dashboardStyle?.visibility,
+          opacity: dashboardStyle?.opacity,
+          rect: dashboardRect?.toJSON() ?? null,
+          hasVisibleAction: Boolean(Array.from(dashboard.querySelectorAll("button:not(:disabled),a[href],input:not(:disabled)"))
+            .some((element) => element.getClientRects().length > 0)),
+        } : null,
+        milestones,
+        readinessEvents,
+        screenInteractiveState,
+        reactProfiles: window.__foxiesDeckVitePocReactProfiles ?? [],
+        longTasks,
+        resourceSummary: {
+          count: resources.length,
+          longOrLarge: resources.filter((entry) => entry.durationMs >= 1_000 || entry.transferSize >= 64 * 1_024)
+            .sort((left, right) => right.durationMs - left.durationMs)
+            .slice(0, 20),
+        },
+      };
+    });
+    await page.screenshot({ path: screenshotPath, fullPage: false });
+    report = {
+      mode: "android-webview-local-vite-with-synthetic-auth-and-mocked-backend",
+      focusedSurface: requestedSurfaceTest,
+      classification: "diagnostic-only; does not count as a feature acceptance",
+      interactionMethod: "no interaction; reads browser/React readiness instrumentation and DOM visibility",
+      landingReadyMs,
+      landingNavigationTiming,
+      landingReadinessTrace,
+      mockedProfileRequest: profileRequestMocked,
+      apiResponses,
+      pageErrors,
+      screenshotPath: path.relative(root, screenshotPath),
+      pass: Boolean(landingReadinessTrace.milestones.some((item) => item.name === "screen_interactive")
+        && landingReadinessTrace.dashboard?.rect?.width > 0
+        && pageErrors.length === 0),
+    };
+  } else {
   const accountButton = page.locator('button[aria-haspopup="menu"]');
   await accountButton.first().waitFor({ state: "visible", timeout: 10_000 });
   await accountButton.first().click();
@@ -2022,6 +2155,7 @@ try {
         .some((pathname) => pathname.endsWith("/main.tsx")
           || pathname.startsWith("/_vite-poc/assets/index-")))),
   };
+  }
   }
 } catch (error) {
   const failureDiagnostics = await testPage?.evaluate(() => {
