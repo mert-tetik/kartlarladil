@@ -885,6 +885,99 @@ try {
       screenshotPath: path.relative(root, screenshotPath),
       pass: landingVisible && surfaceResults.every((surface) => surface.passed) && pageErrors.length === 0,
     };
+  } else if (requestedSurfaceTest === "landing-card-sheets-touch") {
+    const cases = [
+      { name: "custom-card", trigger: '[data-tutorial-target="landing-create-card"]', overlay: '[data-mobile-bottom-sheet][data-tutorial-layer="custom-card"]' },
+      { name: "card-groups", trigger: '[data-tutorial-target="landing-card-groups"]', overlay: '[data-mobile-bottom-sheet][data-tutorial-layer="card-groups"]' },
+      {
+        name: "image-translate",
+        trigger: '[data-tutorial-target="landing-image-translate"]',
+        overlay: '[data-mobile-bottom-sheet][data-tutorial-layer="image-translate"]',
+        tutorial: "[data-image-text-translate-tutorial]",
+        tutorialContinue: "[data-image-text-translate-tutorial-next]",
+      },
+    ];
+    const surfaceResults = [];
+    for (const surface of cases) {
+      const result = { name: surface.name, opened: false, tutorialDismissedByTouch: null, closeTouchDispatched: false, closedByTouch: false, error: null };
+      try {
+        const trigger = page.locator(surface.trigger).first();
+        await trigger.waitFor({ state: "visible", timeout: 15_000 });
+        const triggerBox = await trigger.boundingBox();
+        if (!triggerBox) throw new Error(`${surface.name}: trigger has no Android touch bounds.`);
+        result.openTouchPoint = await dispatchAndroidTouchTap(
+          page,
+          triggerBox.x + triggerBox.width / 2,
+          triggerBox.y + triggerBox.height / 2,
+        );
+        const overlay = page.locator(surface.overlay);
+        result.opened = await overlay.waitFor({ state: "visible", timeout: 10_000 })
+          .then(() => true)
+          .catch(() => false);
+        if (result.opened && surface.tutorial) {
+          const tutorial = page.locator(surface.tutorial);
+          const tutorialShown = await tutorial.waitFor({ state: "visible", timeout: 2_000 })
+            .then(() => true)
+            .catch(() => false);
+          result.tutorialDismissedByTouch = !tutorialShown;
+          if (tutorialShown) {
+            const tutorialContinue = page.locator(surface.tutorialContinue);
+            const continueBox = await tutorialContinue.boundingBox();
+            if (!continueBox) throw new Error(`${surface.name}: first-open tutorial has no Android touch target.`);
+            result.tutorialTouchPoint = await dispatchAndroidTouchTap(
+              page,
+              continueBox.x + continueBox.width / 2,
+              continueBox.y + continueBox.height / 2,
+            );
+            result.tutorialDismissedByTouch = await tutorial.waitFor({ state: "hidden", timeout: 5_000 })
+              .then(() => true)
+              .catch(() => false);
+          }
+        }
+        if (result.opened && result.tutorialDismissedByTouch !== false) {
+          const closeButton = overlay.locator("button[data-mobile-back-close]").first();
+          await closeButton.waitFor({ state: "visible", timeout: 10_000 });
+          const closeBox = await closeButton.boundingBox();
+          if (!closeBox) throw new Error(`${surface.name}: close action has no Android touch bounds.`);
+          result.closeTouchPoint = await dispatchAndroidTouchTap(
+            page,
+            closeBox.x + closeBox.width / 2,
+            closeBox.y + closeBox.height / 2,
+          );
+          result.closeTouchDispatched = true;
+          result.closedByTouch = await overlay.waitFor({ state: "hidden", timeout: 10_000 })
+            .then(() => true)
+            .catch(() => false);
+        }
+      } catch (error) {
+        result.error = error instanceof Error ? error.message : String(error);
+      }
+      result.passed = result.opened
+        && result.tutorialDismissedByTouch !== false
+        && result.closeTouchDispatched
+        && result.closedByTouch
+        && !result.error;
+      surfaceResults.push(result);
+      if (!result.closedByTouch) {
+        // Keyboard dismissal is recovery only; it never contributes to touch acceptance.
+        await page.keyboard.press("Escape").catch(() => undefined);
+        await page.waitForTimeout(500);
+      }
+    }
+    await page.screenshot({ path: screenshotPath, fullPage: false });
+    report = {
+      mode: "android-webview-local-vite-with-synthetic-auth-and-mocked-backend",
+      focusedSurface: requestedSurfaceTest,
+      interactionMethod: "adb shell input tap through Android InputManager; automated emulator touch injection, not manual physical-device validation",
+      route: await page.evaluate(() => `${location.pathname}${location.search}`),
+      viewport: await page.evaluate(() => ({ width: innerWidth, height: innerHeight, devicePixelRatio })),
+      landingVisible,
+      authenticatedAccountMenuVisible,
+      surfaceResults,
+      pageErrors,
+      screenshotPath: path.relative(root, screenshotPath),
+      pass: landingVisible && surfaceResults.every((surface) => surface.passed) && pageErrors.length === 0,
+    };
   } else {
   const landingCardActions = {
     cardCenterOpened: false,
