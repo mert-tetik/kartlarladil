@@ -135,7 +135,6 @@ describe("offline note and generated-card removal", () => {
     const readPromise = listOfflineInventorySnapshot("synthetic-user");
     await vi.advanceTimersByTimeAsync(1_500);
     await expect(readPromise).resolves.toEqual(cards);
-
     const otherProfileRead = listOfflineInventorySnapshot("other-synthetic-user");
     await vi.advanceTimersByTimeAsync(1_500);
     await expect(otherProfileRead).resolves.toBeNull();
