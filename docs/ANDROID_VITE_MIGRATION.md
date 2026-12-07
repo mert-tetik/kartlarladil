@@ -2,7 +2,7 @@
 
 State: **IN PROGRESS**
 Branch: `feature/android-full-vite-migration`
-Checkpoint: `70a710f5` (`chore: checkpoint existing Vite PoC and Android work`)
+Checkpoint: the current `feature/android-full-vite-migration` branch HEAD; verify its SHA against `origin` before each handoff.
 Production deployment, main merge/push, Play publication, production database changes, real purchase, and physical-phone install are out of scope and require separate authorization.
 
 ## Working-tree safety and environment
@@ -151,6 +151,13 @@ The PoC bundle measurements recorded before this migration were 1.59 MB raw init
 - Existing isolated Android probes were audited instead of rerunning the broad returning-user scenario. Actual `adb shell input tap` probes subsequently passed for account-menu open/close, card-center open/close, custom-card and group sheets, image-translation sheet (including its tutorial dismissal), learning-language sheet open/close, theme-picker sheet open/close, gem/medal/rank/daily-streak overlays, Draw overlay, and Ask/Pricing bottom-navigation routes. These are only the specific interactions named in each report; language/theme changes, backend mutations, full route behavior, visual parity, and related downstream flows are not implied.
 - Initial failed reports are retained as failures, not silently upgraded: account-menu's first report timed out while Playwright waited for screenshot fonts; the initial Ask/Pricing run selected unprefixed selectors that were absent under `/_vite-poc/`; the CDP draw probe used an unsupported touch-emulation method (the separate ADB-tap probe passed); and the first image-translate/theme/language/card-center attempts did not reach their expected state before their focused diagnostic retries passed. Where a retry passed, it establishes that specific retry only; the first failure's cause is not considered proven to be automation-only unless the report shows the concrete harness mismatch. No DOM `.click()` or programmatic history navigation is counted as touch evidence.
 - `surface-catalog.json` remains at `51` pending / `10` explicitly excluded: these narrow interaction probes do not satisfy the broader feature, visual, data, and state-transition acceptance criteria for each catalog entry. They are evidence that can be reused, not a reason to restart the full journey or to mark unrelated surfaces complete.
+
+### Focused verification and workspace resource check (2026-12-08)
+
+- Fresh route/API/surface inventory checks passed: 67 Next pages classified with all 39 user routes wired; 93 API routes classified with 44 versioned consumer handlers and 49 explicit exclusions; 61 interactive surfaces classified (`51 pending / 10 excluded`). These are completeness-of-inventory checks, not behavioral acceptance.
+- Localized-language sheet and landing language-guard tests passed (`11/11`). Card podium plus landing card-center/virtualization tests passed (`25/25`). They are targeted jsdom component tests only; Android touch and web/native pixel comparison were not run.
+- No comprehensive returning-user emulator scenario was rerun. Existing landing readiness evidence remains the event-driven sample above; it distinguished DOM readiness from the app's landing interactive marker, while exact main-thread function attribution remains unresolved.
+- C: free space was read as `2,894,151,680` bytes, below the goal's 3 GB heavy-operation guard. No new APK/build/profiling trace was started. Stale duplicate Vite output directories were inspected as generated assets, but no files were removed after the cleanup command was rejected; all original build/evidence artifacts remain intact. Resume heavy work only after safe free space is available, while source review and bounded low-resource checks may continue.
 
 ## Acceptance gates
 
