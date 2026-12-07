@@ -32,6 +32,24 @@ describe("card groups", () => {
     expect(technologyCards.every((card) => card.sourceKey.startsWith("en:"))).toBe(true);
   });
 
+  it("indexes each supplied catalog independently and returns defensive result arrays", () => {
+    const schoolCard = VOCABULARY_CARDS.find(
+      (card) => card.language === "en" && card.englishKey === "school",
+    );
+    const technologyCard = VOCABULARY_CARDS.find(
+      (card) => card.language === "en" && getCardGroupForCard(card)?.id === "technology",
+    );
+    expect(schoolCard).toBeDefined();
+    expect(technologyCard).toBeDefined();
+
+    const subset = [schoolCard!, technologyCard!];
+    const firstResult = getCardsForGroup("school", "en", subset);
+    firstResult.pop();
+
+    expect(getCardsForGroup("school", "en", subset)).toEqual([schoolCard]);
+    expect(getCardsForGroup("technology", "en", subset)).toEqual([technologyCard]);
+  });
+
   it("resolves a catalog card to its group artwork", () => {
     const schoolCard = VOCABULARY_CARDS.find((card) => card.language === "en" && card.englishKey === "school");
 
