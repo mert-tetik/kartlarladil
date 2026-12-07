@@ -269,7 +269,7 @@ function loadTsModule(relativePath: string) {
   return compileModule(filename) as Record<string, unknown>;
 }
 
-function quizWorkerCatalogAssetPlugin(): Plugin {
+function quizWorkerCatalogAssetPlugin(command: "build" | "serve"): Plugin {
   let catalogManifestJson: string | undefined;
   let catalogManifestPackagedJson: string | undefined;
   let catalogManifestAssetName: string | undefined;
@@ -411,10 +411,14 @@ function quizWorkerCatalogAssetPlugin(): Plugin {
     } catch {
       return next();
     }
+    const isCatalogManifest = pathname === quizWorkerCatalogDevelopmentUrl;
+    const isCatalogAsset = pathname.startsWith(`${viteBasePath}assets/quiz-worker-catalog-`);
+    if (!isCatalogManifest && !isCatalogAsset) return next();
+
     const { manifest, files } = getCatalogAssets();
-    const body = pathname === quizWorkerCatalogDevelopmentUrl
+    const body = isCatalogManifest
       ? manifest
-      : [...files.entries()].find(([assetName]) => `${viteBasePath}${assetName}` === pathname)?.[1];
+      : files.get(pathname.slice(viteBasePath.length));
     if (body === undefined) return next();
     response.statusCode = 200;
     response.setHeader("Content-Type", "application/json; charset=utf-8");
@@ -454,6 +458,10 @@ function quizWorkerCatalogAssetPlugin(): Plugin {
       return !environment.config.isWorker;
     },
     buildStart() {
+      // Development serves the catalog lazily through the middleware below;
+      // eagerly preparing/emitting every locale here adds startup work to
+      // unrelated routes and emitFile is not available in Vite serve mode.
+      if (command === "serve") return;
       const { packagedManifest, gzipFiles } = getCatalogAssets();
       for (const [fileName, source] of gzipFiles) this.emitFile({ type: "asset", fileName, source });
       this.emitFile({ type: "asset", fileName: catalogManifestAssetName!, source: packagedManifest });
@@ -481,7 +489,7 @@ function quizWorkerCatalogAssetPlugin(): Plugin {
   };
 }
 
-export default defineConfig(({ mode }) => {
+export default defineConfig(({ mode, command }) => {
   const envDirectory = process.env.FOXIESDECK_ENV_DIR
     ? path.resolve(process.env.FOXIESDECK_ENV_DIR)
     : repositoryRoot;
@@ -522,7 +530,7 @@ export default defineConfig(({ mode }) => {
       bundledPushServiceWorkerPlugin(),
       serveRepositoryPublicAssets(),
       preserveRootPublicStylesheetUrls(),
-      quizWorkerCatalogAssetPlugin(),
+      quizWorkerCatalogAssetPlugin(command),
       reportBundleComposition(),
       enforceQuizWorkerBundleBudget(),
       react(),
