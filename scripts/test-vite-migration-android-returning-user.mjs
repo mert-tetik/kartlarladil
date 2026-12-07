@@ -246,6 +246,7 @@ const failedRequests = [];
 const apiPaths = [];
 const apiResponses = [];
 let profileRequestMocked = false;
+let profilePictureUpdateRequest = null;
 try {
   let context;
   let page;
@@ -586,6 +587,19 @@ try {
         body = { status: "success", message: "", data: { card: inventoryCard, vocabularyCard } };
       } else if (url.pathname.endsWith("/custom-cards")) {
         body = { status: "success", message: "", data: [] };
+      } else if (url.pathname.endsWith("/auth-actions") && route.request().method() === "POST") {
+        const action = route.request().postDataJSON();
+        if (action.operation === "update_profile_picture"
+          && Number.isInteger(action.profilePictureIndex)
+          && action.profilePictureIndex >= 0
+          && action.profilePictureIndex < 19) {
+          profilePictureUpdateRequest = {
+            operation: action.operation,
+            profilePictureIndex: action.profilePictureIndex,
+          };
+          profile.profilePictureIndex = action.profilePictureIndex;
+          body = { status: "success", message: "" };
+        }
       } else if (url.pathname === "/api/mobile/v1/missions" && route.request().method() === "GET") {
         body = {
           status: "success",
@@ -940,7 +954,13 @@ try {
   } else {
   const accountButton = page.locator('button[aria-haspopup="menu"]');
   await accountButton.first().waitFor({ state: "visible", timeout: 5_000 });
-  const skipAccountMenuSetup = ["account-menu-touch", "missions-panel-touch", "pricing-details-touch"].includes(requestedSurfaceTest ?? "");
+  const skipAccountMenuSetup = [
+    "account-menu-touch",
+    "missions-panel-touch",
+    "pricing-details-touch",
+    "profile-picture-picker-touch",
+    "account-settings-touch",
+  ].includes(requestedSurfaceTest ?? "");
   if (!skipAccountMenuSetup) {
     await accountButton.first().click();
     await page.getByText(email, { exact: true }).waitFor({ state: "visible", timeout: 10_000 });
@@ -1234,6 +1254,183 @@ try {
       pass: landingVisible && !alreadyOpen && opened && missionDataLoaded
         && missionDetailsOpened && missionDetailsClosedByTouch && closedByTouch
         && missionTouchTrace.some((event) => event.type === "click") && pageErrors.length === 0,
+    };
+  } else if (requestedSurfaceTest === "profile-picture-picker-touch") {
+    const accountButton = page.locator('button[aria-haspopup="menu"]');
+    const accountButtonBox = await accountButton.boundingBox();
+    if (!accountButtonBox) throw new Error("Account menu trigger has no visible Android touch target.");
+    const accountMenuTouchPoint = await dispatchAndroidTouchTap(
+      page,
+      accountButtonBox.x + accountButtonBox.width / 2,
+      accountButtonBox.y + accountButtonBox.height / 2,
+    );
+    const accountMenu = page.locator('[role="menu"][aria-hidden="false"]');
+    const accountMenuOpened = await accountMenu.waitFor({ state: "visible", timeout: 10_000 })
+      .then(() => true)
+      .catch(() => false);
+    const pictureTrigger = page.locator('[data-account-menu-identity] button[aria-label]');
+    await pictureTrigger.waitFor({ state: "visible", timeout: 10_000 });
+    const pictureTriggerBox = await pictureTrigger.boundingBox();
+    if (!pictureTriggerBox) throw new Error("Profile-picture trigger has no visible Android touch target.");
+    const picturePickerTouchPoint = await dispatchAndroidTouchTap(
+      page,
+      pictureTriggerBox.x + pictureTriggerBox.width / 2,
+      pictureTriggerBox.y + pictureTriggerBox.height / 2,
+    );
+    const picker = page.locator('[data-mobile-bottom-sheet][aria-hidden="false"][aria-label="Choose profile picture"]');
+    const pickerOpened = await picker.waitFor({ state: "visible", timeout: 15_000 })
+      .then(() => true)
+      .catch(() => false);
+    const screenshotCaptured = pickerOpened && await page.screenshot({ path: screenshotPath, fullPage: false, timeout: 5_000 })
+      .then(() => true)
+      .catch(() => false);
+    const option = picker.locator('button[aria-pressed="false"]').first();
+    if (pickerOpened) await option.waitFor({ state: "visible", timeout: 10_000 });
+    const selectedOptionLabel = pickerOpened ? await option.getAttribute("aria-label") : null;
+    const optionBox = pickerOpened ? await option.boundingBox() : null;
+    if (pickerOpened && !optionBox) throw new Error("Unselected profile picture has no visible Android touch target.");
+    const optionHitTest = pickerOpened ? await option.evaluate((element) => {
+      window.__foxiesDeckProfilePictureTouchTrace = [];
+      for (const type of ["pointerdown", "pointerup", "click"]) {
+        element.addEventListener(type, () => window.__foxiesDeckProfilePictureTouchTrace.push(type), { capture: true });
+      }
+      const rect = element.getBoundingClientRect();
+      const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+      return {
+        rect: rect.toJSON(),
+        hitTag: hit?.tagName ?? null,
+        hitIsOption: hit === element || Boolean(hit?.closest("button") === element),
+      };
+    }) : null;
+    const profilePictureResponsePromise = pickerOpened
+      ? page.waitForResponse((response) => {
+        const url = new URL(response.url());
+        return url.pathname === "/api/mobile/v1/auth-actions" && response.request().method() === "POST";
+      }, { timeout: 15_000 }).catch(() => null)
+      : Promise.resolve(null);
+    const profilePictureSelectionTouchPoint = optionBox
+      ? await dispatchAndroidTouchTap(page, optionBox.x + optionBox.width / 2, optionBox.y + optionBox.height / 2)
+      : null;
+    const profilePictureResponse = await profilePictureResponsePromise;
+    const profilePictureResponseStatus = profilePictureResponse?.status() ?? null;
+    const profilePictureResponseBody = await profilePictureResponse?.json().catch(() => null) ?? null;
+    const profilePicturePickerClosed = pickerOpened
+      && await picker.waitFor({ state: "hidden", timeout: 15_000 }).then(() => true).catch(() => false);
+    const profilePictureAvatarSource = await page.waitForFunction(() => {
+      const source = document.querySelector('button[aria-haspopup="menu"] img')?.getAttribute("src") ?? "";
+      return source.endsWith("/profile-pictures/pp_2.webp") ? source : null;
+    }, undefined, { timeout: 10_000 }).then((handle) => handle.jsonValue()).catch(() => null);
+    const profilePictureTouchTrace = await page.evaluate(() => window.__foxiesDeckProfilePictureTouchTrace ?? []);
+    report = {
+      mode: "android-webview-local-vite-with-synthetic-auth-and-mocked-backend",
+      focusedSurface: requestedSurfaceTest,
+      classification: "isolated profile-picture selection using mocked auth-action API; no live profile write",
+      interactionMethod: "adb shell input tap through Android InputManager; DOM used only to locate controls and observe state",
+      route: await page.evaluate(() => `${location.pathname}${location.search}`),
+      landingVisible,
+      accountMenuOpened,
+      accountMenuTouchPoint,
+      picturePickerTouchPoint,
+      pickerOpened,
+      selectedOptionLabel,
+      optionHitTest,
+      profilePictureSelectionTouchPoint,
+      profilePictureTouchTrace,
+      profilePictureUpdateRequest,
+      profilePictureResponseStatus,
+      profilePictureResponseBody,
+      profilePicturePickerClosed,
+      profilePictureAvatarSource,
+      screenshotCaptured,
+      screenshotPath: path.relative(root, screenshotPath),
+      pageErrors,
+      apiPaths,
+      apiResponses,
+      failedRequests,
+      pass: landingVisible && accountMenuOpened && pickerOpened && optionHitTest?.hitIsOption
+        && profilePictureTouchTrace.includes("pointerdown")
+        && profilePictureTouchTrace.includes("pointerup")
+        && profilePictureTouchTrace.includes("click")
+        && profilePictureUpdateRequest?.operation === "update_profile_picture"
+        && profilePictureUpdateRequest.profilePictureIndex === 1
+        && profilePictureResponseStatus === 200 && profilePictureResponseBody?.status === "success"
+        && profilePicturePickerClosed && Boolean(profilePictureAvatarSource) && pageErrors.length === 0,
+    };
+  } else if (requestedSurfaceTest === "account-settings-touch") {
+    const accountButton = page.locator('button[aria-haspopup="menu"]');
+    const accountButtonBox = await accountButton.boundingBox();
+    if (!accountButtonBox) throw new Error("Account menu trigger has no visible Android touch target.");
+    const accountMenuTouchPoint = await dispatchAndroidTouchTap(
+      page,
+      accountButtonBox.x + accountButtonBox.width / 2,
+      accountButtonBox.y + accountButtonBox.height / 2,
+    );
+    const accountMenu = page.locator('[role="menu"][aria-hidden="false"]');
+    const accountMenuOpened = await accountMenu.waitFor({ state: "visible", timeout: 10_000 })
+      .then(() => true)
+      .catch(() => false);
+    const settingsLink = accountMenu.locator('a[href$="/account/settings"]');
+    await settingsLink.waitFor({ state: "visible", timeout: 10_000 });
+    const settingsLinkBox = await settingsLink.boundingBox();
+    if (!settingsLinkBox) throw new Error("Account settings link has no visible Android touch target.");
+    const settingsLinkHitTest = await settingsLink.evaluate((element) => {
+      window.__foxiesDeckAccountSettingsTouchTrace = [];
+      for (const type of ["pointerdown", "pointerup", "click"]) {
+        element.addEventListener(type, () => window.__foxiesDeckAccountSettingsTouchTrace.push(type), { capture: true });
+      }
+      const rect = element.getBoundingClientRect();
+      const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+      return {
+        href: element.getAttribute("href"),
+        rect: rect.toJSON(),
+        hitTag: hit?.tagName ?? null,
+        hitIsSettingsLink: hit === element || Boolean(hit?.closest('a[href$="/account/settings"]') === element),
+      };
+    });
+    const settingsNavigationTouchPoint = await dispatchAndroidTouchTap(
+      page,
+      settingsLinkBox.x + settingsLinkBox.width / 2,
+      settingsLinkBox.y + settingsLinkBox.height / 2,
+    );
+    const settingsRouteReached = await page.waitForURL((url) => url.pathname === "/_vite-poc/account/settings", { timeout: 20_000 })
+      .then(() => true)
+      .catch(() => false);
+    const displayNameInput = page.locator('form input[name="displayName"]');
+    const settingsFormVisible = settingsRouteReached
+      && await displayNameInput.waitFor({ state: "visible", timeout: 15_000 }).then(() => true).catch(() => false);
+    const displayNameValue = settingsFormVisible ? await displayNameInput.inputValue() : null;
+    const emailFieldReadOnly = settingsFormVisible
+      && await page.locator('form input[readonly][disabled]').count() === 1;
+    const screenshotCaptured = settingsFormVisible && await page.screenshot({ path: screenshotPath, fullPage: false, timeout: 5_000 })
+      .then(() => true)
+      .catch(() => false);
+    const navigationTouchTrace = await page.evaluate(() => window.__foxiesDeckAccountSettingsTouchTrace ?? []);
+    report = {
+      mode: "android-webview-local-vite-with-synthetic-auth-and-mocked-backend",
+      focusedSurface: requestedSurfaceTest,
+      classification: "isolated account-menu to settings-route touch navigation and read-only form rendering; no settings saved",
+      interactionMethod: "adb shell input tap through Android InputManager; DOM used only to locate controls and observe state",
+      route: await page.evaluate(() => `${location.pathname}${location.search}`),
+      landingVisible,
+      accountMenuOpened,
+      accountMenuTouchPoint,
+      settingsLinkHitTest,
+      settingsNavigationTouchPoint,
+      navigationTouchTrace,
+      settingsRouteReached,
+      settingsFormVisible,
+      displayNameValue,
+      emailFieldReadOnly,
+      screenshotCaptured,
+      screenshotPath: path.relative(root, screenshotPath),
+      pageErrors,
+      apiPaths,
+      apiResponses,
+      failedRequests,
+      pass: landingVisible && accountMenuOpened && settingsLinkHitTest.hitIsSettingsLink
+        && navigationTouchTrace.includes("pointerdown") && navigationTouchTrace.includes("pointerup")
+        && navigationTouchTrace.includes("click") && settingsRouteReached && settingsFormVisible
+        && displayNameValue === profile.displayName && emailFieldReadOnly && pageErrors.length === 0,
     };
   } else if (requestedSurfaceTest === "theme-picker-touch") {
     const trigger = page.locator('button[aria-label="Themes"]');
