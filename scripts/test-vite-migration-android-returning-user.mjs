@@ -871,7 +871,7 @@ try {
   } else {
   const accountButton = page.locator('button[aria-haspopup="menu"]');
   await accountButton.first().waitFor({ state: "visible", timeout: 5_000 });
-  const skipAccountMenuSetup = ["account-menu-touch", "missions-panel-touch"].includes(requestedSurfaceTest ?? "");
+  const skipAccountMenuSetup = ["account-menu-touch", "missions-panel-touch", "pricing-details-touch"].includes(requestedSurfaceTest ?? "");
   if (!skipAccountMenuSetup) {
     await accountButton.first().click();
     await page.getByText(email, { exact: true }).waitFor({ state: "visible", timeout: 10_000 });
@@ -902,7 +902,94 @@ try {
     await page.getByText(email, { exact: true }).waitFor({ state: "hidden", timeout: 5_000 }).catch(() => undefined);
   }
 
-  if (requestedSurfaceTest === "missions-panel-touch") {
+  if (requestedSurfaceTest === "pricing-details-touch") {
+    const pricingLink = page.locator('[data-mobile-main-nav] a[href$="/pricing"]');
+    await pricingLink.waitFor({ state: "visible", timeout: 10_000 });
+    const pricingLinkBox = await pricingLink.boundingBox();
+    if (!pricingLinkBox) throw new Error("Pricing navigation item has no visible Android touch target.");
+    const pricingNavigationTouch = await dispatchAndroidTouchTap(
+      page,
+      pricingLinkBox.x + pricingLinkBox.width / 2,
+      pricingLinkBox.y + pricingLinkBox.height / 2,
+    );
+    const pricingRouteReached = await page.waitForURL((url) => url.pathname === "/_vite-poc/pricing", { timeout: 20_000 })
+      .then(() => true)
+      .catch(() => false);
+    const pricingPage = page.locator("[data-pricing-mobile-view]");
+    const pricingPageVisible = pricingRouteReached && await pricingPage.waitFor({ state: "visible", timeout: 15_000 })
+      .then(() => true)
+      .catch(() => false);
+    const checkoutCta = page.locator('[data-pricing-mobile-view] button').filter({ hasText: /subscribe|free|month/i }).last();
+    await checkoutCta.waitFor({ state: "visible", timeout: 10_000 });
+    const checkoutBox = await checkoutCta.boundingBox();
+    if (!checkoutBox) throw new Error("Pricing checkout-details CTA has no visible Android touch target.");
+    const ctaTouchTrace = await checkoutCta.evaluate((element) => {
+      window.__foxiesDeckPricingCtaTouchTrace = [];
+      for (const type of ["pointerdown", "pointerup", "click"]) {
+        element.addEventListener(type, () => window.__foxiesDeckPricingCtaTouchTrace.push(type), { capture: true });
+      }
+      const rect = element.getBoundingClientRect();
+      const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+      return {
+        rect: rect.toJSON(),
+        accessibleLabel: element.getAttribute("aria-label"),
+        text: element.innerText.trim(),
+        hitIsCta: hit === element || Boolean(hit?.closest("button") === element),
+      };
+    });
+    const checkoutDetailsTouch = await dispatchAndroidTouchTap(
+      page,
+      checkoutBox.x + checkoutBox.width / 2,
+      checkoutBox.y + checkoutBox.height / 2,
+    );
+    const detailsOverlay = page.locator('[data-pricing-subscription-details][aria-hidden="false"]');
+    const detailsOpened = await detailsOverlay.waitFor({ state: "visible", timeout: 20_000 })
+      .then(() => true)
+      .catch(() => false);
+    const detailsTitle = detailsOpened
+      ? await detailsOverlay.locator("#pricing-subscription-details-title").textContent().catch(() => null)
+      : null;
+    let closeTouchPoint = null;
+    let closedByTouch = false;
+    if (detailsOpened) {
+      const closeButton = detailsOverlay.locator("button[aria-label]").first();
+      const closeBox = await closeButton.boundingBox();
+      if (closeBox) {
+        closeTouchPoint = await dispatchAndroidTouchTap(
+          page,
+          closeBox.x + closeBox.width / 2,
+          closeBox.y + closeBox.height / 2,
+        );
+        closedByTouch = await detailsOverlay.waitFor({ state: "hidden", timeout: 20_000 })
+          .then(() => true)
+          .catch(() => false);
+      }
+    }
+    const checkoutCtaTouchTrace = await page.evaluate(() => window.__foxiesDeckPricingCtaTouchTrace ?? []);
+    report = {
+      mode: "android-webview-local-vite-with-synthetic-auth-and-mocked-backend",
+      focusedSurface: requestedSurfaceTest,
+      classification: "pricing checkout CTA -> subscription details overlay open/close only; purchase and billing are not tested",
+      interactionMethod: "adb shell input tap through Android InputManager; DOM used only to locate controls and observe state",
+      landingVisible,
+      pricingNavigationTouch,
+      pricingRouteReached,
+      pricingPageVisible,
+      checkoutCtaTouch: ctaTouchTrace,
+      checkoutDetailsTouch,
+      detailsOpened,
+      detailsTitle,
+      checkoutCtaTouchTrace,
+      closeTouchPoint,
+      closedByTouch,
+      pageErrors,
+      apiPaths,
+      apiResponses,
+      failedRequests,
+      pass: landingVisible && pricingRouteReached && pricingPageVisible && ctaTouchTrace.hitIsCta
+        && checkoutCtaTouchTrace.includes("click") && detailsOpened && closedByTouch && pageErrors.length === 0,
+    };
+  } else if (requestedSurfaceTest === "missions-panel-touch") {
     const landingReadinessSnapshot = await page.evaluate(() => ({
       documentReadyState: document.readyState,
       documentElapsedMs: Math.round(performance.now()),
