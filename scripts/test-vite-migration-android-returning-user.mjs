@@ -778,12 +778,12 @@ try {
     if (initiallyExpanded) {
       const initialBox = await cardCenterToggle.boundingBox();
       if (!initialBox) throw new Error("Card-center toggle has no visible Android touch target.");
-      await dispatchAndroidTouchTap(page, initialBox.x + initialBox.width / 2, initialBox.y + initialBox.height / 2);
+      await dispatchAndroidTouchTap(page, initialBox.x + Math.min(64, initialBox.width / 2), initialBox.y + initialBox.height / 2);
       await page.locator("[data-mobile-card-filters]").waitFor({ state: "hidden", timeout: 10_000 });
     }
     const openBox = await cardCenterToggle.boundingBox();
     if (!openBox) throw new Error("Card-center toggle has no visible Android touch target.");
-    const openTouchPoint = await dispatchAndroidTouchTap(page, openBox.x + openBox.width / 2, openBox.y + openBox.height / 2);
+    const openTouchPoint = await dispatchAndroidTouchTap(page, openBox.x + Math.min(64, openBox.width / 2), openBox.y + openBox.height / 2);
     const cardFilters = page.locator("[data-mobile-card-filters]");
     const opened = await cardFilters.waitFor({ state: "visible", timeout: 10_000 })
       .then(() => true)
@@ -794,7 +794,7 @@ try {
     if (opened) {
       const closeBox = await cardCenterToggle.boundingBox();
       if (closeBox) {
-        closeTouchPoint = await dispatchAndroidTouchTap(page, closeBox.x + closeBox.width / 2, closeBox.y + closeBox.height / 2);
+        closeTouchPoint = await dispatchAndroidTouchTap(page, closeBox.x + Math.min(64, closeBox.width / 2), closeBox.y + closeBox.height / 2);
         closed = await cardFilters.waitFor({ state: "hidden", timeout: 10_000 })
           .then(() => true)
           .catch(() => false);
