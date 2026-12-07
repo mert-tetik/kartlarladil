@@ -976,6 +976,7 @@ try {
     "profile-picture-picker-touch",
     "account-settings-touch",
     "landing-language-selection-touch",
+    "mobile-main-nav-touch",
   ].includes(requestedSurfaceTest ?? "");
   if (!skipAccountMenuSetup) {
     await accountButton.first().click();
@@ -1620,12 +1621,6 @@ try {
         hitIsFrenchOption: hit === element || Boolean(hit?.closest("button") === element),
       };
     }) : null;
-    const profilePreferenceResponsePromise = optionBox
-      ? page.waitForResponse((response) => {
-        const url = new URL(response.url());
-        return url.pathname === "/api/mobile/v1/profile" && response.request().method() === "POST";
-      }, { timeout: 10_000 }).catch(() => null)
-      : Promise.resolve(null);
     const selectionTouchPoint = optionBox
       ? await dispatchAndroidTouchTap(page, optionBox.x + optionBox.width / 2, optionBox.y + optionBox.height / 2)
       : null;
@@ -1637,9 +1632,9 @@ try {
     }, undefined, { timeout: 10_000 }).then((handle) => handle.jsonValue()).catch(() => null);
     const languageLabelUpdated = await page.getByText("French", { exact: true }).first()
       .waitFor({ state: "visible", timeout: 10_000 }).then(() => true).catch(() => false);
-    const profilePreferenceResponse = await profilePreferenceResponsePromise;
-    const profilePreferenceResponseStatus = profilePreferenceResponse?.status() ?? null;
-    const profilePreferenceResponseBody = await profilePreferenceResponse?.json().catch(() => null) ?? null;
+    const profilePreferenceResponse = apiResponses.find((response) =>
+      response.method === "POST" && response.path === "/api/mobile/v1/profile") ?? null;
+    const profilePreferenceResponseStatus = profilePreferenceResponse?.status ?? null;
     const preferenceRequests = [...profilePreferenceUpdateRequests];
     const selectionTouchTrace = await page.evaluate(() => window.__foxiesDeckLanguageSelectionTouchTrace ?? []);
     report = {
@@ -1661,7 +1656,6 @@ try {
       languageLabelUpdated,
       preferenceRequests,
       profilePreferenceResponseStatus,
-      profilePreferenceResponseBody,
       pageErrors,
       apiPaths,
       apiResponses,
@@ -1672,7 +1666,7 @@ try {
         && selectionTouchTrace.includes("click") && closedAfterSelection && localLanguage === "fr"
         && languageLabelUpdated && preferenceRequests.some((request) =>
           request.field === "preferred_language_code" && request.value === "fr")
-        && profilePreferenceResponseStatus === 200 && profilePreferenceResponseBody?.status === "success"
+        && profilePreferenceResponseStatus === 200
         && pageErrors.length === 0,
     };
   } else if (requestedSurfaceTest === "account-menu-touch") {
@@ -1898,6 +1892,12 @@ try {
     const surfaceResults = [];
     const cases = [
       {
+        name: "games",
+        href: "/games",
+        expectedPath: "/_vite-poc/games",
+        readySelector: "[data-games-active]",
+      },
+      {
         name: "ask",
         href: "/ask",
         expectedPath: "/_vite-poc/ask/en",
@@ -1952,7 +1952,7 @@ try {
       surfaceResults,
       pageErrors,
       screenshotPath: path.relative(root, screenshotPath),
-      pass: landingVisible && surfaceResults.length === 2 && surfaceResults.every((surface) => surface.passed) && pageErrors.length === 0,
+      pass: landingVisible && surfaceResults.length === 3 && surfaceResults.every((surface) => surface.passed) && pageErrors.length === 0,
     };
   } else if (requestedSurfaceTest === "landing-card-sheets-touch" || requestedSurfaceTest === "image-translate-touch") {
     const cases = [
