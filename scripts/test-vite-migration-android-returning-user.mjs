@@ -149,6 +149,8 @@ try {
   const routeTransitions = [`${new URL(page.url()).pathname}${new URL(page.url()).search}`];
   let profileRequestMocked = false;
   let gemCardRemovalMutation = null;
+  let customCardGenerationRequest = null;
+  let customCardCreationRequest = null;
   let syntheticInventory = [];
   let syntheticAttempts = [];
   let inventoryAddMutation = null;
@@ -291,6 +293,53 @@ try {
           awarded: false,
           points: 0,
           balances: { blue: 0, green: 0, purple: 0 },
+        };
+      } else if (url.pathname.endsWith("/cards/generate") && route.request().method() === "POST") {
+        customCardGenerationRequest = route.request().postDataJSON();
+        body = {
+          language: "de",
+          tier: "A1",
+          termKind: "word",
+          term: "Vitebeispielwort",
+          partOfSpeech: "noun",
+          pronunciation: "vite-bay-shpeel-vort",
+          translations: { en: "synthetic Vite word", de: "Vitebeispielwort", tr: "sentetik Vite sözcüğü" },
+          examples: [{ sentence: "Das Vitebeispielwort ist erfunden.", translation: "The Vite example word is synthetic." }],
+          example: "Das Vitebeispielwort ist erfunden.",
+          exampleTranslation: "The Vite example word is synthetic.",
+          definitions: { en: "A synthetic acceptance-test word.", de: "Ein synthetisches Testwort.", tr: "Sentetik test sözcüğü." },
+          grammar: [],
+        };
+      } else if (url.pathname.endsWith("/custom-card") && route.request().method() === "POST") {
+        customCardCreationRequest = route.request().postDataJSON();
+        const sourceKey = `custom:${userId}:synthetic-vite-card`;
+        const addedAt = new Date().toISOString();
+        const vocabularyCard = {
+          id: sourceKey,
+          sourceKey,
+          englishKey: "synthetic Vite word",
+          language: "de",
+          tier: "A1",
+          termKind: "word",
+          term: "Vitebeispielwort",
+          translation: "synthetic Vite word",
+          translations: { en: "synthetic Vite word", de: "Vitebeispielwort", tr: "sentetik Vite sözcüğü" },
+          translationMeaningsByLocale: { en: ["synthetic Vite word"], de: ["Vitebeispielwort"], tr: ["sentetik Vite sözcüğü"] },
+          pronunciation: "vite-bay-shpeel-vort",
+          partOfSpeech: "noun",
+          example: "Das Vitebeispielwort ist erfunden.",
+          exampleTranslation: "The Vite example word is synthetic.",
+          examples: [{ id: `${sourceKey}:example:0`, context: "natural", label: "Natural", sentence: "Das Vitebeispielwort ist erfunden.", translation: "The Vite example word is synthetic.", translations: { en: "The Vite example word is synthetic." } }],
+          definitionsByLocale: { en: "A synthetic acceptance-test word.", de: "Ein synthetisches Testwort.", tr: "Sentetik test sözcüğü." },
+          grammar: { summary: "", rules: [], details: [] },
+          grammarByLocale: {},
+        };
+        const inventoryCard = { cardId: sourceKey, status: "active", correctCount: 0, addedAt };
+        syntheticInventory = [inventoryCard, ...syntheticInventory.filter((card) => card.cardId !== sourceKey)];
+        body = {
+          status: "success",
+          message: "",
+          data: { card: inventoryCard, vocabularyCard },
         };
       } else if (url.pathname.endsWith("/custom-cards")) {
         body = { status: "success", message: "", data: [] };
@@ -557,6 +606,8 @@ try {
     answeredQuestionCount: 0,
     repetitionIntroSeen: false,
     repetitionCardCompleted: false,
+    resultMessageVisible: false,
+    resultMessageContinued: false,
     completionProgressVisible: false,
     quizCompletionVisible: false,
     quizResultStage: null,
@@ -779,6 +830,21 @@ try {
           await resultView.waitFor({ state: "visible", timeout: 12_000 }).catch(() => undefined);
         }
 
+        const resultMessage = page.locator("[data-quiz-result-message-view]");
+        learnFlow.resultMessageVisible = await resultMessage.waitFor({ state: "visible", timeout: 5_000 })
+          .then(() => true)
+          .catch(() => false);
+        if (learnFlow.resultMessageVisible) {
+          const resultMessageContinue = resultMessage.locator("[data-quiz-result-message-continue]");
+          await page.waitForFunction(() => {
+            const button = document.querySelector("[data-quiz-result-message-continue]");
+            return button instanceof HTMLButtonElement && !button.disabled;
+          }, undefined, { timeout: 10_000 });
+          await resultMessageContinue.click({ timeout: 5_000 });
+          await resultMessage.waitFor({ state: "hidden", timeout: 10_000 });
+          learnFlow.resultMessageContinued = true;
+        }
+
         const repetitionIntro = page.locator("[data-quiz-word-repetition-intro]");
         learnFlow.repetitionIntroSeen = await repetitionIntro.isVisible().catch(() => false);
         const repetitionScreen = page.locator("[data-quiz-word-repetition]");
@@ -865,6 +931,12 @@ try {
   // scenario cannot change the quiz fixture by adding a second active card.
   await page.goto(appUrl, { waitUntil: "domcontentloaded", timeout: 25_000 });
   await page.locator("[data-mobile-landing-dashboard]").waitFor({ state: "visible", timeout: 15_000 });
+  const returningAccountButton = page.locator('button[aria-haspopup="menu"]').first();
+  await returningAccountButton.waitFor({ state: "visible", timeout: 10_000 });
+  await returningAccountButton.click();
+  await page.getByText(email, { exact: true }).waitFor({ state: "visible", timeout: 10_000 });
+  await page.keyboard.press("Escape");
+  await page.getByText(email, { exact: true }).waitFor({ state: "hidden", timeout: 5_000 }).catch(() => undefined);
 
   // Verify an actual right-swipe, its asynchronous inventory write and the
   // user/language-scoped local tier-history side effect on the Android WebView.
@@ -1041,6 +1113,85 @@ try {
     }
   }
 
+  const customCardCreation = {
+    sheetOpened: false,
+    generationRequested: false,
+    previewVisible: false,
+    createRequestObserved: false,
+    createRequestMapped: false,
+    inventoryPersistedLocally: false,
+    cardVisibleInLandingCollection: false,
+    sourceKey: null,
+  };
+  await page.locator('[data-tutorial-target="landing-create-card"]').click();
+  const customCardSheet = page.locator('[data-tutorial-layer="custom-card"]');
+  customCardCreation.sheetOpened = await customCardSheet.waitFor({ state: "visible", timeout: 10_000 })
+    .then(() => true)
+    .catch(() => false);
+  if (customCardCreation.sheetOpened) {
+    const termInput = customCardSheet.locator("#mobile-custom-term");
+    await termInput.fill("Floxivitebeispielwort");
+    const generationResponsePromise = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return url.origin === appOrigin
+        && url.pathname === "/api/mobile/v1/cards/generate"
+        && response.request().method() === "POST";
+    }, { timeout: 10_000 });
+    await customCardSheet.locator("#mobile-custom-term + button").click();
+    const generationResponse = await generationResponsePromise;
+    customCardCreation.generationRequested = generationResponse.ok()
+      && customCardGenerationRequest?.term === "Floxivitebeispielwort"
+      && customCardGenerationRequest?.targetLanguage === "de";
+
+    const previewAddButton = page.locator('[data-create-card-preview-item="add"]');
+    customCardCreation.previewVisible = await previewAddButton.waitFor({ state: "visible", timeout: 10_000 })
+      .then(() => true)
+      .catch(() => false);
+    if (customCardCreation.previewVisible) {
+      await page.waitForFunction(() => {
+        const button = document.querySelector('[data-create-card-preview-item="add"]');
+        return button instanceof HTMLButtonElement && !button.disabled;
+      }, undefined, { timeout: 10_000 });
+      const creationResponsePromise = page.waitForResponse((response) => {
+        const url = new URL(response.url());
+        return url.origin === appOrigin
+          && url.pathname === "/api/mobile/v1/custom-card"
+          && response.request().method() === "POST";
+      }, { timeout: 15_000 });
+      await previewAddButton.click();
+      const creationResponse = await creationResponsePromise;
+      customCardCreation.sourceKey = customCardCreationRequest?.term === "Vitebeispielwort"
+        ? syntheticInventory.find((card) => card.cardId.includes(":synthetic-vite-card"))?.cardId ?? null
+        : null;
+      customCardCreation.createRequestObserved = creationResponse.ok()
+        && typeof customCardCreationRequest === "object"
+        && customCardCreationRequest?.term === "Vitebeispielwort"
+        && customCardCreationRequest?.language === "de"
+        && customCardCreationRequest?.tier === "A1";
+      customCardCreation.createRequestMapped = apiPaths.includes("/api/mobile/v1/cards/generate")
+        && apiPaths.includes("/api/mobile/v1/custom-card");
+      customCardCreation.inventoryPersistedLocally = Boolean(customCardCreation.sourceKey)
+        && await page.waitForFunction((sourceKey) => {
+          try {
+            const persisted = JSON.parse(localStorage.getItem("foxiesdeck:v3") ?? "null");
+            return Array.isArray(persisted?.state?.cards)
+              && persisted.state.cards.some((card) => card.cardId === sourceKey && card.status === "active")
+              && !persisted.state.cards.some((card) => card.cardId.startsWith("pending-custom:"));
+          } catch {
+            return false;
+          }
+        }, customCardCreation.sourceKey, { timeout: 10_000 }).then(() => true).catch(() => false);
+      await customCardSheet.locator("button[data-mobile-back-close]").click();
+      await customCardSheet.waitFor({ state: "hidden", timeout: 5_000 }).catch(() => undefined);
+      await cardCenterToggle.click({ position: { x: 64, y: 28 } });
+      await page.locator("[data-mobile-card-filters]").waitFor({ state: "visible", timeout: 10_000 });
+      const customCardInCollection = page.locator("[data-mobile-vocabulary-card]").filter({ hasText: "Vitebeispielwort" }).first();
+      customCardCreation.cardVisibleInLandingCollection = await customCardInCollection.waitFor({ state: "visible", timeout: 10_000 })
+        .then(() => true)
+        .catch(() => false);
+    }
+  }
+
   await page.screenshot({ path: screenshotPath, fullPage: false });
 
   report = {
@@ -1058,6 +1209,7 @@ try {
     landingCardActions,
     inventoryAdd,
     cardRemoval,
+    customCardCreation,
     learnFlow,
     routeTransitions: [...new Set(routeTransitions)],
     apiPaths: [...new Set(apiPaths)].sort(),
@@ -1089,13 +1241,21 @@ try {
       && cardRemoval.serverInventoryUpdated
       && cardRemoval.localInventoryUpdated
       && cardRemoval.gemBalanceDebited
+      && customCardCreation.sheetOpened
+      && customCardCreation.generationRequested
+      && customCardCreation.previewVisible
+      && customCardCreation.createRequestObserved
+      && customCardCreation.createRequestMapped
+      && customCardCreation.inventoryPersistedLocally
+      && customCardCreation.cardVisibleInLandingCollection
       && learnFlow.startLearningEnabled
       && learnFlow.route?.startsWith("/_vite-poc/learn")
       && learnFlow.presentationSelectionVisible
       && learnFlow.countSelectionVisible
       && learnFlow.quizQuestionVisible
       && learnFlow.answeredQuestionCount > 0
-      && learnFlow.completionProgressVisible
+      && (!learnFlow.resultMessageVisible || learnFlow.resultMessageContinued)
+      && (learnFlow.completionProgressVisible || learnFlow.resultMessageContinued)
       && learnFlow.quizCompletionVisible
       && learnFlow.quizResultStage === "summary"
       && Boolean(learnFlow.questionType)
