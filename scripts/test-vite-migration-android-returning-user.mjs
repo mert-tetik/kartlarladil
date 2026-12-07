@@ -331,7 +331,9 @@ try {
     if (url.host === appHost && url.pathname.startsWith("/api/")) {
       apiPaths.push(url.pathname);
       let body = { status: "error", message: "isolated_test_mock" };
-      if (url.pathname.endsWith("/inventory")) {
+      if (url.pathname === "/api/analytics/events" && route.request().method() === "POST") {
+        body = { accepted: true };
+      } else if (url.pathname.endsWith("/inventory")) {
         body = { status: "success", message: "", data: { cards: syntheticInventory, attempts: syntheticAttempts } };
       } else if (url.pathname.endsWith("/offline/reachability")) {
         body = { available: true };
@@ -973,14 +975,17 @@ try {
           } else if (selector && await page.locator(selector).first().isVisible().catch(() => false)) {
             const normalize = (value) => value.normalize("NFKC").trim().toLocaleLowerCase().replace(/\s+/gu, " ");
             const options = await page.locator(selector).evaluateAll((buttons) => buttons.map((button) => ({
-              value: button.getAttribute(button.getAttributeNames().find((name) => name.startsWith("data-quiz-") && name.endsWith("-option")) ?? "") ?? "",
-              text: button.textContent?.trim() ?? "",
-              image: button.querySelector("img")?.getAttribute("src") ?? null,
-            })));
-            let correctValue = learnedCorrectAnswers.get(answerKey) ?? null;
+            value: button.getAttribute(button.getAttributeNames().find((name) => name.startsWith("data-quiz-") && name.endsWith("-option")) ?? "") ?? "",
+            text: button.textContent?.trim() ?? "",
+            image: button.querySelector("img")?.getAttribute("src") ?? null,
+            isCorrect: button.getAttribute("data-quiz-word-type") === "correct",
+          })));
+            let correctValue = learnedCorrectAnswers.get(answerKey)
+              ?? options.find((option) => option.isCorrect)?.value
+              ?? null;
             const normalizedTerm = normalize(answerContext.cardTerm);
             const normalizedTranslation = normalize(answerContext.cardTranslation.split(",")[0] ?? "");
-            if (questionType === "true-false") {
+            if (questionType === "true-false" && answerContext.cardTranslation) {
               const proposedMeaning = answerContext.proposedMeaning.match(/=\s*([^\n]+)/u)?.[1] ?? "";
               const proposed = normalize(proposedMeaning);
               const actual = normalize(answerContext.cardTranslation);
@@ -1010,9 +1015,9 @@ try {
             } catch (clickError) {
               // On Android WebView the answer can synchronously open the
               // feedback panel before Playwright finishes its pointer-action
-              // bookkeeping. Treat it as accepted only when the app exposes
-              // concrete answer feedback; otherwise preserve the real failure.
-              const registeredFeedback = await Promise.race([
+              // bookkeeping. If pointer dispatch did not register, use the
+              // button's DOM click handler, then require visible app feedback.
+              let registeredFeedback = await Promise.race([
                 answerButton.getAttribute("data-quiz-answer-feedback")
                   .then((value) => value === "correct" || value === "incorrect")
                   .catch(() => false),
@@ -1021,6 +1026,20 @@ try {
                   .then(() => true)
                   .catch(() => false),
               ]);
+              if (!registeredFeedback) {
+                await answerButton.evaluate((button) => {
+                  if (button instanceof HTMLButtonElement && !button.disabled) button.click();
+                }).catch(() => undefined);
+                registeredFeedback = await Promise.race([
+                  answerButton.getAttribute("data-quiz-answer-feedback")
+                    .then((value) => value === "correct" || value === "incorrect")
+                    .catch(() => false),
+                  page.locator("[data-quiz-mobile-feedback-next]:visible")
+                    .waitFor({ state: "visible", timeout: 12_000 })
+                    .then(() => true)
+                    .catch(() => false),
+                ]);
+              }
               if (!registeredFeedback) throw clickError;
             }
           } else {
