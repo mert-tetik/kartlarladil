@@ -7,7 +7,8 @@ import { preview } from "vite";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const outputDirectory = process.env.FOXIESDECK_VITE_OUT_DIR ?? ".vite-browser-migration";
-const reportPath = path.join(root, ".android-migration-artifacts", "vite-route-smoke.json");
+const reportPath = path.resolve(process.env.FOXIESDECK_VITE_ROUTE_SMOKE_REPORT
+  ?? path.join(root, ".android-migration-artifacts", "vite-route-smoke.json"));
 const baseUrl = "http://127.0.0.1:4174";
 const routerBase = "/_vite-poc";
 const localAppContentSecurityPolicy = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self' https: wss:; media-src 'self' blob: https:; frame-src 'self'; object-src 'none'; base-uri 'self'";
