@@ -47,6 +47,19 @@ async function navigateToReactRouterRoute(page, routePath) {
     window.dispatchEvent(new PopStateEvent("popstate", { state }));
   }, destination);
 }
+async function dispatchCdpTouchTap(session, x, y) {
+  const touchPoint = { x, y, id: 1, radiusX: 1, radiusY: 1, force: 1 };
+  await session.send("Input.dispatchTouchEvent", {
+    type: "touchStart",
+    touchPoints: [touchPoint],
+  });
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  await session.send("Input.dispatchTouchEvent", {
+    type: "touchEnd",
+    touchPoints: [],
+  });
+  await new Promise((resolve) => setTimeout(resolve, 80));
+}
 const envDirectory = path.resolve(process.env.FOXIESDECK_ENV_DIR ?? path.resolve(root, "..", "kartlarladil"));
 const publicEnv = loadEnv("production", envDirectory, "NEXT_PUBLIC_");
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL ?? publicEnv.NEXT_PUBLIC_SUPABASE_URL;
@@ -702,36 +715,53 @@ try {
     await drawTarget.waitFor({ state: "visible", timeout: 20_000 });
     const drawTargetBox = await drawTarget.boundingBox();
     if (!drawTargetBox) throw new Error("Draw-card control has no visible Android WebView touch target.");
-    await page.touchscreen.tap(
-      drawTargetBox.x + drawTargetBox.width / 2,
-      drawTargetBox.y + drawTargetBox.height / 2,
-    );
-    const drawOverlay = page.locator('[data-tutorial-layer="draw-cards"]');
-    const overlayOpened = await drawOverlay.waitFor({ state: "visible", timeout: 10_000 })
-      .then(() => true)
-      .catch(() => false);
+    const touchSession = await context.newCDPSession(page);
+    let overlayOpened = false;
     let overlayClosed = false;
-    if (overlayOpened) {
-      const closeButton = drawOverlay.locator("button[data-mobile-back-close]");
-      const closeBox = await closeButton.boundingBox();
-      if (closeBox) {
-        await page.touchscreen.tap(closeBox.x + closeBox.width / 2, closeBox.y + closeBox.height / 2);
-        overlayClosed = await drawOverlay.waitFor({ state: "hidden", timeout: 10_000 })
-          .then(() => true)
-          .catch(() => false);
+    let closeTouchDispatched = false;
+    try {
+      await touchSession.send("Input.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
+      await dispatchCdpTouchTap(
+        touchSession,
+        drawTargetBox.x + drawTargetBox.width / 2,
+        drawTargetBox.y + drawTargetBox.height / 2,
+      );
+      const drawOverlay = page.locator('[data-tutorial-layer="draw-cards"]');
+      overlayOpened = await drawOverlay.waitFor({ state: "visible", timeout: 10_000 })
+        .then(() => true)
+        .catch(() => false);
+      if (overlayOpened) {
+        const closeButton = drawOverlay.locator("button[data-mobile-back-close]");
+        const closeBox = await closeButton.boundingBox();
+        if (closeBox) {
+          await dispatchCdpTouchTap(
+            touchSession,
+            closeBox.x + closeBox.width / 2,
+            closeBox.y + closeBox.height / 2,
+          );
+          closeTouchDispatched = true;
+          overlayClosed = await drawOverlay.waitFor({ state: "hidden", timeout: 10_000 })
+            .then(() => true)
+            .catch(() => false);
+        }
       }
+    } finally {
+      await touchSession.send("Input.setTouchEmulationEnabled", { enabled: false }).catch(() => undefined);
+      await touchSession.detach().catch(() => undefined);
     }
     await page.screenshot({ path: screenshotPath, fullPage: false });
     report = {
       mode: "android-webview-local-vite-with-synthetic-auth-and-mocked-backend",
       focusedSurface: requestedSurfaceTest,
-      interactionMethod: "Playwright touchscreen.tap via Android WebView CDP",
+      interactionMethod: "CDP Input.dispatchTouchEvent touchStart/touchEnd; automated touch injection, not manual physical-device validation",
       route: await page.evaluate(() => `${location.pathname}${location.search}`),
       viewport: await page.evaluate(() => ({ width: innerWidth, height: innerHeight, devicePixelRatio })),
       landingVisible,
       authenticatedAccountMenuVisible,
       drawTargetVisible: true,
+      touchInputDispatched: true,
       drawOverlayOpened: overlayOpened,
+      closeTouchDispatched,
       drawOverlayClosedByTouch: overlayClosed,
       pageErrors,
       screenshotPath: path.relative(root, screenshotPath),
