@@ -3,6 +3,7 @@ import { NextRequest } from "next/server";
 
 const imageTranslationPost = vi.hoisted(() => vi.fn(async () => Response.json({ success: true, data: { totalCount: 3 } })));
 const nativeAuthPost = vi.hoisted(() => vi.fn(async () => Response.json({ nextPath: "/" })));
+const nativeProfilePost = vi.hoisted(() => vi.fn(async () => Response.json({ status: "success" })));
 
 vi.mock("@/app/api/native-entry/image-translations/route", () => ({
   POST: imageTranslationPost,
@@ -10,6 +11,10 @@ vi.mock("@/app/api/native-entry/image-translations/route", () => ({
 
 vi.mock("@/app/api/native-auth/route", () => ({
   POST: nativeAuthPost,
+}));
+
+vi.mock("@/app/api/native-entry/profile/route", () => ({
+  POST: nativeProfilePost,
 }));
 
 import { POST } from "./route";
@@ -52,5 +57,19 @@ describe("mobile v1 API dispatcher", () => {
     expect(response.headers.get("X-FoxiesDeck-API-Version")).toBe("1");
     expect(response.headers.get("Cache-Control")).toBe("no-store, private");
     expect(await response.json()).toEqual({ nextPath: "/" });
+  });
+
+  it("routes profile preference updates through the versioned API without changing the shared handler contract", async () => {
+    const request = new NextRequest("https://www.foxiesdeck.com/api/mobile/v1/profile", {
+      method: "POST",
+      body: JSON.stringify({ field: "preferred_language_code", value: "fr" }),
+    });
+    const response = await POST(request, { params: Promise.resolve({ path: ["profile"] }) });
+
+    expect(nativeProfilePost).toHaveBeenCalledOnce();
+    expect(nativeProfilePost).toHaveBeenCalledWith(request);
+    expect(response.headers.get("X-FoxiesDeck-API-Version")).toBe("1");
+    expect(response.headers.get("Cache-Control")).toBe("no-store, private");
+    expect(await response.json()).toEqual({ status: "success" });
   });
 });

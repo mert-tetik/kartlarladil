@@ -247,6 +247,7 @@ const apiPaths = [];
 const apiResponses = [];
 let profileRequestMocked = false;
 let profilePictureUpdateRequest = null;
+const profilePreferenceUpdateRequests = [];
 try {
   let context;
   let page;
@@ -599,6 +600,20 @@ try {
           };
           profile.profilePictureIndex = action.profilePictureIndex;
           body = { status: "success", message: "" };
+        }
+      } else if (url.pathname === "/api/mobile/v1/profile" && route.request().method() === "POST") {
+        const preference = route.request().postDataJSON();
+        if (["preferred_language_code", "preferred_ui_locale"].includes(preference.field)
+          && typeof preference.value === "string") {
+          profilePreferenceUpdateRequests.push({ field: preference.field, value: preference.value });
+          if (preference.field === "preferred_language_code") {
+            profile.preferredLanguageCode = preference.value;
+            profileRow.preferred_language_code = preference.value;
+          } else {
+            profile.preferredUiLocale = preference.value;
+            profileRow.preferred_ui_locale = preference.value;
+          }
+          body = { status: "success" };
         }
       } else if (url.pathname === "/api/mobile/v1/missions" && route.request().method() === "GET") {
         body = {
@@ -960,6 +975,7 @@ try {
     "pricing-details-touch",
     "profile-picture-picker-touch",
     "account-settings-touch",
+    "landing-language-selection-touch",
   ].includes(requestedSurfaceTest ?? "");
   if (!skipAccountMenuSetup) {
     await accountButton.first().click();
@@ -1572,6 +1588,92 @@ try {
       closedByTouch,
       pageErrors,
       pass: landingVisible && setupAccountMenuClosedByTouch && opened && closedByTouch && pageErrors.length === 0,
+    };
+  } else if (requestedSurfaceTest === "landing-language-selection-touch") {
+    const trigger = page.locator("[data-mobile-landing-card-language]");
+    await trigger.waitFor({ state: "visible", timeout: 10_000 });
+    const triggerBox = await trigger.boundingBox();
+    if (!triggerBox) throw new Error("Landing language control has no visible Android touch target.");
+    const openTouchPoint = await dispatchAndroidTouchTap(
+      page,
+      triggerBox.x + triggerBox.width / 2,
+      triggerBox.y + triggerBox.height / 2,
+    );
+    const sheet = page.locator('[data-mobile-bottom-sheet][aria-hidden="false"][aria-label="Select language"]');
+    const opened = await sheet.waitFor({ state: "visible", timeout: 10_000 }).then(() => true).catch(() => false);
+    const frenchOption = sheet.locator('button:has(img[src*="/flags/language/fr.webp"])').first();
+    const optionVisible = opened && await frenchOption.waitFor({ state: "visible", timeout: 10_000 })
+      .then(() => true)
+      .catch(() => false);
+    const optionBox = optionVisible ? await frenchOption.boundingBox() : null;
+    if (optionVisible && !optionBox) throw new Error("French language option has no visible Android touch target.");
+    const optionHitTest = optionBox ? await frenchOption.evaluate((element) => {
+      window.__foxiesDeckLanguageSelectionTouchTrace = [];
+      for (const type of ["pointerdown", "pointerup", "click"]) {
+        element.addEventListener(type, () => window.__foxiesDeckLanguageSelectionTouchTrace.push(type), { capture: true });
+      }
+      const rect = element.getBoundingClientRect();
+      const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+      return {
+        rect: rect.toJSON(),
+        hitTag: hit?.tagName ?? null,
+        hitIsFrenchOption: hit === element || Boolean(hit?.closest("button") === element),
+      };
+    }) : null;
+    const profilePreferenceResponsePromise = optionBox
+      ? page.waitForResponse((response) => {
+        const url = new URL(response.url());
+        return url.pathname === "/api/mobile/v1/profile" && response.request().method() === "POST";
+      }, { timeout: 10_000 }).catch(() => null)
+      : Promise.resolve(null);
+    const selectionTouchPoint = optionBox
+      ? await dispatchAndroidTouchTap(page, optionBox.x + optionBox.width / 2, optionBox.y + optionBox.height / 2)
+      : null;
+    const closedAfterSelection = opened
+      && await sheet.waitFor({ state: "hidden", timeout: 10_000 }).then(() => true).catch(() => false);
+    const localLanguage = await page.waitForFunction(() => {
+      const language = window.localStorage.getItem("foxiesdeck:landing-card-language");
+      return language === "fr" ? language : null;
+    }, undefined, { timeout: 10_000 }).then((handle) => handle.jsonValue()).catch(() => null);
+    const languageLabelUpdated = await page.getByText("French", { exact: true }).first()
+      .waitFor({ state: "visible", timeout: 10_000 }).then(() => true).catch(() => false);
+    const profilePreferenceResponse = await profilePreferenceResponsePromise;
+    const profilePreferenceResponseStatus = profilePreferenceResponse?.status() ?? null;
+    const profilePreferenceResponseBody = await profilePreferenceResponse?.json().catch(() => null) ?? null;
+    const preferenceRequests = [...profilePreferenceUpdateRequests];
+    const selectionTouchTrace = await page.evaluate(() => window.__foxiesDeckLanguageSelectionTouchTrace ?? []);
+    report = {
+      mode: "android-webview-local-vite-with-synthetic-auth-and-mocked-backend",
+      focusedSurface: requestedSurfaceTest,
+      classification: "isolated learning-language selection with local persistence and mocked versioned profile API; no live profile write",
+      interactionMethod: "adb shell input tap through Android InputManager; DOM used only to locate controls and observe state",
+      route: await page.evaluate(() => `${location.pathname}${location.search}`),
+      landingVisible,
+      setupAccountMenuClosedByTouch,
+      openTouchPoint,
+      opened,
+      optionVisible,
+      optionHitTest,
+      selectionTouchPoint,
+      selectionTouchTrace,
+      closedAfterSelection,
+      localLanguage,
+      languageLabelUpdated,
+      preferenceRequests,
+      profilePreferenceResponseStatus,
+      profilePreferenceResponseBody,
+      pageErrors,
+      apiPaths,
+      apiResponses,
+      failedRequests,
+      pass: landingVisible && opened && optionVisible
+        && optionHitTest?.hitIsFrenchOption
+        && selectionTouchTrace.includes("pointerdown") && selectionTouchTrace.includes("pointerup")
+        && selectionTouchTrace.includes("click") && closedAfterSelection && localLanguage === "fr"
+        && languageLabelUpdated && preferenceRequests.some((request) =>
+          request.field === "preferred_language_code" && request.value === "fr")
+        && profilePreferenceResponseStatus === 200 && profilePreferenceResponseBody?.status === "success"
+        && pageErrors.length === 0,
     };
   } else if (requestedSurfaceTest === "account-menu-touch") {
     const initialExpanded = await accountButton.first().getAttribute("aria-expanded") === "true";
