@@ -8,6 +8,7 @@ import { loadEnv } from "vite";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const cdpUrl = process.env.FOXIESDECK_ANDROID_CDP_URL ?? "http://127.0.0.1:9223";
+const launchIsolatedBrowser = process.env.FOXIESDECK_TEST_BROWSER === "launch";
 const reportPath = path.resolve(process.env.FOXIESDECK_ANDROID_QUIZ_REPORT
   ?? path.join(root, ".android-migration-artifacts", "vite-android-returning-user-quiz-smoke.json"));
 const screenshotPath = path.resolve(process.env.FOXIESDECK_ANDROID_QUIZ_SCREENSHOT
@@ -94,6 +95,36 @@ const cookieValue = `base64-${base64urlJson({
 const syntheticAuthorization = `Bearer ${accessToken}`;
 const profileCacheKey = `foxiesdeck:auth-profile:v1:${encodeURIComponent(userId)}`;
 const profileCache = JSON.stringify({ version: 1, userId, savedAt: Date.now(), profile });
+const offlineRetryDraftId = "android-retry-draft-20261207";
+const offlineRetryGeneratedCard = {
+  language: "de",
+  tier: "A1",
+  termKind: "word",
+  term: "Retrybeispielwort",
+  partOfSpeech: "noun",
+  pronunciation: "rai-trai-bay-shpeel-vort",
+  translations: {
+    tr: "örnek sözcük", en: "sample word", de: "Beispielwort", ru: "пример",
+    fr: "mot exemple", es: "palabra de ejemplo", it: "parola esempio",
+    pt: "palavra de exemplo", nl: "voorbeeldwoord", pl: "przykładowe słowo",
+    ar: "كلمة تجريبية", ja: "サンプル語", ko: "샘플 단어", "zh-CN": "示例词",
+  },
+  examples: [
+    { sentence: "Das Retrybeispielwort ist ein Testwort.", translation: "The retry example word is a test word." },
+    { sentence: "Sie lernte heute ein Retrybeispielwort.", translation: "She learned a retry example word today." },
+  ],
+  definitions: {
+    tr: "Bir kabul testinde kullanılan örnek sözcük.", en: "A sample word used in an acceptance test.",
+    de: "Ein Beispielwort für einen Akzeptanztest.", ru: "Пример слова для приемочного теста.",
+    fr: "Un mot exemple pour un test d'acceptation.", es: "Una palabra de ejemplo para una prueba de aceptación.",
+    it: "Una parola di esempio per un test di accettazione.", pt: "Uma palavra de exemplo para um teste de aceitação.",
+    nl: "Een voorbeeldwoord voor een acceptatietest.", pl: "Przykładowe słowo do testu akceptacyjnego.",
+    ar: "كلمة نموذجية لاختبار القبول.", ja: "受け入れテスト用の例の単語。", ko: "인수 테스트에 사용하는 예시 단어.",
+    "zh-CN": "用于验收测试的示例词。",
+  },
+  grammar: [],
+};
+const supportedLocales = ["tr", "en", "de", "ru", "fr", "es", "it", "pt", "nl", "pl", "ar", "ja", "ko", "zh-CN"];
 const profileRow = {
   display_name: profile.displayName,
   preferred_language_code: profile.preferredLanguageCode,
@@ -117,9 +148,11 @@ const profileRow = {
   profile_picture_index: 0,
 };
 
-const discovery = await fetch(`${cdpUrl}/json/list`).then((response) => response.json());
-const target = discovery.find((item) => item.type === "page" && isViteAppUrl(item.url));
-if (!target?.webSocketDebuggerUrl) throw new Error("The isolated Vite app WebView is not available through the configured Android CDP port.");
+if (!launchIsolatedBrowser) {
+  const discovery = await fetch(`${cdpUrl}/json/list`).then((response) => response.json());
+  const target = discovery.find((item) => item.type === "page" && isViteAppUrl(item.url));
+  if (!target?.webSocketDebuggerUrl) throw new Error("The isolated Vite app WebView is not available through the configured Android CDP port.");
+}
 
 let browser;
 let testContext;
@@ -129,16 +162,29 @@ let previousCookie;
 let originalViewport;
 let report;
 try {
-  browser = await chromium.connectOverCDP(cdpUrl);
-  const context = browser.contexts()[0];
-  const page = context?.pages().find((item) => isViteAppUrl(item.url()));
-  if (!context || !page) throw new Error("Could not attach to the Android Vite WebView page.");
+  let context;
+  let page;
+  if (launchIsolatedBrowser) {
+    browser = await chromium.launch({ headless: true });
+    context = await browser.newContext({
+      viewport: { width: 412, height: 915 },
+      deviceScaleFactor: 1,
+      isMobile: true,
+      hasTouch: true,
+    });
+    page = await context.newPage();
+  } else {
+    browser = await chromium.connectOverCDP(cdpUrl);
+    context = browser.contexts()[0];
+    page = context?.pages().find((item) => isViteAppUrl(item.url()));
+  }
+  if (!context || !page) throw new Error("Could not attach to the requested Vite test page.");
   testContext = context;
   testPage = page;
 
   const cookies = await context.cookies(appUrl);
   previousCookie = cookies.find((item) => item.name === cookieName) ?? null;
-  storageSnapshot = await page.evaluate(() => Object.fromEntries(
+  storageSnapshot = launchIsolatedBrowser ? {} : await page.evaluate(() => Object.fromEntries(
     Array.from({ length: localStorage.length }, (_, index) => localStorage.key(index))
       .filter((key) => key !== null)
       .map((key) => [key, localStorage.getItem(key)]),
@@ -151,6 +197,9 @@ try {
   let gemCardRemovalMutation = null;
   let customCardGenerationRequest = null;
   let customCardCreationRequest = null;
+  const offlineRetryRequestKeys = [];
+  let offlineRetryResponseDropped = false;
+  let offlineRetrySucceeded = false;
   let syntheticInventory = [];
   let syntheticAttempts = [];
   let inventoryAddMutation = null;
@@ -219,6 +268,10 @@ try {
       let body = { status: "error", message: "isolated_test_mock" };
       if (url.pathname.endsWith("/inventory")) {
         body = { status: "success", message: "", data: { cards: syntheticInventory, attempts: syntheticAttempts } };
+      } else if (url.pathname.endsWith("/offline/reachability")) {
+        body = { available: true };
+      } else if (url.pathname.endsWith("/custom-card-limit") && route.request().method() === "POST") {
+        body = { status: "success", message: "", data: null };
       } else if (url.pathname.endsWith("/mutate") && route.request().method() === "POST") {
         const mutation = route.request().postDataJSON();
         let batchResult = null;
@@ -341,6 +394,64 @@ try {
           message: "",
           data: { card: inventoryCard, vocabularyCard },
         };
+      } else if (url.pathname.endsWith("/cards/offline-create") && route.request().method() === "POST") {
+        const request = route.request().postDataJSON();
+        const idempotencyKey = request.idempotencyKey;
+        offlineRetryRequestKeys.push(typeof idempotencyKey === "string" ? idempotencyKey : "");
+        const sourceKey = `custom:${userId}:offline:${idempotencyKey}`;
+        let inventoryCard = syntheticInventory.find((card) => card.cardId === sourceKey);
+        if (!inventoryCard) {
+          inventoryCard = {
+            cardId: sourceKey,
+            status: "active",
+            correctCount: 0,
+            addedAt: new Date().toISOString(),
+          };
+          syntheticInventory.push(inventoryCard);
+        }
+        const vocabularyCard = {
+          id: sourceKey,
+          sourceKey,
+          englishKey: offlineRetryGeneratedCard.translations.en,
+          language: offlineRetryGeneratedCard.language,
+          tier: offlineRetryGeneratedCard.tier,
+          termKind: offlineRetryGeneratedCard.termKind,
+          term: offlineRetryGeneratedCard.term,
+          translation: offlineRetryGeneratedCard.translations.en,
+          translations: offlineRetryGeneratedCard.translations,
+          translationMeaningsByLocale: Object.fromEntries(Object.entries(offlineRetryGeneratedCard.translations)
+            .map(([locale, translation]) => [locale, [translation]])),
+          pronunciation: offlineRetryGeneratedCard.pronunciation,
+          partOfSpeech: offlineRetryGeneratedCard.partOfSpeech,
+          example: offlineRetryGeneratedCard.examples[0].sentence,
+          exampleTranslation: offlineRetryGeneratedCard.examples[0].translation,
+          examples: offlineRetryGeneratedCard.examples.map((example, index) => ({
+            id: `${sourceKey}:example:${index}`,
+            context: "natural",
+            label: "Natural",
+            ...example,
+            translations: Object.fromEntries(supportedLocales.map((locale) => [locale, example.translation])),
+          })),
+          definitionsByLocale: offlineRetryGeneratedCard.definitions,
+          grammar: { summary: "", rules: offlineRetryGeneratedCard.grammar, details: [] },
+          grammarByLocale: Object.fromEntries(supportedLocales.map((locale) => [locale, {
+            summary: "",
+            rules: offlineRetryGeneratedCard.grammar,
+            details: [],
+          }])),
+        };
+        if (offlineRetryRequestKeys.length === 1) {
+          // Model a server commit whose response is lost: the same stable key
+          // must return the existing card on retry, not create a duplicate.
+          offlineRetryResponseDropped = true;
+          return route.fulfill({
+            status: 503,
+            contentType: "application/json",
+            body: JSON.stringify({ status: "error", message: "synthetic_response_lost_after_commit" }),
+          });
+        }
+        offlineRetrySucceeded = true;
+        body = { status: "success", message: "", data: { card: inventoryCard, vocabularyCard } };
       } else if (url.pathname.endsWith("/custom-cards")) {
         body = { status: "success", message: "", data: [] };
       } else if (url.pathname.endsWith("/subscription")) {
@@ -456,12 +567,15 @@ try {
     }
   });
 
+  if (launchIsolatedBrowser) {
+    await page.goto(appUrl, { waitUntil: "domcontentloaded", timeout: 25_000 });
+  }
   await context.addCookies([{
     name: cookieName,
     value: cookieValue,
     url: appUrl,
     httpOnly: false,
-    secure: true,
+    secure: new URL(appOrigin).protocol === "https:",
     sameSite: "Lax",
   }]);
   await page.evaluate(({ cacheKey, cacheValue }) => {
@@ -930,7 +1044,7 @@ try {
   // Run the batch-add regression after the one-card quiz attempt so this
   // scenario cannot change the quiz fixture by adding a second active card.
   await page.goto(appUrl, { waitUntil: "domcontentloaded", timeout: 25_000 });
-  await page.locator("[data-mobile-landing-dashboard]").waitFor({ state: "visible", timeout: 15_000 });
+  await page.locator('[data-tutorial-target="landing-draw-cards"]').waitFor({ state: "visible", timeout: 15_000 });
   const returningAccountButton = page.locator('button[aria-haspopup="menu"]').first();
   await returningAccountButton.waitFor({ state: "visible", timeout: 10_000 });
   await returningAccountButton.click();
@@ -1192,10 +1306,140 @@ try {
     }
   }
 
+  const offlineRetry = {
+    draftRestoredAfterLostResponse: false,
+    stableIdempotencyKeyReused: false,
+    retrySucceeded: false,
+    oneServerInventoryRow: false,
+    durableInventoryPersistedLocally: false,
+    draftRemovedAfterConfirmation: false,
+    draftId: offlineRetryDraftId,
+  };
+  await page.evaluate(async ({ profileId, draftId, generated }) => {
+    const database = await new Promise((resolve, reject) => {
+      const request = indexedDB.open("foxiesdeck-offline-v1", 1);
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    try {
+      if (!database.objectStoreNames.contains("drafts")) throw new Error("offline_drafts_store_missing");
+      const draft = {
+        id: draftId,
+        noteId: `note-${draftId}`,
+        sourceProfileId: profileId,
+        storageProfileId: profileId,
+        targetLanguage: generated.language,
+        generated,
+        createdAt: new Date().toISOString(),
+      };
+      const transaction = database.transaction("drafts", "readwrite");
+      transaction.objectStore("drafts").put({
+        key: `${profileId}:${draftId}`,
+        profileId,
+        draft,
+        createdAt: draft.createdAt,
+      });
+      await new Promise((resolve, reject) => {
+        transaction.oncomplete = resolve;
+        transaction.onerror = () => reject(transaction.error);
+        transaction.onabort = () => reject(transaction.error);
+      });
+    } finally {
+      database.close();
+    }
+    window.dispatchEvent(new Event("focus"));
+  }, { profileId: userId, draftId: offlineRetryDraftId, generated: offlineRetryGeneratedCard });
+  const offlineRetryOverlay = page.locator("[data-offline-note-conversion-overlay]");
+  await offlineRetryOverlay.waitFor({ state: "visible", timeout: 15_000 });
+  const offlineRetryCard = page.locator('[data-offline-generated-draft="de"]');
+  await offlineRetryCard.waitFor({ state: "visible", timeout: 15_000 });
+  const firstOfflineCreateResponse = page.waitForResponse((response) => {
+    const url = new URL(response.url());
+    return url.origin === appOrigin
+      && url.pathname === "/api/mobile/v1/cards/offline-create"
+      && response.request().method() === "POST";
+  }, { timeout: 20_000 }).then((response) => ({ response }), (error) => ({ error }));
+  await offlineRetryCard.locator("button").click();
+  const firstOfflineCreateResult = await firstOfflineCreateResponse;
+  if ("error" in firstOfflineCreateResult) throw firstOfflineCreateResult.error;
+  const firstOfflineCreate = firstOfflineCreateResult.response;
+  await offlineRetryOverlay.waitFor({ state: "visible", timeout: 10_000 });
+  await page.waitForFunction((draftId) => {
+    const draft = document.querySelector('[data-offline-generated-draft="de"]');
+    return Boolean(draft?.textContent?.includes("Retrybeispielwort")) && draftId.length > 0;
+  }, offlineRetryDraftId, { timeout: 10_000 });
+  offlineRetry.draftRestoredAfterLostResponse = firstOfflineCreate.status() === 503
+    && offlineRetryResponseDropped
+    && offlineRetryRequestKeys.length === 1
+    && await page.evaluate(async ({ profileId, draftId }) => {
+      const database = await new Promise((resolve, reject) => {
+        const request = indexedDB.open("foxiesdeck-offline-v1", 1);
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+      try {
+        const request = database.transaction("drafts", "readonly")
+          .objectStore("drafts")
+          .get(`${profileId}:${draftId}`);
+        const record = await new Promise((resolve, reject) => {
+          request.onsuccess = () => resolve(request.result);
+          request.onerror = () => reject(request.error);
+        });
+        return record?.draft?.pendingAdd === false;
+      } finally {
+        database.close();
+      }
+    }, { profileId: userId, draftId: offlineRetryDraftId }).catch(() => false);
+  const secondOfflineCreateResponse = page.waitForResponse((response) => {
+    const url = new URL(response.url());
+    return url.origin === appOrigin
+      && url.pathname === "/api/mobile/v1/cards/offline-create"
+      && response.request().method() === "POST";
+  }, { timeout: 20_000 }).then((response) => ({ response }), (error) => ({ error }));
+  await offlineRetryCard.locator("button").click();
+  const secondOfflineCreateResult = await secondOfflineCreateResponse;
+  if ("error" in secondOfflineCreateResult) throw secondOfflineCreateResult.error;
+  const secondOfflineCreate = secondOfflineCreateResult.response;
+  const retriedSourceKey = `custom:${userId}:offline:${offlineRetryDraftId}`;
+  offlineRetry.stableIdempotencyKeyReused = offlineRetryRequestKeys.length === 2
+    && offlineRetryRequestKeys[0] === offlineRetryDraftId
+    && offlineRetryRequestKeys[1] === offlineRetryDraftId;
+  offlineRetry.retrySucceeded = secondOfflineCreate.status() === 200 && offlineRetrySucceeded;
+  offlineRetry.oneServerInventoryRow = syntheticInventory.filter((card) => card.cardId === retriedSourceKey).length === 1;
+  offlineRetry.durableInventoryPersistedLocally = await page.waitForFunction((sourceKey) => {
+    try {
+      const persisted = JSON.parse(localStorage.getItem("foxiesdeck:v3") ?? "null");
+      return persisted?.state?.cards?.some((card) => card.cardId === sourceKey && card.status === "active") ?? false;
+    } catch {
+      return false;
+    }
+  }, retriedSourceKey, { timeout: 10_000 }).then(() => true).catch(() => false);
+  offlineRetry.draftRemovedAfterConfirmation = await page.waitForFunction(async ({ profileId, draftId }) => {
+    const database = await new Promise((resolve, reject) => {
+      const request = indexedDB.open("foxiesdeck-offline-v1", 1);
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    try {
+      const request = database.transaction("drafts", "readonly")
+        .objectStore("drafts")
+        .get(`${profileId}:${draftId}`);
+      const record = await new Promise((resolve, reject) => {
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+      return record === undefined;
+    } finally {
+      database.close();
+    }
+  }, { profileId: userId, draftId: offlineRetryDraftId }, { timeout: 10_000 }).then(() => true).catch(() => false);
+
   await page.screenshot({ path: screenshotPath, fullPage: false });
 
   report = {
-    mode: appOrigin === "https://www.foxiesdeck.com"
+    mode: launchIsolatedBrowser
+      ? "isolated-playwright-browser-local-vite-with-synthetic-auth-and-mocked-backend"
+      : appOrigin === "https://www.foxiesdeck.com"
       ? "android-webview-local-vite-with-synthetic-auth-and-mocked-backend"
       : "local-vite-browser-with-synthetic-auth-and-mocked-backend",
     appPath: "/_vite-poc/",
@@ -1210,6 +1454,7 @@ try {
     inventoryAdd,
     cardRemoval,
     customCardCreation,
+    offlineRetry,
     learnFlow,
     routeTransitions: [...new Set(routeTransitions)],
     apiPaths: [...new Set(apiPaths)].sort(),
@@ -1248,6 +1493,12 @@ try {
       && customCardCreation.createRequestMapped
       && customCardCreation.inventoryPersistedLocally
       && customCardCreation.cardVisibleInLandingCollection
+      && offlineRetry.draftRestoredAfterLostResponse
+      && offlineRetry.stableIdempotencyKeyReused
+      && offlineRetry.retrySucceeded
+      && offlineRetry.oneServerInventoryRow
+      && offlineRetry.durableInventoryPersistedLocally
+      && offlineRetry.draftRemovedAfterConfirmation
       && learnFlow.startLearningEnabled
       && learnFlow.route?.startsWith("/_vite-poc/learn")
       && learnFlow.presentationSelectionVisible
@@ -1318,7 +1569,9 @@ try {
   }).catch(() => null);
   await testPage?.screenshot({ path: screenshotPath, fullPage: false }).catch(() => undefined);
   report = {
-    mode: appOrigin === "https://www.foxiesdeck.com"
+    mode: launchIsolatedBrowser
+      ? "isolated-playwright-browser-local-vite-with-synthetic-auth-and-mocked-backend"
+      : appOrigin === "https://www.foxiesdeck.com"
       ? "android-webview-local-vite-with-synthetic-auth-and-mocked-backend"
       : "local-vite-browser-with-synthetic-auth-and-mocked-backend",
     pass: false,
@@ -1330,9 +1583,22 @@ try {
     try {
       const page = browser.contexts()[0]?.pages().find((item) => isViteAppUrl(item.url()));
       const context = testContext ?? browser.contexts()[0];
-      const cleanupPage = testPage ?? page ?? context?.pages().find((item) => {
+      let cleanupPage = testPage && !testPage.isClosed() ? testPage : page ?? context?.pages().find((item) => {
         try { return new URL(item.url()).origin === appOrigin; } catch { return false; }
       });
+      if ((!cleanupPage || cleanupPage.isClosed()) && context) {
+        cleanupPage = await context.newPage().catch(() => null);
+        if (cleanupPage) {
+          await cleanupPage.route("**/*", (route) => {
+            const url = new URL(route.request().url());
+            if (url.hostname === supabaseHost || (url.host === appHost && url.pathname.startsWith("/api/"))) {
+              return route.abort("blockedbyclient");
+            }
+            return route.continue();
+          }).catch(() => undefined);
+          await cleanupPage.goto(appUrl, { waitUntil: "domcontentloaded", timeout: 25_000 }).catch(() => undefined);
+        }
+      }
       if (cleanupPage && context) {
         if (originalViewport) {
           await cleanupPage.setViewportSize(originalViewport).catch(() => undefined);
