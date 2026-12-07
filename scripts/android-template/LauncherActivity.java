@@ -76,6 +76,7 @@ public class LauncherActivity extends Activity {
     private NativeEntryView nativeEntryView;
     private NativeEntryCopy nativeEntryCopy;
     private NativeBillingBridge billingBridge;
+    private NativeBillingAsyncBridge asyncBillingBridge;
     private NativeTextToSpeechBridge textToSpeechBridge;
     private NativeVibrationBridge vibrationBridge;
     private LocalMediaWebViewClient mediaWebViewClient;
@@ -2062,6 +2063,10 @@ public class LauncherActivity extends Activity {
         Trace.beginSection("FD:WebView.javascriptBridges");
         billingBridge = new NativeBillingBridge(this);
         webView.addJavascriptInterface(billingBridge, "FoxiesDeckNativeBilling");
+        if (vitePocMode) {
+            asyncBillingBridge = new NativeBillingAsyncBridge(billingBridge, webView);
+            webView.addJavascriptInterface(asyncBillingBridge, "FoxiesDeckNativeBillingAsync");
+        }
         textToSpeechBridge = new NativeTextToSpeechBridge(this, webView);
         webView.addJavascriptInterface(textToSpeechBridge, "FoxiesDeckNativeSpeech");
         vibrationBridge = new NativeVibrationBridge(this);
@@ -2973,6 +2978,7 @@ public class LauncherActivity extends Activity {
         WebView current = webView;
         if (current != null) {
             current.removeJavascriptInterface("FoxiesDeckNativeBilling");
+            current.removeJavascriptInterface("FoxiesDeckNativeBillingAsync");
             current.removeJavascriptInterface("FoxiesDeckNativeSpeech");
             current.removeJavascriptInterface("FoxiesDeckNativeVibration");
             current.removeJavascriptInterface("FoxiesDeckNativeLoading");
@@ -2984,6 +2990,10 @@ public class LauncherActivity extends Activity {
             webView = null;
         }
 
+        if (asyncBillingBridge != null) {
+            asyncBillingBridge.close();
+            asyncBillingBridge = null;
+        }
         if (billingBridge != null) {
             billingBridge.close();
             billingBridge = null;

@@ -47,6 +47,27 @@ describe("useGooglePlayBilling Meta purchase telemetry", () => {
         purchaseToken: "purchase-token-for-test",
       })),
     };
+    window.FoxiesDeckNativeBillingAsync = {
+      getDetailsAsync: vi.fn((requestId, itemIdsJson) => {
+        const itemIds = JSON.parse(itemIdsJson) as string[];
+        const details = itemIds.map((itemId) => ({
+          itemId,
+          title: `${itemId} plan`,
+          price: { value: "90.00", currency: "USD" },
+        }));
+        window.FoxiesDeckNativeBillingAsyncResult?.(requestId, JSON.stringify(details));
+      }),
+      listPurchasesAsync: vi.fn((requestId) => {
+        window.FoxiesDeckNativeBillingAsyncResult?.(requestId, "[]");
+      }),
+      purchaseAsync: vi.fn((requestId, itemId) => {
+        window.FoxiesDeckNativeBillingAsyncResult?.(requestId, JSON.stringify({
+          status: "success",
+          itemId,
+          purchaseToken: "purchase-token-for-test",
+        }));
+      }),
+    };
     mocks.verifyGooglePlayPurchaseAction.mockResolvedValue({
       status: "success",
       data: { plan: "pro", effectivePlan: "pro" },
@@ -55,6 +76,8 @@ describe("useGooglePlayBilling Meta purchase telemetry", () => {
 
   afterEach(() => {
     delete window.FoxiesDeckNativeBilling;
+    delete window.FoxiesDeckNativeBillingAsync;
+    delete window.FoxiesDeckNativeBillingAsyncResult;
   });
 
   it("emits the Meta purchase event only after native purchase verification succeeds", async () => {
@@ -85,6 +108,9 @@ describe("useGooglePlayBilling Meta purchase telemetry", () => {
       "subscription_purchase_succeeded",
       { sku: "pro_yearly", plan: "pro", billing_cycle: "yearly", source: "pricing", effective_plan: "pro" },
     );
+    expect(window.FoxiesDeckNativeBillingAsync?.getDetailsAsync).toHaveBeenCalledOnce();
+    expect(window.FoxiesDeckNativeBillingAsync?.purchaseAsync).toHaveBeenCalledOnce();
+    expect(window.FoxiesDeckNativeBilling?.purchase).not.toHaveBeenCalled();
   });
 
   it("does not emit a purchase event when verification fails", async () => {
@@ -103,5 +129,46 @@ describe("useGooglePlayBilling Meta purchase telemetry", () => {
       "subscription_purchase_failed",
       { sku: "pro_yearly", plan: "pro", billing_cycle: "yearly", error_code: "purchase_failed" },
     );
+  });
+
+  it("restores purchases through the async bridge before syncing server entitlements", async () => {
+    window.FoxiesDeckNativeBillingAsync!.listPurchasesAsync = vi.fn((requestId) => {
+      window.FoxiesDeckNativeBillingAsyncResult?.(requestId, JSON.stringify([{
+        itemId: "pro_yearly",
+        purchaseToken: "restore-token-for-test",
+      }]));
+    });
+    mocks.syncGooglePlayPurchasesAction.mockResolvedValue({
+      status: "success",
+      data: { plan: "pro", effectivePlan: "pro" },
+    });
+    const { result } = renderHook(() => useGooglePlayBilling());
+
+    await act(async () => {
+      await result.current.restorePurchases({ source: "manual" });
+    });
+
+    expect(mocks.syncGooglePlayPurchasesAction).toHaveBeenCalledWith([{
+      purchaseToken: "restore-token-for-test",
+      productId: "pro_yearly",
+    }]);
+    expect(mocks.applyVerifiedEntitlements).toHaveBeenCalledOnce();
+    expect(mocks.trackAnalyticsEvent).toHaveBeenCalledWith("subscription_restored", {
+      source: "manual",
+      had_purchases: true,
+      effective_plan: "pro",
+    });
+  });
+
+  it("retains the synchronous bridge fallback for older native shells", async () => {
+    delete window.FoxiesDeckNativeBillingAsync;
+    const { result } = renderHook(() => useGooglePlayBilling());
+
+    await act(async () => {
+      await result.current.purchase("pro_yearly");
+    });
+
+    expect(window.FoxiesDeckNativeBilling?.getDetails).toHaveBeenCalledOnce();
+    expect(window.FoxiesDeckNativeBilling?.purchase).toHaveBeenCalledOnce();
   });
 });

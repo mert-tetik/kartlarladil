@@ -36,6 +36,12 @@ interface Window {
     listPurchases(): string;
     purchase(itemId: string): string;
   };
+  FoxiesDeckNativeBillingAsync?: {
+    getDetailsAsync(requestId: string, itemIdsJson: string): void;
+    listPurchasesAsync(requestId: string): void;
+    purchaseAsync(requestId: string, itemId: string): void;
+  };
+  FoxiesDeckNativeBillingAsyncResult?: (requestId: string, response: string) => void;
   FoxiesDeckNativeSpeech?: {
     speak(
       text: string,

@@ -103,6 +103,7 @@ describe("reproducible Android Firebase bootstrap", () => {
     expect(patcherSource).toMatch(/ANDROID_JAVA_TEMPLATE_FILES\s*=\s*\[[\s\S]*?"Application\.java"/u);
     expect(patcherSource).toContain('"NativeMetaAnalytics.java"');
     expect(patcherSource).toContain('"NativeWebViewStartup.java"');
+    expect(patcherSource).toContain('"NativeBillingAsyncBridge.java"');
 
     const applicationTemplate = fs.readFileSync(
       path.join(PROJECT_ROOT, "scripts", "android-template", "Application.java"),
