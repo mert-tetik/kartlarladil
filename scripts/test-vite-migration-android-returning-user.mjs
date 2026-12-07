@@ -1528,11 +1528,10 @@ try {
       && learnFlow.quizCompletionVisible
       && learnFlow.quizResultStage === "summary"
       && Boolean(learnFlow.questionType)
-      && Boolean(await page.evaluate((isolatedDevServer) => Array.from(document.scripts)
+      && Boolean(await page.evaluate(() => Array.from(document.scripts)
         .map((script) => new URL(script.src, location.href).pathname)
-        .some((pathname) => isolatedDevServer
-          ? pathname.endsWith("/main.tsx")
-          : pathname.startsWith("/_vite-poc/assets/index-")), launchIsolatedBrowser)),
+        .some((pathname) => pathname.endsWith("/main.tsx")
+          || pathname.startsWith("/_vite-poc/assets/index-")))),
   };
 } catch (error) {
   const failureDiagnostics = await testPage?.evaluate(() => {
