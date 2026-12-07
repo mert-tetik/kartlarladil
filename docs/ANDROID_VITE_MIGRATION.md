@@ -167,6 +167,13 @@ The PoC bundle measurements recorded before this migration were 1.59 MB raw init
 - The client adapters rewrite legacy internal `/api/native-entry/*` call sites to `/api/mobile/v1/*`; the catch-all dispatcher forwards those paths to existing server route/action implementations. The API coverage checker passed 44 consumer mappings. This confirms mapping/wiring only, not end-to-end behavior for all 44 handlers.
 - Game reward actions, local progress persistence, level rules, launch transition, card selection, and the memory-card component passed their focused tests (`6` files, `39/39`). This does not certify game-route Android touch, full game completion, backend reward persistence on-device, or visual parity; the game surfaces remain pending.
 
+### Route coverage guard hardening (2026-12-08)
+
+- Source review found that the route-coverage checker printed missing implementations for `pending` routes but only failed when a route marked `verified` lacked a loader. A missing user route could therefore pass the check and render the local `MigrationRouteError` placeholder.
+- The checker now fails for every non-excluded route without a Vite loader or auth-entry route. Current result: 67 Next pages/catalog entries; all 39 in-scope routes wired; 28 explicitly excluded; 0 in-scope routes without an implementation.
+- Re-ran the API and surface inventory guards: 93 API routes classified (44 mobile-v1 consumers, 49 reasoned exclusions); 61 interactive candidates classified (51 pending, 10 excluded). `git diff --check` passed. No route or interactive-surface acceptance status was promoted; the guards prove classification/wiring only.
+- The unrelated Play AAB attempt in the main worktree failed during Next build with `ERR_MEMORY_ALLOCATION_FAILED`; it did not touch this branch. Shared C: space is now below the 3 GB heavy-operation guard, so no migration build, APK build, emulator install, or profiling run was started in this work unit. Continue low-resource source/test work until safe disk space is restored.
+
 ## Acceptance gates
 
 | Phase | Scope | Status | Required evidence |

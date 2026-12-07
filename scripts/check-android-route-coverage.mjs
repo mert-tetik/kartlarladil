@@ -61,10 +61,7 @@ const invalidExclusions = declaredRoutes
 const invalidStatuses = declaredRoutes
   .filter((route) => !["pending", "review", "excluded", "verified"].includes(route.status))
   .map((route) => `${route.path} (${route.status})`);
-const verifiedWithoutImplementation = declaredRoutes
-  .filter((route) => route.status === "verified" && !implementedPaths.has(route.path))
-  .map((route) => route.path);
-const pendingImplementation = declaredRoutes
+const unimplementedRoutes = declaredRoutes
   .filter((route) => route.status !== "excluded" && !implementedPaths.has(route.path))
   .map((route) => route.path);
 
@@ -75,15 +72,15 @@ const statusCounts = declaredRoutes.reduce((counts, route) => {
 
 console.log(`Next.js pages: ${actual.size}; catalog entries: ${declaredRoutes.length}`);
 console.log(`Route states: ${JSON.stringify(statusCounts)}`);
-console.log(`Vite routes wired: ${declaredRoutes.filter((route) => implementedPaths.has(route.path) && route.status !== "excluded").length}; pending route wiring: ${pendingImplementation.length}`);
+console.log(`Vite routes wired: ${declaredRoutes.filter((route) => implementedPaths.has(route.path) && route.status !== "excluded").length}; in-scope routes without implementation: ${unimplementedRoutes.length}`);
 
-if (duplicates.length || missing.length || stale.length || invalidExclusions.length || invalidStatuses.length || verifiedWithoutImplementation.length) {
+if (duplicates.length || missing.length || stale.length || invalidExclusions.length || invalidStatuses.length || unimplementedRoutes.length) {
   if (duplicates.length) console.error("Duplicate catalog paths:", [...new Set(duplicates)]);
   if (missing.length) console.error("Uncatalogued Next.js pages:", missing);
   if (stale.length) console.error("Catalog paths without page.tsx:", stale);
   if (invalidExclusions.length) console.error("Excluded routes need a reason:", invalidExclusions);
   if (invalidStatuses.length) console.error("Invalid migration status:", invalidStatuses);
-  if (verifiedWithoutImplementation.length) console.error("Verified routes missing a Vite route implementation:", verifiedWithoutImplementation);
+  if (unimplementedRoutes.length) console.error("In-scope routes missing a Vite route implementation:", unimplementedRoutes);
   process.exitCode = 1;
 } else {
   console.log("Route coverage check passed; new Next.js pages must be classified before migration can be considered complete.");
