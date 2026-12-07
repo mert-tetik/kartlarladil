@@ -3,6 +3,7 @@ import { createBrowserRouter, Outlet, useLocation, type RouteObject } from "reac
 import { APP_ROUTE_CATALOG } from "@/routing/route-catalog";
 import type { LocaleCode } from "@/types/domain";
 import { EntryRoute } from "./routes/entry-route";
+import { LocalViteRouteErrorBoundary } from "./routes/local-vite-route-error";
 import { VitePocAppShell } from "./shell";
 import { registerLocalNavigator } from "./compat/http";
 
@@ -128,6 +129,7 @@ export function createVitePocRouter(options: VitePocRouterOptions) {
   const router = createBrowserRouter([
     {
       element: <AppShellRoute options={options} />,
+      errorElement: <LocalViteRouteErrorBoundary />,
       children,
     },
   ], {
