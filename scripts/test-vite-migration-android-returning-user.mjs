@@ -12,6 +12,8 @@ const reportPath = path.resolve(process.env.FOXIESDECK_ANDROID_QUIZ_REPORT
   ?? path.join(root, ".android-migration-artifacts", "vite-android-returning-user-quiz-smoke.json"));
 const screenshotPath = path.resolve(process.env.FOXIESDECK_ANDROID_QUIZ_SCREENSHOT
   ?? path.join(root, ".android-migration-artifacts", "emulator-returning-user-quiz-smoke.png"));
+const quizStateScreenshotPath = path.resolve(process.env.FOXIESDECK_ANDROID_QUIZ_STATE_SCREENSHOT
+  ?? path.join(root, ".android-migration-artifacts", "emulator-returning-user-quiz-state.png"));
 const appOrigin = new URL(process.env.FOXIESDECK_ANDROID_TEST_ORIGIN ?? "https://www.foxiesdeck.com").origin;
 const appHost = new URL(appOrigin).host;
 const appUrl = `${appOrigin}/_vite-poc/`;
@@ -417,6 +419,11 @@ try {
   const landingCardActions = {
     cardCenterOpened: false,
     drawOverlayOpened: false,
+    swipeMutationObserved: false,
+    swipeCardPersistedLocally: false,
+    swipeTierBehaviorRecorded: false,
+    swipeCardSourceKey: null,
+    swipeCardTier: null,
     customCardFormOpened: false,
     groupsOverlayOpened: false,
     groupExpanded: false,
@@ -523,6 +530,8 @@ try {
     quizQuestionVisible: false,
     questionType: null,
     questionReadyMs: null,
+    answerAttempts: [],
+    mockedPracticeAttempts: [],
     answeredQuestionCount: 0,
     repetitionIntroSeen: false,
     repetitionCardCompleted: false,
@@ -706,6 +715,13 @@ try {
             const optionIndex = correctValue
               ? options.findIndex((option) => option.value === correctValue)
               : -1;
+            learnFlow.answerAttempts.push({
+              questionType,
+              cardTerm: answerContext.cardTerm,
+              cardTranslation: answerContext.cardTranslation,
+              proposedMeaning: answerContext.proposedMeaning,
+              selectedAnswer: optionIndex >= 0 ? options[optionIndex]?.value ?? null : options[0]?.value ?? null,
+            });
             await page.locator(selector).nth(optionIndex >= 0 ? optionIndex : 0).click({ timeout: 5_000 });
           } else {
             break;
@@ -793,11 +809,99 @@ try {
   learnFlow.quizPreparationResources = quizPerformance.resources;
   learnFlow.longTasksDuringQuizPrep = quizPerformance.longTasks;
   learnFlow.quizWorkerTimings = quizPerformance.workers;
+  learnFlow.mockedPracticeAttempts = syntheticAttempts.map((attempt) => ({
+    cardId: attempt.cardId,
+    selectedAnswer: attempt.selectedAnswer,
+    correctAnswer: attempt.correctAnswer,
+    isCorrect: attempt.isCorrect,
+  }));
+  learnFlow.domStateBeforeLeavingQuiz = await page.evaluate(() => {
+    const visible = (selector) => Array.from(document.querySelectorAll(selector))
+      .filter((element) => element.getClientRects().length)
+      .map((element) => ({
+        tag: element.tagName.toLowerCase(),
+        text: element.textContent?.trim().slice(0, 180) ?? "",
+        className: typeof element.className === "string" ? element.className : "",
+        attributes: Array.from(element.attributes).filter((attribute) => attribute.name.startsWith("data-"))
+          .reduce((result, attribute) => ({ ...result, [attribute.name]: attribute.value }), {}),
+      }));
+    return {
+      route: `${location.pathname}${location.search}`,
+      question: visible("[data-quiz-question-content]"),
+      feedback: visible("[data-quiz-mobile-feedback]"),
+      feedbackButton: visible("[data-quiz-mobile-feedback-next]"),
+      progressReveal: visible("[data-quiz-card-progress-reveal]"),
+      completion: visible("[data-quiz-completion-progress]"),
+      result: visible("[data-quiz-result-view]"),
+      card: visible("[data-quiz-mobile-card]"),
+      bodyText: document.body.innerText.slice(-1000),
+    };
+  });
+  await page.screenshot({ path: quizStateScreenshotPath, fullPage: false });
 
   // Run the batch-add regression after the one-card quiz attempt so this
   // scenario cannot change the quiz fixture by adding a second active card.
   await page.goto(appUrl, { waitUntil: "domcontentloaded", timeout: 25_000 });
   await page.locator("[data-mobile-landing-dashboard]").waitFor({ state: "visible", timeout: 15_000 });
+
+  // Verify an actual right-swipe, its asynchronous inventory write and the
+  // user/language-scoped local tier-history side effect on the Android WebView.
+  await page.locator('[data-tutorial-target="landing-draw-cards"]').click();
+  const swipeAcceptanceLayer = page.locator('[data-tutorial-layer="draw-cards"]');
+  await swipeAcceptanceLayer.waitFor({ state: "visible", timeout: 10_000 });
+  // The first-open hint demo owns the card for about five seconds; let it
+  // finish before generating a real pointer gesture.
+  await page.waitForTimeout(5_500);
+  await page.waitForFunction(() => {
+    const layer = document.querySelector('[data-tutorial-layer="draw-cards"]');
+    const card = layer?.querySelector("[data-card-swipe-card]");
+    return Boolean(card && !card.classList.contains("pointer-events-none"));
+  }, undefined, { timeout: 15_000 });
+  const swipeCard = swipeAcceptanceLayer.locator("[data-card-swipe-card]");
+  landingCardActions.swipeCardTier = await swipeCard.locator('[data-testid="card-tier-badge"]').textContent();
+  const swipeCardBox = await swipeCard.boundingBox();
+  if (swipeCardBox) {
+    const startX = swipeCardBox.x + swipeCardBox.width / 2;
+    const startY = swipeCardBox.y + swipeCardBox.height / 2;
+    const swipeAddResponse = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return url.origin === appOrigin
+        && url.pathname === "/api/mobile/v1/mutate"
+        && response.request().method() === "POST";
+    }, { timeout: 15_000 });
+    await page.mouse.move(startX, startY);
+    await page.mouse.down();
+    await page.mouse.move(startX + 180, startY, { steps: 8 });
+    await page.mouse.up();
+    const swipeResponse = await swipeAddResponse;
+    const swipeMutation = swipeResponse.request().postDataJSON();
+    landingCardActions.swipeCardSourceKey = swipeMutation.sourceKey ?? null;
+    landingCardActions.swipeMutationObserved = swipeMutation.operation === "add_card"
+      && typeof swipeMutation.sourceKey === "string";
+    if (landingCardActions.swipeCardSourceKey) {
+      landingCardActions.swipeCardPersistedLocally = await page.waitForFunction((sourceKey) => {
+        try {
+          const persisted = JSON.parse(localStorage.getItem("foxiesdeck:v3") ?? "null");
+          return Array.isArray(persisted?.state?.cards)
+            && persisted.state.cards.some((card) => card.cardId === sourceKey && card.status === "active");
+        } catch {
+          return false;
+        }
+      }, landingCardActions.swipeCardSourceKey, { timeout: 10_000 }).then(() => true).catch(() => false);
+      landingCardActions.swipeTierBehaviorRecorded = await page.waitForFunction(({ ownerId, tier }) => {
+        try {
+          const key = `foxiesdeck:card-swipe-tier-behavior:v1:${encodeURIComponent(ownerId)}:de`;
+          const stored = JSON.parse(localStorage.getItem(key) ?? "null");
+          return stored?.version === 1 && stored.recentAddedTiers?.at(-1) === tier;
+        } catch {
+          return false;
+        }
+      }, { ownerId: userId, tier: landingCardActions.swipeCardTier }, { timeout: 5_000 }).then(() => true).catch(() => false);
+    }
+  }
+  await swipeAcceptanceLayer.locator("button[data-mobile-back-close]").click();
+  await swipeAcceptanceLayer.waitFor({ state: "hidden", timeout: 5_000 }).catch(() => undefined);
+
   await page.locator('[data-tutorial-target="landing-card-groups"]').click();
   const groupsLayer = page.locator('[data-tutorial-layer="card-groups"]');
   landingCardActions.groupsOverlayOpened = await groupsLayer.waitFor({ state: "visible", timeout: 10_000 })
@@ -862,12 +966,16 @@ try {
     apiPaths: [...new Set(apiPaths)].sort(),
     pageErrors,
     screenshotPath: path.relative(root, screenshotPath),
+    quizStateScreenshotPath: path.relative(root, quizStateScreenshotPath),
     pass: pageErrors.length === 0
       && profileRequestMocked
       && landingVisible
       && authenticatedAccountMenuVisible
       && landingCardActions.cardCenterOpened
       && landingCardActions.drawOverlayOpened
+      && landingCardActions.swipeMutationObserved
+      && landingCardActions.swipeCardPersistedLocally
+      && landingCardActions.swipeTierBehaviorRecorded
       && landingCardActions.customCardFormOpened
       && landingCardActions.groupsOverlayOpened
       && landingCardActions.groupExpanded
