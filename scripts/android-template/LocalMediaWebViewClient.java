@@ -28,6 +28,7 @@ import java.util.HashSet;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 public final class LocalMediaWebViewClient extends WebViewClient {
     public interface PageCallback {
@@ -48,7 +49,8 @@ public final class LocalMediaWebViewClient extends WebViewClient {
     private final AtomicBoolean loggedFirstChestFrameMiss = new AtomicBoolean(false);
     private static final AtomicInteger nextViteAssetTraceCookie = new AtomicInteger(1000);
     private volatile WebView webView;
-    private final AtomicBoolean interceptedPackagedViteMainDocument = new AtomicBoolean(false);
+    private final AtomicReference<String> interceptedPackagedViteMainDocumentKey = new AtomicReference<>();
+    private volatile String startedPackagedViteMainDocumentKey;
     private volatile boolean committedPackagedViteMainDocument;
 
     public LocalMediaWebViewClient(
@@ -89,8 +91,14 @@ public final class LocalMediaWebViewClient extends WebViewClient {
     public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
         long callbackElapsedRealtimeMs = SystemClock.elapsedRealtime();
         if (isVitePocMode()) {
-            interceptedPackagedViteMainDocument.set(false);
+            String startedDocumentKey = mainDocumentKey(url);
+            String interceptedDocumentKey = interceptedPackagedViteMainDocumentKey.getAndSet(null);
+            boolean startedFromPackagedAsset = startedDocumentKey != null
+                    && startedDocumentKey.equals(interceptedDocumentKey);
+            startedPackagedViteMainDocumentKey = startedFromPackagedAsset ? startedDocumentKey : null;
             committedPackagedViteMainDocument = false;
+            debugBridgeVerification("page_started path=" + safePath(url)
+                    + " intercepted_match=" + startedFromPackagedAsset);
         }
         super.onPageStarted(view, url, favicon);
         if (onPageStarted != null) {
@@ -102,9 +110,21 @@ public final class LocalMediaWebViewClient extends WebViewClient {
     public void onPageCommitVisible(WebView view, String url) {
         long callbackElapsedRealtimeMs = SystemClock.elapsedRealtime();
         if (isVitePocMode()) {
-            committedPackagedViteMainDocument = interceptedPackagedViteMainDocument.get()
-                    && isVitePocCapabilityDocumentUrl(url);
-            interceptedPackagedViteMainDocument.set(false);
+            String committedDocumentKey = mainDocumentKey(url);
+            String interceptedDocumentKey = interceptedPackagedViteMainDocumentKey.getAndSet(null);
+            boolean interceptedBeforeStart = committedDocumentKey != null
+                    && committedDocumentKey.equals(interceptedDocumentKey);
+            boolean interceptedAtStart = committedDocumentKey != null
+                    && committedDocumentKey.equals(startedPackagedViteMainDocumentKey);
+            boolean allowedDocumentUrl = isVitePocCapabilityDocumentUrl(url);
+            committedPackagedViteMainDocument = (interceptedBeforeStart || interceptedAtStart)
+                    && allowedDocumentUrl;
+            debugBridgeVerification("page_commit path=" + safePath(url)
+                    + " intercepted_before_start=" + interceptedBeforeStart
+                    + " intercepted_at_start=" + interceptedAtStart
+                    + " allowed_document_url=" + allowedDocumentUrl
+                    + " committed=" + committedPackagedViteMainDocument);
+            startedPackagedViteMainDocumentKey = null;
         }
         super.onPageCommitVisible(view, url);
         if (onPageCommitVisible != null) {
@@ -152,9 +172,16 @@ public final class LocalMediaWebViewClient extends WebViewClient {
      * packaged Vite assets, not merely that its URL resembles an app route.
      */
     public boolean isVerifiedPackagedVitePage(String url) {
-        return isVitePocMode()
-                && committedPackagedViteMainDocument
-                && isVitePocUiDocumentUrl(url);
+        boolean viteMode = isVitePocMode();
+        boolean allowedDocumentUrl = isVitePocUiDocumentUrl(url);
+        boolean verified = viteMode && committedPackagedViteMainDocument && allowedDocumentUrl;
+        if (!verified) {
+            debugBridgeVerification("verify_failed path=" + safePath(url)
+                    + " vite_mode=" + viteMode
+                    + " committed=" + committedPackagedViteMainDocument
+                    + " allowed_document_url=" + allowedDocumentUrl);
+        }
+        return verified;
     }
 
     /** Also accepts the one packaged, script-restricted startup preflight document. */
@@ -332,7 +359,10 @@ public final class LocalMediaWebViewClient extends WebViewClient {
         if ("/_vite-poc/__native_preflight__.html".equals(path)) {
             String html = ((LauncherActivity) activity).getVitePocServiceWorkerPreflightHtml();
             if (html == null) return vitePocNotFound("The local startup preflight is unavailable.");
-            if (isMainFrame) interceptedPackagedViteMainDocument.set(true);
+            if (isMainFrame) {
+                interceptedPackagedViteMainDocumentKey.set(mainDocumentKey(uri.toString()));
+                debugBridgeVerification("local_preflight_intercepted path=" + path);
+            }
             Map<String, String> headers = new LinkedHashMap<>();
             headers.put("Cache-Control", "no-store");
             headers.put("X-Content-Type-Options", "nosniff");
@@ -364,7 +394,8 @@ public final class LocalMediaWebViewClient extends WebViewClient {
         try {
             InputStream input = activity.getAssets().open(assetPath);
             if (isMainFrame && "index.html".equals(relativePath)) {
-                interceptedPackagedViteMainDocument.set(true);
+                interceptedPackagedViteMainDocumentKey.set(mainDocumentKey(uri.toString()));
+                debugBridgeVerification("local_main_intercepted path=" + path);
             }
             int availableBytes = profileEnabled ? input.available() : -1;
             Map<String, String> headers = new LinkedHashMap<>();
@@ -515,6 +546,39 @@ public final class LocalMediaWebViewClient extends WebViewClient {
             return activity.getResources().getBoolean(R.bool.vite_poc_mode);
         } catch (RuntimeException ignored) {
             return false;
+        }
+    }
+
+    private static String safePath(String value) {
+        if (value == null) return "<null>";
+        try {
+            String path = Uri.parse(value).getPath();
+            return path == null ? "<no-path>" : path;
+        } catch (RuntimeException ignored) {
+            return "<invalid-path>";
+        }
+    }
+
+    private static String mainDocumentKey(String value) {
+        if (value == null) return null;
+        try {
+            Uri uri = Uri.parse(value);
+            String scheme = uri.getScheme();
+            String host = uri.getHost();
+            String path = uri.getPath();
+            if (scheme == null || host == null || path == null) return null;
+            return scheme.toLowerCase(Locale.ROOT) + "://"
+                    + host.toLowerCase(Locale.ROOT)
+                    + (uri.getPort() < 0 ? "" : ":" + uri.getPort())
+                    + path;
+        } catch (RuntimeException ignored) {
+            return null;
+        }
+    }
+
+    private static void debugBridgeVerification(String message) {
+        if (Log.isLoggable("FoxiesDeckMedia", Log.DEBUG)) {
+            Log.d("FoxiesDeckMedia", "bridge_verify " + message);
         }
     }
 

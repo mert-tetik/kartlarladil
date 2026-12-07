@@ -2,7 +2,9 @@ export type NativeCapability = "entry" | "loading" | "speech" | "vibration";
 
 interface NativeCapabilityChannel {
   postMessage(message: string): void;
-  onmessage: ((event: MessageEvent<string>) => void) | null;
+  addEventListener?: (type: "message", listener: (event: MessageEvent<string>) => void) => void;
+  removeEventListener?: (type: "message", listener: (event: MessageEvent<string>) => void) => void;
+  onmessage?: ((event: MessageEvent<string>) => void) | null;
 }
 
 interface NativeCapabilityResponse {
@@ -78,8 +80,15 @@ export function installNativeCapabilityBridge(): boolean {
   if (!channel) return false;
   if (installedChannel === channel) return true;
 
+  if (typeof channel.addEventListener === "function") {
+    channel.addEventListener("message", handleChannelMessage);
+  } else if ("onmessage" in channel) {
+    channel.onmessage = handleChannelMessage;
+  } else {
+    return false;
+  }
+
   installedChannel = channel;
-  channel.onmessage = handleChannelMessage;
   return true;
 }
 
@@ -142,6 +151,11 @@ export function requestNativeCapability<T>(
   }
 
   return new Promise<T>((resolve, reject) => {
+    if (!installNativeCapabilityBridge()) {
+      reject(new Error("Native capability response listener is unavailable."));
+      return;
+    }
+
     const id = createRequestId();
     const timeout = window.setTimeout(() => {
       pendingRequests.delete(id);

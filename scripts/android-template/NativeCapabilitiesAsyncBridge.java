@@ -1,6 +1,7 @@
 package __PACKAGE__;
 
 import android.net.Uri;
+import android.util.Log;
 import android.webkit.WebView;
 
 import androidx.webkit.JavaScriptReplyProxy;
@@ -19,6 +20,7 @@ import java.util.concurrent.TimeUnit;
 
 /** Main-frame-only capability channel for Java APIs used by the packaged Vite app. */
 public final class NativeCapabilitiesAsyncBridge implements WebViewCompat.WebMessageListener {
+    private static final String TAG = "FoxiesDeckBridge";
     private static final int MAX_MESSAGE_CHARS = 128_000;
 
     public interface LocalPageVerifier {
@@ -113,6 +115,8 @@ public final class NativeCapabilitiesAsyncBridge implements WebViewCompat.WebMes
         } catch (Exception rejected) {
             error = "Native capability request was rejected.";
         }
+        debug("dispatch id=" + id + " capability=" + capability + " method=" + method
+                + " result=" + (error == null ? "accepted" : "rejected"));
         reply(id, replyProxy, result, error);
     }
 
@@ -127,17 +131,25 @@ public final class NativeCapabilitiesAsyncBridge implements WebViewCompat.WebMes
         }
 
         webView.post(() -> {
-            if (closed.get() || !localPageVerifier.isVerifiedPackagedViteDocument(webView.getUrl())) return;
+            if (closed.get() || !localPageVerifier.isVerifiedPackagedViteDocument(webView.getUrl())) {
+                debug("reply_dropped id=" + id + " reason=unverified_current_document");
+                return;
+            }
             try {
                 replyProxy.postMessage(response.toString());
+                debug("reply_posted id=" + id);
             } catch (RuntimeException ignored) {
+                debug("reply_dropped id=" + id + " reason=reply_proxy_exception");
                 // The originating WebView frame may have navigated or been destroyed.
             }
         });
     }
 
     private boolean isAuthorizedMainFrame(WebView view, Uri sourceOrigin, boolean isMainFrame) {
-        if (!isMainFrame || sourceOrigin == null || localPageVerifier == null) return false;
+        if (!isMainFrame || sourceOrigin == null || localPageVerifier == null) {
+            debug("request_dropped reason=missing_origin_or_main_frame");
+            return false;
+        }
 
         String scheme = sourceOrigin.getScheme();
         String host = sourceOrigin.getHost();
@@ -147,7 +159,17 @@ public final class NativeCapabilitiesAsyncBridge implements WebViewCompat.WebMes
                 || "foxiesdeck.com".equalsIgnoreCase(host))
                 && (port == -1 || port == 443);
 
-        return trustedOrigin && localPageVerifier.isVerifiedPackagedViteDocument(view.getUrl());
+        boolean verifiedDocument = localPageVerifier.isVerifiedPackagedViteDocument(view.getUrl());
+        boolean authorized = trustedOrigin && verifiedDocument;
+        if (!authorized) {
+            debug("request_dropped reason=origin_or_document origin=" + scheme + "://" + host
+                    + ":" + port + " verified_document=" + verifiedDocument);
+        }
+        return authorized;
+    }
+
+    private static void debug(String message) {
+        if (Log.isLoggable(TAG, Log.DEBUG)) Log.d(TAG, message);
     }
 
     private static boolean isValidIdentifier(String value, int maximumLength) {

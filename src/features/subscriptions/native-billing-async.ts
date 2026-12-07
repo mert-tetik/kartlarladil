@@ -11,6 +11,12 @@ interface NativeBillingReply {
   response?: unknown;
 }
 
+interface NativeBillingChannel {
+  postMessage(message: string): void;
+  addEventListener?: (type: "message", listener: (event: MessageEvent<string>) => void) => void;
+  onmessage?: ((event: MessageEvent<string>) => void) | null;
+}
+
 const pendingRequests = new Map<string, {
   resolve: (response: string) => void;
   reject: (error: Error) => void;
@@ -18,6 +24,7 @@ const pendingRequests = new Map<string, {
 }>();
 
 let requestSequence = 0;
+let installedBillingChannel: NativeBillingChannel | null = null;
 
 export const NATIVE_BILLING_QUERY_TIMEOUT_MS = 25_000;
 export const NATIVE_BILLING_PURCHASE_TIMEOUT_MS = 125_000;
@@ -37,7 +44,17 @@ export function requestNativeBillingAsync(
     return Promise.reject(new Error("Native Google Play Billing is unavailable."));
   }
 
-  bridge.onmessage = handleNativeBillingMessage;
+  if (installedBillingChannel !== bridge) {
+    if (typeof bridge.addEventListener === "function") {
+      bridge.addEventListener("message", handleNativeBillingMessage);
+    } else if ("onmessage" in bridge) {
+      bridge.onmessage = handleNativeBillingMessage;
+    } else {
+      return Promise.reject(new Error("Native Google Play Billing response listener is unavailable."));
+    }
+    installedBillingChannel = bridge;
+  }
+
   const requestId = createRequestId();
 
   return new Promise<string>((resolve, reject) => {

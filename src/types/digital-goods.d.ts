@@ -38,7 +38,9 @@ interface Window {
   };
   FoxiesDeckNativeBillingAsync?: {
     postMessage(message: string): void;
-    onmessage: ((event: MessageEvent<string>) => void) | null;
+    addEventListener?(type: "message", listener: (event: MessageEvent<string>) => void): void;
+    removeEventListener?(type: "message", listener: (event: MessageEvent<string>) => void): void;
+    onmessage?: ((event: MessageEvent<string>) => void) | null;
   };
   FoxiesDeckNativeSpeech?: {
     speak(
