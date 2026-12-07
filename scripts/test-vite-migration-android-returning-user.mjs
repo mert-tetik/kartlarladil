@@ -841,16 +841,73 @@ try {
   } else {
   const accountButton = page.locator('button[aria-haspopup="menu"]');
   await accountButton.first().waitFor({ state: "visible", timeout: 10_000 });
-  await accountButton.first().click();
-  await page.getByText(email, { exact: true }).waitFor({ state: "visible", timeout: 10_000 });
-  await page.screenshot({ path: screenshotPath, fullPage: false });
+  if (requestedSurfaceTest !== "account-menu-touch") {
+    await accountButton.first().click();
+    await page.getByText(email, { exact: true }).waitFor({ state: "visible", timeout: 10_000 });
+    await page.screenshot({ path: screenshotPath, fullPage: false });
+  }
   const landingVisible = await page.locator("[data-mobile-landing-dashboard]").isVisible();
-  const authenticatedAccountMenuVisible = await page.getByText(email, { exact: true }).isVisible();
+  const authenticatedAccountMenuVisible = requestedSurfaceTest === "account-menu-touch"
+    ? false
+    : await page.getByText(email, { exact: true }).isVisible();
   originalViewport = await page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight }));
-  await page.keyboard.press("Escape");
-  await page.getByText(email, { exact: true }).waitFor({ state: "hidden", timeout: 5_000 }).catch(() => undefined);
+  if (requestedSurfaceTest !== "account-menu-touch") {
+    await page.keyboard.press("Escape");
+    await page.getByText(email, { exact: true }).waitFor({ state: "hidden", timeout: 5_000 }).catch(() => undefined);
+  }
 
-  if (requestedSurfaceTest === "draw-overlay-touch") {
+  if (requestedSurfaceTest === "account-menu-touch") {
+    const initialExpanded = await accountButton.first().getAttribute("aria-expanded") === "true";
+    const openBox = await accountButton.first().boundingBox();
+    if (!openBox) throw new Error("Account-menu trigger has no visible Android touch target.");
+    const openTouchPoint = await dispatchAndroidTouchTap(
+      page,
+      openBox.x + openBox.width / 2,
+      openBox.y + openBox.height / 2,
+    );
+    const menu = page.locator('[role="menu"][aria-hidden="false"]');
+    const opened = await menu.waitFor({ state: "visible", timeout: 10_000 })
+      .then(() => true)
+      .catch(() => false);
+    const emailVisible = opened && await menu.getByText(email, { exact: true }).isVisible().catch(() => false);
+    let closeTouchPoint = null;
+    let closedByTouch = false;
+    if (opened) {
+      const closeBox = await accountButton.first().boundingBox();
+      if (closeBox) {
+        closeTouchPoint = await dispatchAndroidTouchTap(
+          page,
+          closeBox.x + closeBox.width / 2,
+          closeBox.y + closeBox.height / 2,
+        );
+        closedByTouch = await page.waitForFunction(() => {
+          const trigger = document.querySelector('button[aria-haspopup="menu"]');
+          return trigger?.getAttribute("aria-expanded") === "false";
+        }, undefined, { timeout: 10_000 }).then(() => true).catch(() => false);
+      }
+    }
+    const screenshotCaptured = await page.screenshot({ path: screenshotPath, fullPage: false, timeout: 5_000 })
+      .then(() => true)
+      .catch(() => false);
+    report = {
+      mode: "android-webview-local-vite-with-synthetic-auth-and-mocked-backend",
+      focusedSurface: requestedSurfaceTest,
+      classification: "focused account-menu touch open/close; not account-settings or full profile acceptance",
+      interactionMethod: "adb shell input tap through Android InputManager; DOM used only to locate controls and observe state",
+      route: await page.evaluate(() => `${location.pathname}${location.search}`),
+      landingVisible,
+      initialExpanded,
+      openTouchPoint,
+      opened,
+      emailVisible,
+      closeTouchPoint,
+      closedByTouch,
+      screenshotCaptured,
+      pageErrors,
+      screenshotPath: path.relative(root, screenshotPath),
+      pass: landingVisible && !initialExpanded && opened && emailVisible && closedByTouch && pageErrors.length === 0,
+    };
+  } else if (requestedSurfaceTest === "draw-overlay-touch") {
     const drawTarget = page.locator('[data-tutorial-target="landing-draw-cards"]');
     await drawTarget.waitFor({ state: "visible", timeout: 20_000 });
     const drawTargetBox = await drawTarget.boundingBox();
@@ -1017,6 +1074,66 @@ try {
       pageErrors,
       screenshotPath: path.relative(root, screenshotPath),
       pass: landingVisible && surfaceResults.every((surface) => surface.passed) && pageErrors.length === 0,
+    };
+  } else if (requestedSurfaceTest === "mobile-main-nav-touch") {
+    const surfaceResults = [];
+    const cases = [
+      {
+        name: "ask",
+        href: "/ask",
+        expectedPath: "/_vite-poc/ask/en",
+        readySelector: "[data-ask-chat-page]",
+      },
+      {
+        name: "pricing",
+        href: "/pricing",
+        expectedPath: "/_vite-poc/pricing",
+        readySelector: "[data-pricing-page]",
+      },
+    ];
+    for (const surface of cases) {
+      const result = { name: surface.name, touchDispatched: false, routeReached: false, contentVisible: false, error: null };
+      try {
+        const trigger = page.locator(`[data-mobile-main-nav] a[href$="${surface.href}"]`);
+        await trigger.waitFor({ state: "visible", timeout: 10_000 });
+        const touchBox = await trigger.boundingBox();
+        if (!touchBox) throw new Error(`${surface.name}: navigation item has no Android touch bounds.`);
+        result.touchPoint = await dispatchAndroidTouchTap(
+          page,
+          touchBox.x + touchBox.width / 2,
+          touchBox.y + touchBox.height / 2,
+        );
+        result.touchDispatched = true;
+        await page.waitForURL((url) => url.pathname === surface.expectedPath, { timeout: 20_000 });
+        result.route = await page.evaluate(() => `${location.pathname}${location.search}`);
+        result.routeReached = true;
+        result.contentVisible = await page.locator(surface.readySelector).waitFor({ state: "visible", timeout: 20_000 })
+          .then(() => true)
+          .catch(() => false);
+      } catch (error) {
+        result.error = error instanceof Error ? error.message : String(error);
+      }
+      result.passed = result.touchDispatched && result.routeReached && result.contentVisible && !result.error;
+      surfaceResults.push(result);
+    }
+    await page.screenshot({ path: screenshotPath, fullPage: false });
+    report = {
+      mode: "android-webview-local-vite-with-synthetic-auth-and-mocked-backend",
+      focusedSurface: requestedSurfaceTest,
+      classification: "focused mobile route navigation; not full route or feature acceptance",
+      interactionMethod: "adb shell input tap through Android InputManager; DOM used only to locate controls and observe route/content, not to trigger navigation",
+      route: await page.evaluate(() => `${location.pathname}${location.search}`),
+      viewport: await page.evaluate(() => ({ width: innerWidth, height: innerHeight, devicePixelRatio })),
+      mobileNavLinks: await page.locator("[data-mobile-main-nav] a").evaluateAll((links) => links.map((link) => ({
+        href: link.getAttribute("href"),
+        label: link.textContent?.trim(),
+        rect: link.getBoundingClientRect().toJSON(),
+      }))).catch(() => []),
+      landingVisible,
+      surfaceResults,
+      pageErrors,
+      screenshotPath: path.relative(root, screenshotPath),
+      pass: landingVisible && surfaceResults.length === 2 && surfaceResults.every((surface) => surface.passed) && pageErrors.length === 0,
     };
   } else if (requestedSurfaceTest === "landing-card-sheets-touch" || requestedSurfaceTest === "image-translate-touch") {
     const cases = [
