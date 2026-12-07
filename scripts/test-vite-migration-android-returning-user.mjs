@@ -885,7 +885,7 @@ try {
       screenshotPath: path.relative(root, screenshotPath),
       pass: landingVisible && surfaceResults.every((surface) => surface.passed) && pageErrors.length === 0,
     };
-  } else if (requestedSurfaceTest === "landing-card-sheets-touch") {
+  } else if (requestedSurfaceTest === "landing-card-sheets-touch" || requestedSurfaceTest === "image-translate-touch") {
     const cases = [
       { name: "custom-card", trigger: '[data-tutorial-target="landing-create-card"]', overlay: '[data-mobile-bottom-sheet][data-tutorial-layer="custom-card"]' },
       { name: "card-groups", trigger: '[data-tutorial-target="landing-card-groups"]', overlay: '[data-mobile-bottom-sheet][data-tutorial-layer="card-groups"]' },
@@ -897,8 +897,11 @@ try {
         tutorialContinue: "[data-image-text-translate-tutorial-next]",
       },
     ];
+    const selectedCases = requestedSurfaceTest === "image-translate-touch"
+      ? cases.filter((surface) => surface.name === "image-translate")
+      : cases;
     const surfaceResults = [];
-    for (const surface of cases) {
+    for (const surface of selectedCases) {
       const result = { name: surface.name, opened: false, tutorialDismissedByTouch: null, closeTouchDispatched: false, closedByTouch: false, error: null };
       try {
         const trigger = page.locator(surface.trigger).first();
@@ -914,6 +917,29 @@ try {
         result.opened = await overlay.waitFor({ state: "visible", timeout: 10_000 })
           .then(() => true)
           .catch(() => false);
+        if (!result.opened) {
+          result.failureDiagnostic = await page.evaluate((triggerSelector) => {
+            const triggerElement = document.querySelector(triggerSelector);
+            const rect = triggerElement?.getBoundingClientRect();
+            const hit = rect ? document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2) : null;
+            return {
+              route: `${location.pathname}${location.search}`,
+              dashboardVisible: Boolean(document.querySelector("[data-mobile-landing-dashboard]")?.getClientRects().length),
+              trigger: triggerElement ? {
+                visible: Boolean(triggerElement.getClientRects().length),
+                ariaLabel: triggerElement.getAttribute("aria-label"),
+                focused: document.activeElement === triggerElement,
+                rect: rect?.toJSON() ?? null,
+              } : null,
+              hitTargetTutorial: hit?.closest("[data-tutorial-target]")?.getAttribute("data-tutorial-target") ?? null,
+              openImageSheetCount: Array.from(document.querySelectorAll("[data-mobile-bottom-sheet]"))
+                .filter((sheet) => sheet.dataset.tutorialLayer === "image-translate" && sheet.getAttribute("aria-hidden") !== "true")
+                .length,
+              translateTutorialVisible: Boolean(document.querySelector("[data-image-text-translate-tutorial]")?.getClientRects().length),
+            };
+          }, surface.trigger);
+          result.failureDiagnostic.pageErrorCount = pageErrors.length;
+        }
         if (result.opened && surface.tutorial) {
           const tutorial = page.locator(surface.tutorial);
           const tutorialShown = await tutorial.waitFor({ state: "visible", timeout: 2_000 })
