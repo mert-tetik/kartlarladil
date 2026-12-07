@@ -771,6 +771,56 @@ try {
       screenshotPath: path.relative(root, screenshotPath),
       pass: landingVisible && authenticatedAccountMenuVisible && overlayOpened && overlayClosed && pageErrors.length === 0,
     };
+  } else if (requestedSurfaceTest === "card-center-touch") {
+    const cardCenterToggle = page.locator('[data-tutorial-target="landing-card-center"]');
+    await cardCenterToggle.waitFor({ state: "visible", timeout: 20_000 });
+    const initiallyExpanded = await cardCenterToggle.getAttribute("aria-expanded") === "true";
+    if (initiallyExpanded) {
+      const initialBox = await cardCenterToggle.boundingBox();
+      if (!initialBox) throw new Error("Card-center toggle has no visible Android touch target.");
+      await dispatchAndroidTouchTap(page, initialBox.x + initialBox.width / 2, initialBox.y + initialBox.height / 2);
+      await page.locator("[data-mobile-card-filters]").waitFor({ state: "hidden", timeout: 10_000 });
+    }
+    const openBox = await cardCenterToggle.boundingBox();
+    if (!openBox) throw new Error("Card-center toggle has no visible Android touch target.");
+    const openTouchPoint = await dispatchAndroidTouchTap(page, openBox.x + openBox.width / 2, openBox.y + openBox.height / 2);
+    const cardFilters = page.locator("[data-mobile-card-filters]");
+    const opened = await cardFilters.waitFor({ state: "visible", timeout: 10_000 })
+      .then(() => true)
+      .catch(() => false);
+    const expandedAfterOpen = await cardCenterToggle.getAttribute("aria-expanded") === "true";
+    let closeTouchPoint = null;
+    let closed = false;
+    if (opened) {
+      const closeBox = await cardCenterToggle.boundingBox();
+      if (closeBox) {
+        closeTouchPoint = await dispatchAndroidTouchTap(page, closeBox.x + closeBox.width / 2, closeBox.y + closeBox.height / 2);
+        closed = await cardFilters.waitFor({ state: "hidden", timeout: 10_000 })
+          .then(() => true)
+          .catch(() => false);
+      }
+    }
+    const expandedAfterClose = await cardCenterToggle.getAttribute("aria-expanded") === "true";
+    await page.screenshot({ path: screenshotPath, fullPage: false });
+    report = {
+      mode: "android-webview-local-vite-with-synthetic-auth-and-mocked-backend",
+      focusedSurface: requestedSurfaceTest,
+      interactionMethod: "adb shell input tap through Android InputManager; automated emulator touch injection, not manual physical-device validation",
+      route: await page.evaluate(() => `${location.pathname}${location.search}`),
+      viewport: await page.evaluate(() => ({ width: innerWidth, height: innerHeight, devicePixelRatio })),
+      landingVisible,
+      authenticatedAccountMenuVisible,
+      initiallyExpanded,
+      openTouchPoint,
+      cardCenterOpened: opened,
+      expandedAfterOpen,
+      closeTouchPoint,
+      cardCenterClosedByTouch: closed,
+      expandedAfterClose,
+      pageErrors,
+      screenshotPath: path.relative(root, screenshotPath),
+      pass: landingVisible && initiallyExpanded === false && opened && expandedAfterOpen && closed && !expandedAfterClose && pageErrors.length === 0,
+    };
   } else {
   const landingCardActions = {
     cardCenterOpened: false,
