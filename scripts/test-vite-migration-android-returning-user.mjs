@@ -31,6 +31,7 @@ const supportedFocusedSurfaceTests = new Set([
   "card-center-touch",
   "landing-overlays-touch",
   "mobile-main-nav-touch",
+  "ask-chat-touch",
   "games-launch-touch",
   "landing-card-sheets-touch",
   "image-translate-touch",
@@ -480,6 +481,7 @@ try {
   let gemCardRemovalMutation = null;
   let customCardGenerationRequest = null;
   let customCardCreationRequest = null;
+  let askChatRequest = null;
   const offlineRetryRequestKeys = [];
   let offlineRetryResponseDropped = false;
   let offlineRetrySucceeded = false;
@@ -690,6 +692,13 @@ try {
           exampleTranslation: "The Vite example word is synthetic.",
           definitions: { en: "A synthetic acceptance-test word.", de: "Ein synthetisches Testwort.", tr: "Sentetik test sözcüğü." },
           grammar: [],
+        };
+      } else if (url.pathname.endsWith("/ask/chat") && route.request().method() === "POST") {
+        askChatRequest = route.request().postDataJSON();
+        body = {
+          reply: "Synthetic FoxiesDeck reply for isolated Android QA.",
+          nativeLanguageCode: "tr",
+          learningLanguageCode: "de",
         };
       } else if (url.pathname.endsWith("/custom-card") && route.request().method() === "POST") {
         customCardCreationRequest = route.request().postDataJSON();
@@ -2911,6 +2920,123 @@ try {
       pageErrors,
       screenshotPath: path.relative(root, screenshotPath),
       pass: landingVisible && surfaceResults.length === 3 && surfaceResults.every((surface) => surface.passed) && pageErrors.length === 0,
+    };
+  } else if (requestedSurfaceTest === "ask-chat-touch") {
+    const askLink = page.locator('[data-mobile-main-nav] a[href$="/ask"]');
+    await askLink.waitFor({ state: "visible", timeout: 10_000 });
+    const askLinkBox = await askLink.boundingBox();
+    if (!askLinkBox) throw new Error("Ask navigation item has no visible Android touch bounds.");
+    const askNavigationTouchPoint = await dispatchAndroidTouchTap(
+      page,
+      askLinkBox.x + askLinkBox.width / 2,
+      askLinkBox.y + askLinkBox.height / 2,
+    );
+    const expectedAskPath = "/_vite-poc/ask/en";
+    const askRouteReached = await page.waitForURL((url) => url.pathname === expectedAskPath, { timeout: 20_000 })
+      .then(() => true)
+      .catch(() => false);
+    const askPage = page.locator("[data-ask-chat-page]");
+    const askPageVisible = askRouteReached && await askPage.waitFor({ state: "visible", timeout: 15_000 }).then(() => true).catch(() => false);
+    const composer = page.locator('[data-chat-composer="bottom"] textarea');
+    const composerVisible = askPageVisible && await composer.waitFor({ state: "visible", timeout: 10_000 }).then(() => true).catch(() => false);
+    let composerTouchPoint = null;
+    let typedMessage = "hallo";
+    let composerFocused = false;
+    let typedMessageVisible = false;
+    let keyboardBackKeptAskPage = false;
+    let sendTouchPoint = null;
+    let sendPointerTrace = [];
+    let askResponseStatus = null;
+    let askRequestMatched = false;
+    let assistantReplyVisible = false;
+    if (composerVisible) {
+      const composerBox = await composer.boundingBox();
+      if (!composerBox) throw new Error("Ask composer has no visible Android touch bounds.");
+      composerTouchPoint = await dispatchAndroidTouchTap(
+        page,
+        composerBox.x + Math.min(90, composerBox.width / 2),
+        composerBox.y + composerBox.height / 2,
+      );
+      composerFocused = await page.waitForFunction(() => document.activeElement?.matches('[data-chat-composer="bottom"] textarea'),
+        undefined, { timeout: 5_000 }).then(() => true).catch(() => false);
+      if (composerFocused) {
+        const serial = process.env.FOXIESDECK_ANDROID_DEVICE_SERIAL ?? "emulator-5554";
+        await page.waitForTimeout(300);
+        execFileSync("adb", ["-s", serial, "shell", "input", "text", typedMessage], { windowsHide: true, stdio: "pipe" });
+        typedMessageVisible = await page.waitForFunction((expected) => {
+          const input = document.querySelector('[data-chat-composer="bottom"] textarea');
+          return input instanceof HTMLTextAreaElement && input.value === expected;
+        }, typedMessage, { timeout: 8_000 }).then(() => true).catch(() => false);
+      }
+      if (composerFocused && typedMessageVisible) {
+        const serial = process.env.FOXIESDECK_ANDROID_DEVICE_SERIAL ?? "emulator-5554";
+        execFileSync("adb", ["-s", serial, "shell", "input", "keyevent", "4"], { windowsHide: true, stdio: "pipe" });
+        await page.waitForTimeout(400);
+        keyboardBackKeptAskPage = await askPage.isVisible().catch(() => false)
+          && await composer.inputValue().catch(() => "") === typedMessage;
+        const sendButton = page.locator('[data-chat-composer="bottom"] button[type="submit"]');
+        await sendButton.waitFor({ state: "visible", timeout: 10_000 });
+        if (keyboardBackKeptAskPage && await sendButton.isEnabled()) {
+          const sendBox = await sendButton.boundingBox();
+          if (!sendBox) throw new Error("Enabled Ask send button has no visible Android touch bounds.");
+          await sendButton.evaluate((element) => {
+            window.__foxiesDeckAskSendTouchTrace = [];
+            for (const type of ["pointerdown", "pointerup", "click"]) {
+              element.addEventListener(type, () => window.__foxiesDeckAskSendTouchTrace.push(type), { capture: true });
+            }
+          });
+          const askResponse = page.waitForResponse((response) => {
+            const url = new URL(response.url());
+            return url.origin === appOrigin && url.pathname.endsWith("/ask/chat")
+              && response.request().method() === "POST";
+          }, { timeout: 15_000 });
+          sendTouchPoint = await dispatchAndroidTouchTap(page, sendBox.x + sendBox.width / 2, sendBox.y + sendBox.height / 2);
+          const response = await askResponse;
+          askResponseStatus = response.status();
+          askRequestMatched = askChatRequest?.locale === "en"
+            && askChatRequest?.contextLanguage === "de"
+            && askChatRequest?.messages?.at(-1)?.role === "user"
+            && askChatRequest?.messages?.at(-1)?.content === typedMessage;
+          assistantReplyVisible = await page.getByText("Synthetic FoxiesDeck reply for isolated Android QA.", { exact: true })
+            .waitFor({ state: "visible", timeout: 10_000 }).then(() => true).catch(() => false);
+          sendPointerTrace = await page.evaluate(() => window.__foxiesDeckAskSendTouchTrace ?? []);
+        }
+      }
+    }
+    await page.screenshot({ path: screenshotPath, fullPage: false });
+    report = {
+      mode: "android-webview-local-vite-with-synthetic-auth-and-mocked-backend",
+      focusedSurface: requestedSurfaceTest,
+      classification: "Ask route, Android keyboard composer, and mocked chat response; no live AI request or visual parity",
+      interactionMethod: "ADB InputManager navigation/send taps, ADB text entry, and Android Back; DOM used only for locating controls and observing state",
+      route: await page.evaluate(() => `${location.pathname}${location.search}`),
+      landingVisible,
+      askNavigationTouchPoint,
+      askRouteReached,
+      askPageVisible,
+      composerVisible,
+      composerTouchPoint,
+      composerFocused,
+      typedMessage,
+      typedMessageVisible,
+      keyboardBackKeptAskPage,
+      sendTouchPoint,
+      sendPointerTrace,
+      askResponseStatus,
+      askRequest: askChatRequest ? {
+        locale: askChatRequest.locale,
+        contextLanguage: askChatRequest.contextLanguage,
+        messages: askChatRequest.messages,
+      } : null,
+      askRequestMatched,
+      assistantReplyVisible,
+      pageErrors,
+      screenshotPath: path.relative(root, screenshotPath),
+      pass: landingVisible && askRouteReached && askPageVisible && composerVisible && composerFocused
+        && typedMessageVisible && keyboardBackKeptAskPage && Boolean(sendTouchPoint)
+        && sendPointerTrace.includes("pointerdown") && sendPointerTrace.includes("pointerup")
+        && sendPointerTrace.includes("click") && askResponseStatus === 200 && askRequestMatched
+        && assistantReplyVisible && pageErrors.length === 0,
     };
   } else if (requestedSurfaceTest === "games-launch-touch") {
     const gamesLink = page.locator('[data-mobile-main-nav] a[href$="/games"]');
