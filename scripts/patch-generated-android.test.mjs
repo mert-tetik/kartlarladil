@@ -215,6 +215,15 @@ describe("reproducible Android Firebase bootstrap", () => {
     expect(nativeEntrySurfaceMatch?.[1]).toBeDefined();
     expect(nativeEntrySurfaceMatch?.[1]).not.toMatch(/new\s+NativeEntryView\s*\(/u);
     expect(nativeEntrySurfaceMatch?.[1]).not.toMatch(/\.addView\s*\(/u);
+    const androidTemplateSources = readTextFilesRecursively(
+      path.join(PROJECT_ROOT, "scripts", "android-template"),
+    );
+    expect(androidTemplateSources.some((source) => /\bnew\s+NativeEntryView\s*\(/u.test(source))).toBe(false);
+    const nativeEntryAssignments = Array.from(
+      launcherActivitySource.matchAll(/\bnativeEntryView\s*=(?!=)\s*([^;]+);/gu),
+      (match) => match[1].trim(),
+    );
+    expect(nativeEntryAssignments.every((value) => value === "null")).toBe(true);
     expect(launcherActivitySource).toMatch(/private boolean isNativeEntryEnabled\(\)\s*\{\s*\/\/[\s\S]*?\breturn false;\s*\}/u);
     expect(launcherActivitySource).not.toContain("native_entry_enabled");
     expect(launcherActivitySource).not.toContain("FOXIESDECK_NATIVE_ENTRY_ENABLED");
