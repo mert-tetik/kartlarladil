@@ -11,6 +11,8 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const cdpUrl = process.env.FOXIESDECK_ANDROID_CDP_URL ?? "http://127.0.0.1:9223";
 const launchIsolatedBrowser = process.env.FOXIESDECK_TEST_BROWSER === "launch";
 const requestedSurfaceTest = process.env.FOXIESDECK_ANDROID_TEST_SURFACE ?? null;
+const androidTouchOffsetsByTarget = new Map();
+const androidDisplaySizesBySerial = new Map();
 const supportedFocusedSurfaceTests = new Set([
   "landing-readiness-only",
   "pricing-details-touch",
@@ -83,15 +85,87 @@ async function dispatchAndroidTouchTap(page, x, y) {
   if (!Number.isFinite(screen.screenX) || !Number.isFinite(screen.screenY)) {
     throw new Error("Android WebView CDP target did not provide a valid screen offset.");
   }
-  const screenX = Math.round(screen.screenX + x * viewport.dpr);
-  const screenY = Math.round(screen.screenY + y * viewport.dpr);
   const serial = process.env.FOXIESDECK_ANDROID_DEVICE_SERIAL ?? "emulator-5554";
+  let displaySize = androidDisplaySizesBySerial.get(serial);
+  if (!displaySize) {
+    const sizeOutput = execFileSync("adb", ["-s", serial, "shell", "wm", "size"], {
+      encoding: "utf8",
+      windowsHide: true,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const matches = [...sizeOutput.matchAll(/(?:Physical|Override) size:\s*(\d+)x(\d+)/g)];
+    const effectiveSize = matches.at(-1);
+    if (!effectiveSize) throw new Error(`Could not read Android display bounds from wm size: ${sizeOutput.trim()}`);
+    displaySize = { width: Number(effectiveSize[1]), height: Number(effectiveSize[2]) };
+    androidDisplaySizesBySerial.set(serial, displaySize);
+  }
+  const targetKey = `${serial}:${target.id}`;
+  const cachedOffset = androidTouchOffsetsByTarget.get(targetKey);
+  const currentOffset = { x: screen.screenX, y: screen.screenY };
+  // CDP's WebView description can report transient, impossible screen offsets after route/sheet transitions.
+  // Only seed the per-target cache from a plausible app-window origin near the display's top-left corner.
+  const currentOffsetIsPlausible = currentOffset.x >= 0
+    && currentOffset.x <= displaySize.width * 0.2
+    && currentOffset.y >= 0
+    && currentOffset.y <= displaySize.height * 0.2;
+  const usedOffset = cachedOffset ?? (currentOffsetIsPlausible ? currentOffset : null);
+  if (!usedOffset) {
+    throw new Error(`CDP reported an implausible first WebView screen offset; refusing ADB touch. ${JSON.stringify({ targetId: target.id, currentOffset, displaySize })}`);
+  }
+  if (!cachedOffset) androidTouchOffsetsByTarget.set(targetKey, usedOffset);
+  const screenX = Math.round(usedOffset.x + x * viewport.dpr);
+  const screenY = Math.round(usedOffset.y + y * viewport.dpr);
+  if (screenX < 0 || screenX >= displaySize.width || screenY < 0 || screenY >= displaySize.height) {
+    throw new Error(`Refusing out-of-display ADB touch. ${JSON.stringify({ targetId: target.id, cssPoint: { x, y }, dpr: viewport.dpr, currentOffset, usedOffset, displaySize, screenPoint: { x: screenX, y: screenY } })}`);
+  }
   execFileSync("adb", ["-s", serial, "shell", "input", "tap", String(screenX), String(screenY)], {
     windowsHide: true,
     stdio: "pipe",
   });
   await new Promise((resolve) => setTimeout(resolve, 150));
-  return { screenX, screenY };
+  return {
+    screenX,
+    screenY,
+    cssX: x,
+    cssY: y,
+    devicePixelRatio: viewport.dpr,
+    targetId: target.id,
+    currentOffset,
+    usedOffset,
+    cachedOffsetUsed: Boolean(cachedOffset),
+    displaySize,
+  };
+}
+async function waitForStableVisibleTouchTarget(locator, timeoutMs = 5_000) {
+  return locator.evaluate(async (element, timeout) => {
+    const panel = element.closest("[data-mobile-bottom-sheet]")?.querySelector("[data-mobile-bottom-sheet-panel]");
+    const deadline = performance.now() + timeout;
+    let previousRect = null;
+    let stableFrames = 0;
+    let latestRect = null;
+    while (performance.now() < deadline) {
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+      const rect = element.getBoundingClientRect();
+      latestRect = rect.toJSON();
+      const insideViewport = rect.width > 0
+        && rect.height > 0
+        && rect.left >= -1
+        && rect.top >= -1
+        && rect.right <= window.innerWidth + 1
+        && rect.bottom <= window.innerHeight + 1;
+      const panelAnimating = panel?.getAnimations().some((animation) => animation.playState === "running") ?? false;
+      const rectStable = previousRect
+        && Math.abs(previousRect.x - rect.x) < 0.5
+        && Math.abs(previousRect.y - rect.y) < 0.5
+        && Math.abs(previousRect.width - rect.width) < 0.5
+        && Math.abs(previousRect.height - rect.height) < 0.5;
+      if (insideViewport && !panelAnimating && rectStable) stableFrames += 1;
+      else stableFrames = 0;
+      if (stableFrames >= 3) return rect.toJSON();
+      previousRect = { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+    }
+    throw new Error(`Android touch target did not settle visibly within ${timeout}ms: ${JSON.stringify(latestRect)}`);
+  }, timeoutMs);
 }
 function summarizeCpuProfile(profile) {
   const nodesById = new Map(profile.nodes.map((node) => [node.id, node]));
@@ -1905,6 +1979,7 @@ try {
       .catch(() => false);
     if (overlayOpened) {
       const closeButton = drawOverlay.locator("button[data-mobile-back-close]");
+      await waitForStableVisibleTouchTarget(closeButton);
       const closeBox = await closeButton.boundingBox();
       if (closeBox) {
         closeTouchPoint = await dispatchAndroidTouchTap(
