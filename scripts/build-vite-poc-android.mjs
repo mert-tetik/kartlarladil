@@ -169,7 +169,6 @@ async function main() {
       FOXIESDECK_ANDROID_VERSION_NAME: VERSION_NAME,
       FOXIESDECK_ANDROID_PACKAGE_NAME: manifest.packageId,
       FOXIESDECK_ANDROID_START_URL: `https://${manifest.host}/_vite-poc/`,
-      FOXIESDECK_NATIVE_ENTRY_ENABLED: "0",
       FOXIESDECK_VITE_POC_MODE: "1",
       FOXIESDECK_BUILD_ID: `vite-poc-${VERSION_CODE}`,
       META_ANDROID_ENV_FILE: environmentFile,

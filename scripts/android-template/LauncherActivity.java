@@ -479,68 +479,10 @@ public class LauncherActivity extends Activity {
     }
 
     private void showNativeEntrySurface(WebView sharedWebView) {
-        // The Vite migration APK renders the real shared React entry flow
-        // directly. Its bundle intentionally does not include the legacy
-        // native-entry.html asset, so never create that parallel surface here.
-        if (vitePocMode || nativeLoadingTestMode || contentRoot == null
-                || !isNativeEntryEnabled() || sharedWebView == null) return;
-
-        try {
-            FrameLayout host = ensureNativeEntryHost();
-            if (host == null) return;
-            nativeEntryCopy = NativeEntryCopy.load(this);
-            // Keep the trusted remote WebView alive underneath the native
-            // entry surface. The native surface has its own small local
-            // WebView; reusing the remote WebView here would destroy the
-            // React auth/callback bridge exactly when Google OAuth needs it.
-            nativeEntryView = new NativeEntryView(
-                    this,
-                    nativeEntryCopy,
-                    createNativeEntryListener(),
-                    null
-            );
-            String cachedContext = getSharedPreferences(NATIVE_ENTRY_PREFERENCES, MODE_PRIVATE)
-                    .getString(NATIVE_ENTRY_CONTEXT, "");
-            if (cachedContext != null && !cachedContext.isEmpty()) {
-                nativeEntryView.setContextSnapshot(cachedContext);
-            }
-
-            nativeEntryState = getSharedPreferences(NATIVE_ENTRY_PREFERENCES, MODE_PRIVATE)
-                    .getString(NATIVE_ENTRY_STATE, "intro");
-            setNativeEntryRegistrationFlow(getSharedPreferences(NATIVE_ENTRY_PREFERENCES, MODE_PRIVATE)
-                    .getBoolean(NATIVE_ENTRY_REGISTER_FLOW, false));
-            nativeEntryVisible = true;
-            nativeEntryView.showInitialScreen(resolveNativeEntryInitialState());
-            nativeEntryView.setAlpha(1f);
-            host.addView(
-                    nativeEntryView,
-                    new FrameLayout.LayoutParams(
-                            FrameLayout.LayoutParams.MATCH_PARENT,
-                            FrameLayout.LayoutParams.MATCH_PARENT
-                    )
-            );
-            // The shared remote WebView is added to contentRoot during startup
-            // after the launch overlay. Keep the local native entry surface
-            // above it so native landing interactions cannot be intercepted by
-            // the hidden remote page.
-            host.bringToFront();
-            host.requestLayout();
-
-            if (nativeSplashView != null) nativeSplashView.setVisibility(View.GONE);
-            if (nativeLoadingView != null) {
-                nativeLoadingView.stopAnimating();
-                nativeLoadingView.setVisibility(View.GONE);
-            }
-            logNativeStartupStage("native_entry_visible");
-            requestNativeEntryBootstrap();
-            flushNativeEntryMutations();
-        } catch (Throwable error) {
-            nativeEntryVisible = false;
-            nativeEntryView = null;
-            nativeEntryCopy = null;
-            showNativeLoadingScreen();
-            logNativeStartupStage("native_entry_fallback_to_web");
-        }
+        // Android now renders the entry flow from the packaged React/Vite app.
+        // Keep this legacy call-site as a no-op so persisted state, intent
+        // extras, build flags, or navigation callbacks can never show the
+        // separately implemented native intro/onboarding/auth/landing UI.
     }
 
     /**
@@ -572,13 +514,9 @@ public class LauncherActivity extends Activity {
     }
 
     private boolean isNativeEntryEnabled() {
-        if (vitePocMode) return false;
-        try {
-            return getResources().getBoolean(R.bool.native_entry_enabled)
-                    && !getIntent().getBooleanExtra("disableNativeEntry", false);
-        } catch (RuntimeException ignored) {
-            return false;
-        }
+        // Deliberately unconditional: no runtime resource or intent flag may
+        // re-enable the legacy native entry screens in this Android client.
+        return false;
     }
 
     private void requestNativeEntryBootstrap() {

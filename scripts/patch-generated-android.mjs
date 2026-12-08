@@ -35,7 +35,6 @@ export const ASSET_DELIVERY_VERSION = "2.3.0";
 export const PLAY_REVIEW_VERSION = "2.0.2";
 export const ANDROIDX_WEBKIT_VERSION = "1.17.1";
 export const GOOGLE_SERVICES_PLUGIN_VERSION = "4.4.2";
-export const NATIVE_ENTRY_ENABLED = process.env.FOXIESDECK_NATIVE_ENTRY_ENABLED !== "0";
 export const ANDROID_JAVA_TEMPLATE_FILES = [
   "Application.java",
   "LauncherActivity.java",
@@ -175,7 +174,6 @@ android {
         resValue "string", "launcherName", "FoxiesDeck"
         resValue "string", "launchUrl", "${quoteGroovy(launchUrl)}"
         resValue "string", "hostName", "${quoteGroovy(host)}"
-        resValue "bool", "native_entry_enabled", "${NATIVE_ENTRY_ENABLED}"
         resValue "bool", "vite_poc_mode", "${vitePocMode}"
         resValue "bool", "native_analytics_enabled", "${process.env.FOXIESDECK_ANDROID_NATIVE_ANALYTICS_ENABLED !== "0"}"
         resValue "bool", "vite_poc_skip_webview_preload", "${process.env.FOXIESDECK_VITE_POC_SKIP_WEBVIEW_PRELOAD === "1"}"
