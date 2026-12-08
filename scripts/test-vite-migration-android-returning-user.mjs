@@ -629,8 +629,8 @@ try {
         body = null;
       } else if (url.pathname === "/api/mobile/v1/bootstrap"
         && route.request().method() === "GET"
-        && requestedSurfaceTest === "quiz-worker-timing") {
-        // The quiz timing fixture uses a synthetic authenticated account. The
+        && ["quiz-worker-timing", "mission-claim-touch"].includes(requestedSurfaceTest)) {
+        // These focused probes use a synthetic authenticated account. The
         // dashboard's daily-streak client may request bootstrap in parallel;
         // return its real consumer contract instead of the generic 503 mock.
         body = {
@@ -888,14 +888,15 @@ try {
           body = { status: "success" };
         }
       } else if (url.pathname === "/api/mobile/v1/missions" && route.request().method() === "GET") {
+        const missionClaimed = missionClaimResult?.status === "success";
         body = requestedSurfaceTest === "mission-claim-touch"
           ? {
             status: "success",
             missions: [{
               missionId: "add_cards_1",
               progress: 5,
-              status: "waiting",
-              claimedAt: null,
+              status: missionClaimed ? "claimed" : "waiting",
+              claimedAt: missionClaimed ? new Date().toISOString() : null,
               requirement: 5,
               definition: {
                 id: "add_cards_1",
@@ -929,14 +930,22 @@ try {
           missionClaimResult = {
             status: "success",
             reward: { kind: "chest", tier: "wood" },
-            points: 25,
+            points: 20,
             chestTier: "wood",
             missionPoints: 25,
-            chestPoints: 0,
-            gemRewards: [],
+            chestPoints: 20,
+            gemRewards: [{ type: "blue", amount: 3 }],
+            balances: { blue: 103, green: 0, purple: 0 },
+            blueGems: 103,
+            greenGems: 0,
+            purpleGems: 0,
           };
           profile.missionPoints = 25;
           profileRow.mission_points = 25;
+          profile.chestPoints = 20;
+          profileRow.chest_points = 20;
+          profile.blueGems = 103;
+          profileRow.blue_gems = 103;
           body = missionClaimResult;
         }
       } else if (url.pathname.endsWith("/subscription")) {
@@ -1917,6 +1926,11 @@ try {
     let claimResponseStatus = null;
     let claimedStateVisible = false;
     let rewardFlightMounted = false;
+    let chestRewardVisible = false;
+    let displayedChestPoints = null;
+    let displayedBlueGemReward = null;
+    let rewardOverlayCompleted = false;
+    let finalMissionStatus = null;
     let rewardOverlayTrace = [];
     let cachedMissionPoints = null;
     if (missionVisible && initialMissionStatus === "waiting") {
@@ -1966,10 +1980,30 @@ try {
       ), undefined, { timeout: 10_000 }).then(() => true).catch(() => false);
       rewardFlightMounted = await page.locator("[data-mission-reward-overlay]")
         .waitFor({ state: "visible", timeout: 5_000 }).then(() => true).catch(() => false);
+      if (rewardFlightMounted) {
+        chestRewardVisible = await page.locator("[data-chest-reward-sources]")
+          .waitFor({ state: "visible", timeout: 15_000 }).then(() => true).catch(() => false);
+        if (chestRewardVisible) {
+          displayedChestPoints = (await page.locator("[data-chest-reward-points]").textContent())?.trim() ?? null;
+          displayedBlueGemReward = (await page.locator('[data-chest-reward-gem="blue"]').textContent())?.trim() ?? null;
+        }
+        rewardOverlayCompleted = await page.waitForFunction(() => (
+          document.querySelector("[data-mission-reward-overlay]") === null
+        ), undefined, { timeout: 25_000 }).then(() => true).catch(() => false);
+      }
+      finalMissionStatus = await missionCard.getAttribute("data-mission-status").catch(() => null);
       cachedMissionPoints = await page.waitForFunction((cacheKey) => {
         try {
           const cached = JSON.parse(localStorage.getItem(cacheKey) ?? "null");
-          return cached?.profile?.missionPoints === 25 ? 25 : null;
+          return cached?.profile?.missionPoints === 25
+            && cached?.profile?.chestPoints === 20
+            && cached?.profile?.blueGems === 103
+            ? {
+                missionPoints: cached.profile.missionPoints,
+                chestPoints: cached.profile.chestPoints,
+                blueGems: cached.profile.blueGems,
+              }
+            : null;
         } catch {
           return null;
         }
@@ -1984,7 +2018,7 @@ try {
     report = {
       mode: "android-webview-local-vite-with-synthetic-auth-and-mocked-backend",
       focusedSurface: requestedSurfaceTest,
-      classification: "claimable mission touch, mocked versioned API response, claimed state, and local profile point update; no live mission/reward write",
+      classification: "claimable mission touch, synthetic points/gem reward reveal, full chest animation completion, and local profile update; no live mission/reward write",
       interactionMethod: "ADB InputManager tap; DOM used only to locate controls and observe state",
       route: await page.evaluate(() => `${location.pathname}${location.search}`),
       landingVisible,
@@ -1999,6 +2033,11 @@ try {
       missionClaimResult,
       claimedStateVisible,
       rewardFlightMounted,
+      chestRewardVisible,
+      displayedChestPoints,
+      displayedBlueGemReward,
+      rewardOverlayCompleted,
+      finalMissionStatus,
       rewardOverlayTrace,
       rewardOverlayEverMounted: rewardOverlayTrace.some((event) => event.overlayPresent),
       cachedMissionPoints,
@@ -2012,7 +2051,12 @@ try {
         && claimPointerTrace.includes("click") && missionClaimRequest?.missionId === "add_cards_1"
         && claimResponseStatus === 200 && missionClaimResult?.status === "success"
         && claimedStateVisible && rewardOverlayTrace.some((event) => event.overlayPresent)
-        && cachedMissionPoints === 25
+        && chestRewardVisible && displayedChestPoints?.includes("20")
+        && displayedBlueGemReward?.includes("3") && rewardOverlayCompleted
+        && finalMissionStatus === "claimed"
+        && cachedMissionPoints?.missionPoints === 25
+        && cachedMissionPoints?.chestPoints === 20
+        && cachedMissionPoints?.blueGems === 103
         && pageErrors.length === 0,
     };
   } else if (requestedSurfaceTest === "profile-picture-picker-touch") {
