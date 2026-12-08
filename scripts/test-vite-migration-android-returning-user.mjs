@@ -26,6 +26,7 @@ const supportedFocusedSurfaceTests = new Set([
   "draw-overlay-touch",
   "card-swipe-add-touch",
   "card-group-add-touch",
+  "card-podium-touch",
   "custom-card-create-touch",
   "card-center-touch",
   "landing-overlays-touch",
@@ -2572,6 +2573,163 @@ try {
       pass: landingVisible && authenticatedAccountMenuVisible && sheetOpened && groupVisible && groupExpanded
         && batchResponseStatus === 200 && batchMutationObserved && localCardPersisted
         && sheetClosedByTouch && pageErrors.length === 0,
+    };
+  } else if (requestedSurfaceTest === "card-podium-touch") {
+    const groupsTrigger = page.locator('[data-tutorial-target="landing-card-groups"]');
+    await groupsTrigger.waitFor({ state: "visible", timeout: 20_000 });
+    const groupsTriggerBox = await groupsTrigger.boundingBox();
+    if (!groupsTriggerBox) throw new Error("Card-groups trigger has no visible Android touch target.");
+    const groupsOpenTouchPoint = await dispatchAndroidTouchTap(
+      page,
+      groupsTriggerBox.x + groupsTriggerBox.width / 2,
+      groupsTriggerBox.y + groupsTriggerBox.height / 2,
+    );
+    const groupsSheet = page.locator('[data-mobile-bottom-sheet][data-tutorial-layer="card-groups"]');
+    const groupsSheetOpened = await groupsSheet.waitFor({ state: "visible", timeout: 10_000 }).then(() => true).catch(() => false);
+    const firstGroup = groupsSheet.locator("article").first();
+    let groupExpanded = false;
+    let groupAddTouchPoint = null;
+    let groupCardSourceKey = null;
+    let groupAddStatus = null;
+    let groupCardPersisted = false;
+    let groupsSheetClosed = false;
+    if (groupsSheetOpened) {
+      const expandButton = firstGroup.locator("button[aria-expanded]").first();
+      const expandedBefore = await expandButton.getAttribute("aria-expanded") === "true";
+      if (!expandedBefore) {
+        const expandBox = await expandButton.boundingBox();
+        if (!expandBox) throw new Error("Card group has no visible Android expand target.");
+        await dispatchAndroidTouchTap(page, expandBox.x + expandBox.width / 2, expandBox.y + expandBox.height / 2);
+        groupExpanded = await page.waitForFunction(() => document.querySelector('[data-tutorial-layer="card-groups"] article button[aria-expanded="true"]') !== null,
+          undefined, { timeout: 10_000 }).then(() => true).catch(() => false);
+      } else {
+        groupExpanded = true;
+      }
+      const addButton = firstGroup.locator('button[aria-label$="Add to cards"]').first();
+      if (groupExpanded && await addButton.waitFor({ state: "visible", timeout: 10_000 }).then(() => true).catch(() => false)) {
+        const addBox = await addButton.boundingBox();
+        if (!addBox) throw new Error("Expanded card group has no add-card touch bounds.");
+        const addResponse = page.waitForResponse((response) => {
+          const url = new URL(response.url());
+          return url.origin === appOrigin && url.pathname === "/api/mobile/v1/mutate"
+            && response.request().method() === "POST";
+        }, { timeout: 15_000 });
+        groupAddTouchPoint = await dispatchAndroidTouchTap(page, addBox.x + addBox.width / 2, addBox.y + addBox.height / 2);
+        const response = await addResponse;
+        groupAddStatus = response.status();
+        const mutation = response.request().postDataJSON();
+        groupCardSourceKey = mutation.sourceKeys?.[0] ?? null;
+        groupCardPersisted = mutation.operation === "add_cards" && typeof groupCardSourceKey === "string"
+          && await page.waitForFunction((sourceKey) => {
+            try {
+              const persisted = JSON.parse(localStorage.getItem("foxiesdeck:v3") ?? "null");
+              return Array.isArray(persisted?.state?.cards)
+                && persisted.state.cards.some((card) => card.cardId === sourceKey && card.status === "active");
+            } catch {
+              return false;
+            }
+          }, groupCardSourceKey, { timeout: 10_000 }).then(() => true).catch(() => false);
+      }
+      const groupsClose = groupsSheet.locator("button[data-mobile-back-close]").first();
+      if (await groupsClose.isVisible().catch(() => false)) {
+        await waitForStableVisibleTouchTarget(groupsClose);
+        const closeBox = await groupsClose.boundingBox();
+        if (closeBox) {
+          await dispatchAndroidTouchTap(page, closeBox.x + closeBox.width / 2, closeBox.y + closeBox.height / 2);
+          groupsSheetClosed = await groupsSheet.waitFor({ state: "hidden", timeout: 10_000 }).then(() => true).catch(() => false);
+        }
+      }
+    }
+
+    const cardCenterToggle = page.locator('[data-tutorial-target="landing-card-center"]');
+    const cardCenterReady = groupCardPersisted && await cardCenterToggle.waitFor({ state: "visible", timeout: 10_000 }).then(() => true).catch(() => false);
+    let cardCenterOpened = false;
+    let ownedCardTouchPoint = null;
+    let ownedCardPointerTrace = [];
+    let podiumOpened = false;
+    let podiumSettled = false;
+    let podiumCardLabel = null;
+    let podiumOpenScreenshotPath = null;
+    let podiumClosedByTouch = false;
+    let podiumCloseTouchPoint = null;
+    if (cardCenterReady && groupsSheetClosed) {
+      const toggleBox = await cardCenterToggle.boundingBox();
+      if (!toggleBox) throw new Error("Landing card-center toggle has no visible Android touch bounds.");
+      await dispatchAndroidTouchTap(page, toggleBox.x + Math.min(64, toggleBox.width / 2), toggleBox.y + toggleBox.height / 2);
+      cardCenterOpened = await page.locator("[data-mobile-card-filters]").waitFor({ state: "visible", timeout: 10_000 }).then(() => true).catch(() => false)
+        && await cardCenterToggle.getAttribute("aria-expanded") === "true";
+      const ownedCard = page.locator("[data-mobile-vocabulary-card]").first();
+      if (cardCenterOpened) {
+        await ownedCard.waitFor({ state: "visible", timeout: 10_000 });
+        await ownedCard.scrollIntoViewIfNeeded();
+        await ownedCard.evaluate((element) => {
+          window.__foxiesDeckPodiumTouchTrace = [];
+          for (const type of ["pointerdown", "pointerup", "click"]) {
+            element.addEventListener(type, () => window.__foxiesDeckPodiumTouchTrace.push(type));
+          }
+        });
+        const ownedCardBox = await ownedCard.boundingBox();
+        if (!ownedCardBox) throw new Error("Owned inventory card has no visible Android touch bounds.");
+        ownedCardTouchPoint = await dispatchAndroidTouchTap(
+          page,
+          ownedCardBox.x + ownedCardBox.width / 2,
+          ownedCardBox.y + ownedCardBox.height / 2,
+        );
+        const podium = page.locator("[data-mobile-card-podium-overlay]");
+        podiumOpened = await podium.waitFor({ state: "visible", timeout: 15_000 }).then(() => true).catch(() => false);
+        if (podiumOpened) {
+          ownedCardPointerTrace = await page.evaluate(() => window.__foxiesDeckPodiumTouchTrace ?? []);
+          podiumCardLabel = await podium.locator('[data-rank-details-position]').textContent().catch(() => null);
+          podiumSettled = await page.waitForFunction(() => {
+            const overlay = document.querySelector("[data-mobile-card-podium-overlay]");
+            return overlay?.getAttribute("data-rank-details-phase") === "open"
+              && overlay.querySelector('[data-card-status-badge-visible="true"]') !== null;
+          }, undefined, { timeout: 15_000 }).then(() => true).catch(() => false);
+          podiumOpenScreenshotPath = path.join(path.dirname(screenshotPath), `${path.basename(screenshotPath, path.extname(screenshotPath))}-open.png`);
+          await page.screenshot({ path: podiumOpenScreenshotPath, fullPage: false });
+          const closeButton = podium.locator("button[data-mobile-back-close]").first();
+          await waitForStableVisibleTouchTarget(closeButton);
+          const closeBox = await closeButton.boundingBox();
+          if (closeBox) {
+            podiumCloseTouchPoint = await dispatchAndroidTouchTap(page, closeBox.x + closeBox.width / 2, closeBox.y + closeBox.height / 2);
+            podiumClosedByTouch = await podium.waitFor({ state: "hidden", timeout: 10_000 }).then(() => true).catch(() => false);
+          }
+        }
+      }
+    }
+    await page.screenshot({ path: screenshotPath, fullPage: false });
+    report = {
+      mode: "android-webview-local-vite-with-synthetic-auth-and-mocked-backend",
+      focusedSurface: requestedSurfaceTest,
+      classification: "isolated owned-card podium open/close with actual ADB touches; synthetic inventory and mocked batch API",
+      interactionMethod: "ADB InputManager taps; DOM used only to locate controls and observe state",
+      route: await page.evaluate(() => `${location.pathname}${location.search}`),
+      landingVisible,
+      authenticatedAccountMenuVisible,
+      groupsOpenTouchPoint,
+      groupsSheetOpened,
+      groupExpanded,
+      groupAddTouchPoint,
+      groupAddStatus,
+      groupCardSourceKey,
+      groupCardPersisted,
+      groupsSheetClosed,
+      cardCenterOpened,
+      ownedCardTouchPoint,
+      ownedCardPointerTrace,
+      podiumOpened,
+      podiumSettled,
+      podiumCardLabel,
+      podiumOpenScreenshotPath: podiumOpenScreenshotPath ? path.relative(root, podiumOpenScreenshotPath) : null,
+      podiumCloseTouchPoint,
+      podiumClosedByTouch,
+      pageErrors,
+      screenshotPath: path.relative(root, screenshotPath),
+      pass: landingVisible && authenticatedAccountMenuVisible && groupsSheetOpened && groupExpanded
+        && groupAddStatus === 200 && groupCardPersisted && groupsSheetClosed && cardCenterOpened
+        && ownedCardPointerTrace.includes("pointerdown") && ownedCardPointerTrace.includes("pointerup")
+        && ownedCardPointerTrace.includes("click") && podiumOpened && podiumSettled
+        && podiumClosedByTouch && pageErrors.length === 0,
     };
   } else if (requestedSurfaceTest === "card-center-touch") {
     const cardCenterToggle = page.locator('[data-tutorial-target="landing-card-center"]');
