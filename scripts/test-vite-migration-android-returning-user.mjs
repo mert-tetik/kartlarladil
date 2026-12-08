@@ -138,7 +138,9 @@ async function dispatchAndroidTouchTap(page, x, y) {
 }
 async function waitForStableVisibleTouchTarget(locator, timeoutMs = 5_000) {
   return locator.evaluate(async (element, timeout) => {
-    const panel = element.closest("[data-mobile-bottom-sheet]")?.querySelector("[data-mobile-bottom-sheet-panel]");
+    const animationRoot = element.closest("[data-mobile-bottom-sheet], [data-image-text-translate-tutorial]") ?? element;
+    const panel = animationRoot.querySelector("[data-mobile-bottom-sheet-panel]");
+    const animatedRoot = panel ?? animationRoot;
     const deadline = performance.now() + timeout;
     let previousRect = null;
     let stableFrames = 0;
@@ -153,13 +155,15 @@ async function waitForStableVisibleTouchTarget(locator, timeoutMs = 5_000) {
         && rect.top >= -1
         && rect.right <= window.innerWidth + 1
         && rect.bottom <= window.innerHeight + 1;
-      const panelAnimating = panel?.getAnimations().some((animation) => animation.playState === "running") ?? false;
+      const animations = panel ? panel.getAnimations() : animatedRoot.getAnimations({ subtree: true });
+      const targetAnimating = animations
+        .some((animation) => animation.playState === "running");
       const rectStable = previousRect
         && Math.abs(previousRect.x - rect.x) < 0.5
         && Math.abs(previousRect.y - rect.y) < 0.5
         && Math.abs(previousRect.width - rect.width) < 0.5
         && Math.abs(previousRect.height - rect.height) < 0.5;
-      if (insideViewport && !panelAnimating && rectStable) stableFrames += 1;
+      if (insideViewport && !targetAnimating && rectStable) stableFrames += 1;
       else stableFrames = 0;
       if (stableFrames >= 3) return rect.toJSON();
       previousRect = { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
@@ -2090,6 +2094,7 @@ try {
         if (result.opened) {
           const closeButton = overlay.locator("button[data-mobile-back-close]").first();
           await closeButton.waitFor({ state: "visible", timeout: 10_000 });
+          await waitForStableVisibleTouchTarget(closeButton);
           const closeBox = await closeButton.boundingBox();
           if (!closeBox) throw new Error(`${surface.name}: close action has no Android touch bounds.`);
           result.closeTouchPoint = await dispatchAndroidTouchTap(
@@ -2366,32 +2371,76 @@ try {
           if (tutorialShown) {
             const tutorialContinue = page.locator(surface.tutorialContinue);
             const continueBox = await tutorialContinue.boundingBox();
-            if (!continueBox) throw new Error(`${surface.name}: first-open tutorial has no Android touch target.`);
-            result.tutorialTouchPoint = await dispatchAndroidTouchTap(
-              page,
-              continueBox.x + continueBox.width / 2,
-              continueBox.y + continueBox.height / 2,
-            );
+          if (!continueBox) throw new Error(`${surface.name}: first-open tutorial has no Android touch target.`);
+          await waitForStableVisibleTouchTarget(tutorialContinue);
+          await tutorialContinue.evaluate((element) => {
+            window.__foxiesDeckImageTutorialTouchTrace = [];
+            for (const type of ["pointerdown", "pointerup", "click"]) {
+              element.addEventListener(type, () => window.__foxiesDeckImageTutorialTouchTrace.push(type), { capture: true });
+            }
+          });
+          const stableContinueBox = await tutorialContinue.boundingBox();
+          if (!stableContinueBox) throw new Error(`${surface.name}: first-open tutorial did not settle in the Android viewport.`);
+          result.tutorialTouchPoint = await dispatchAndroidTouchTap(
+            page,
+            stableContinueBox.x + stableContinueBox.width / 2,
+            stableContinueBox.y + stableContinueBox.height / 2,
+          );
+          result.tutorialTouchTrace = await page.evaluate(() => window.__foxiesDeckImageTutorialTouchTrace ?? []);
             result.tutorialDismissedByTouch = await tutorial.waitFor({ state: "hidden", timeout: 5_000 })
               .then(() => true)
               .catch(() => false);
           }
         }
-        if (result.opened && result.tutorialDismissedByTouch !== false) {
-          const closeButton = overlay.locator("button[data-mobile-back-close]").first();
-          await closeButton.waitFor({ state: "visible", timeout: 10_000 });
-          const closeBox = await closeButton.boundingBox();
-          if (!closeBox) throw new Error(`${surface.name}: close action has no Android touch bounds.`);
-          result.closeTouchPoint = await dispatchAndroidTouchTap(
+      if (result.opened && result.tutorialDismissedByTouch !== false) {
+        const closeButton = overlay.locator("button[data-mobile-back-close]").first();
+        await closeButton.waitFor({ state: "visible", timeout: 10_000 });
+        await waitForStableVisibleTouchTarget(closeButton);
+        result.closeButtonHitTest = await closeButton.evaluate((element) => {
+          const rect = element.getBoundingClientRect();
+          const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+          window.__foxiesDeckOverlayCloseTouchTrace = [];
+          for (const type of ["pointerdown", "pointerup", "click"]) {
+            element.addEventListener(type, () => window.__foxiesDeckOverlayCloseTouchTrace.push(type), { capture: true });
+          }
+          return {
+            rect: rect.toJSON(),
+            hitTag: hit?.tagName ?? null,
+            hitIsCloseButton: hit === element || Boolean(hit?.closest("button[data-mobile-back-close]") === element),
+            hitStack: document.elementsFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)
+              .slice(0, 6)
+              .map((candidate) => ({
+                tag: candidate.tagName,
+                id: candidate.id || null,
+                className: typeof candidate.className === "string" ? candidate.className.slice(0, 140) : null,
+                ariaLabel: candidate.getAttribute("aria-label"),
+                zIndex: getComputedStyle(candidate).zIndex,
+                pointerEvents: getComputedStyle(candidate).pointerEvents,
+                rect: candidate.getBoundingClientRect().toJSON(),
+              })),
+          };
+        });
+        result.openScreenshotPath = path.relative(root, screenshotPath.replace(/\.png$/i, `-${surface.name}-open.png`));
+        await page.screenshot({ path: screenshotPath.replace(/\.png$/i, `-${surface.name}-open.png`), fullPage: false });
+        const closeBox = await closeButton.boundingBox();
+        if (!closeBox) throw new Error(`${surface.name}: close action has no Android touch bounds.`);
+        result.closeTouchPoint = await dispatchAndroidTouchTap(
             page,
             closeBox.x + closeBox.width / 2,
             closeBox.y + closeBox.height / 2,
-          );
-          result.closeTouchDispatched = true;
-          result.closedByTouch = await overlay.waitFor({ state: "hidden", timeout: 10_000 })
-            .then(() => true)
-            .catch(() => false);
-        }
+        );
+        result.closeTouchDispatched = true;
+        result.closedByTouch = await overlay.waitFor({ state: "hidden", timeout: 10_000 })
+          .then(() => true)
+          .catch(() => false);
+        result.closeButtonTouchTrace = await page.evaluate(() => window.__foxiesDeckOverlayCloseTouchTrace ?? []);
+        result.overlayAfterTouch = await overlay.evaluate((element) => ({
+          ariaHidden: element.getAttribute("aria-hidden"),
+          visibility: getComputedStyle(element).visibility,
+          display: getComputedStyle(element).display,
+          rect: element.getBoundingClientRect().toJSON(),
+        })).catch(() => null);
+      }
       } catch (error) {
         result.error = error instanceof Error ? error.message : String(error);
       }
