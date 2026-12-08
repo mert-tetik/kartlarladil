@@ -25,6 +25,8 @@ const supportedFocusedSurfaceTests = new Set([
   "account-menu-touch",
   "draw-overlay-touch",
   "card-swipe-add-touch",
+  "card-group-add-touch",
+  "custom-card-create-touch",
   "card-center-touch",
   "landing-overlays-touch",
   "mobile-main-nav-touch",
@@ -2259,6 +2261,317 @@ try {
         && skipCardReady && skipTrace.includes("pointerdown") && skipTrace.includes("pointermove") && skipTrace.includes("pointerup")
         && skipProducedNoMutation && skipLeftTierHistoryUnchanged
         && overlayClosedByTouch && pageErrors.length === 0,
+    };
+  } else if (requestedSurfaceTest === "custom-card-create-touch") {
+    const customCardTrigger = page.locator('[data-tutorial-target="landing-create-card"]');
+    await customCardTrigger.waitFor({ state: "visible", timeout: 20_000 });
+    const triggerBox = await customCardTrigger.boundingBox();
+    if (!triggerBox) throw new Error("Custom-card trigger has no visible Android touch target.");
+    const openTouchPoint = await dispatchAndroidTouchTap(
+      page,
+      triggerBox.x + triggerBox.width / 2,
+      triggerBox.y + triggerBox.height / 2,
+    );
+    const customSheet = page.locator('[data-mobile-bottom-sheet][data-tutorial-layer="custom-card"]');
+    const sheetOpened = await customSheet.waitFor({ state: "visible", timeout: 10_000 }).then(() => true).catch(() => false);
+    const termInput = page.locator("#mobile-custom-term");
+    const inputVisible = sheetOpened && await termInput.waitFor({ state: "visible", timeout: 10_000 }).then(() => true).catch(() => false);
+    let inputTouchPoint = null;
+    let typedTerm = "zxqvwort";
+    let typedValue = null;
+    let inputValueMatched = false;
+    let keyboardBackDismissed = false;
+    let generateTouchPoint = null;
+    let generationStatus = null;
+    let generationRequestMatched = false;
+    let generatedPreviewVisible = false;
+    let createTouchPoint = null;
+    let customCreateStatus = null;
+    let customCreateRequestObserved = false;
+    let createdSourceKey = null;
+    let serverInventoryUpdated = false;
+    let localInventoryUpdated = false;
+    let closeTouchPoint = null;
+    let sheetClosedByTouch = false;
+    if (inputVisible) {
+      const inputBox = await termInput.boundingBox();
+      if (!inputBox) throw new Error("Custom-card term input has no visible Android touch bounds.");
+      inputTouchPoint = await dispatchAndroidTouchTap(
+        page,
+        inputBox.x + inputBox.width / 2,
+        inputBox.y + inputBox.height / 2,
+      );
+      const inputFocused = await page.waitForFunction(() => document.activeElement?.id === "mobile-custom-term",
+        undefined, { timeout: 5_000 }).then(() => true).catch(() => false);
+      const serial = process.env.FOXIESDECK_ANDROID_DEVICE_SERIAL ?? "emulator-5554";
+      if (inputFocused) {
+        await page.waitForTimeout(300);
+        execFileSync("adb", ["-s", serial, "shell", "input", "text", typedTerm], { windowsHide: true, stdio: "pipe" });
+        inputValueMatched = await page.waitForFunction((expected) => document.querySelector("#mobile-custom-term")?.value === expected,
+          typedTerm, { timeout: 10_000 }).then(() => true).catch(() => false);
+      }
+      typedValue = await termInput.inputValue();
+      if (inputFocused && inputValueMatched) {
+        execFileSync("adb", ["-s", serial, "shell", "input", "keyevent", "4"], { windowsHide: true, stdio: "pipe" });
+        await page.waitForTimeout(400);
+        keyboardBackDismissed = await customSheet.isVisible().catch(() => false);
+      }
+      const generateButton = page.locator("#mobile-custom-term + button");
+      await generateButton.waitFor({ state: "visible", timeout: 10_000 });
+      await generateButton.waitFor({ state: "attached", timeout: 5_000 });
+      const generateEnabled = inputFocused && inputValueMatched && keyboardBackDismissed && await generateButton.isEnabled();
+      if (generateEnabled) {
+        const generateBox = await generateButton.boundingBox();
+        if (!generateBox) throw new Error("Enabled card-generation button has no visible Android touch bounds.");
+        const generateResponse = page.waitForResponse((response) => {
+          const url = new URL(response.url());
+          return url.origin === appOrigin
+            && url.pathname.endsWith("/cards/generate")
+            && response.request().method() === "POST";
+        }, { timeout: 20_000 });
+        generateTouchPoint = await dispatchAndroidTouchTap(
+          page,
+          generateBox.x + generateBox.width / 2,
+          generateBox.y + generateBox.height / 2,
+        );
+        const response = await generateResponse;
+        generationStatus = response.status();
+        generationRequestMatched = customCardGenerationRequest?.term === typedTerm
+          && customCardGenerationRequest?.targetLanguage === profile.preferredLanguageCode
+          && customCardGenerationRequest?.direction === "learning-to-native";
+        generatedPreviewVisible = await page.locator('[data-create-card-preview-state="enter"]').waitFor({ state: "visible", timeout: 10_000 })
+          .then(() => true)
+          .catch(() => false);
+      }
+    }
+    const previewAddButton = page.locator('[data-create-card-preview-item="add"]');
+    if (generatedPreviewVisible) {
+      await page.waitForFunction(() => {
+        const button = document.querySelector('[data-create-card-preview-item="add"]');
+        return button instanceof HTMLButtonElement && !button.disabled;
+      }, undefined, { timeout: 10_000 });
+      const addBox = await previewAddButton.boundingBox();
+      if (!addBox) throw new Error("Revealed generated-card preview has no visible add touch target.");
+      const createResponse = page.waitForResponse((response) => {
+        const url = new URL(response.url());
+        return url.origin === appOrigin
+          && url.pathname.endsWith("/custom-card")
+          && response.request().method() === "POST";
+      }, { timeout: 20_000 });
+      createTouchPoint = await dispatchAndroidTouchTap(
+        page,
+        addBox.x + addBox.width / 2,
+        addBox.y + addBox.height / 2,
+      );
+      const response = await createResponse;
+      customCreateStatus = response.status();
+      customCreateRequestObserved = Boolean(customCardCreationRequest);
+      createdSourceKey = syntheticInventory.find((card) => card.cardId.startsWith(`custom:${userId}:`))?.cardId ?? null;
+      serverInventoryUpdated = Boolean(createdSourceKey);
+      if (createdSourceKey) {
+        localInventoryUpdated = await page.waitForFunction((sourceKey) => {
+          try {
+            const persisted = JSON.parse(localStorage.getItem("foxiesdeck:v3") ?? "null");
+            return Array.isArray(persisted?.state?.cards)
+              && persisted.state.cards.some((card) => card.cardId === sourceKey && card.status === "active");
+          } catch {
+            return false;
+          }
+        }, createdSourceKey, { timeout: 10_000 }).then(() => true).catch(() => false);
+      }
+      await page.locator("[data-create-card-preview-state]").waitFor({ state: "hidden", timeout: 5_000 }).catch(() => undefined);
+    }
+    if (sheetOpened && await customSheet.isVisible().catch(() => false)) {
+      await customSheet.waitFor({ state: "visible", timeout: 10_000 });
+      const closeButton = customSheet.locator("button[data-mobile-back-close]").first();
+      await waitForStableVisibleTouchTarget(closeButton);
+      const closeBox = await closeButton.boundingBox();
+      if (closeBox) {
+        closeTouchPoint = await dispatchAndroidTouchTap(
+          page,
+          closeBox.x + closeBox.width / 2,
+          closeBox.y + closeBox.height / 2,
+        );
+        sheetClosedByTouch = await customSheet.waitFor({ state: "hidden", timeout: 10_000 }).then(() => true).catch(() => false);
+      }
+    }
+    await page.screenshot({ path: screenshotPath, fullPage: false });
+    report = {
+      mode: "android-webview-local-vite-with-synthetic-auth-and-mocked-backend",
+      focusedSurface: requestedSurfaceTest,
+      classification: "isolated custom card generation/add with Android touches/keyboard and mocked API; synthetic inventory only",
+      interactionMethod: "ADB InputManager taps, ADB text input, and Android Back key; DOM used only to locate controls and observe state",
+      route: await page.evaluate(() => `${location.pathname}${location.search}`),
+      landingVisible,
+      authenticatedAccountMenuVisible,
+      openTouchPoint,
+      sheetOpened,
+      inputVisible,
+      inputTouchPoint,
+      inputFocused: Boolean(inputVisible && await termInput.evaluate((element) => document.activeElement === element).catch(() => false)),
+      typedValue,
+      inputValueMatched,
+      keyboardBackDismissed,
+      generateTouchPoint,
+      generationStatus,
+      generationRequest: customCardGenerationRequest ? {
+        term: customCardGenerationRequest.term,
+        targetLanguage: customCardGenerationRequest.targetLanguage,
+        direction: customCardGenerationRequest.direction,
+      } : null,
+      generationRequestMatched,
+      generatedPreviewVisible,
+      createTouchPoint,
+      customCreateStatus,
+      customCreateRequestObserved,
+      createdSourceKey,
+      serverInventoryUpdated,
+      localInventoryUpdated,
+      closeTouchPoint,
+      sheetClosedByTouch,
+      pageErrors,
+      screenshotPath: path.relative(root, screenshotPath),
+      pass: landingVisible && authenticatedAccountMenuVisible && sheetOpened && inputVisible
+        && inputValueMatched && typedValue === typedTerm && keyboardBackDismissed && Boolean(generateTouchPoint)
+        && generationStatus === 200 && generationRequestMatched && generatedPreviewVisible && Boolean(createTouchPoint)
+        && customCreateStatus === 200 && customCreateRequestObserved && serverInventoryUpdated && localInventoryUpdated
+        && sheetClosedByTouch && pageErrors.length === 0,
+    };
+  } else if (requestedSurfaceTest === "card-group-add-touch") {
+    const groupsTrigger = page.locator('[data-tutorial-target="landing-card-groups"]');
+    await groupsTrigger.waitFor({ state: "visible", timeout: 20_000 });
+    const triggerBox = await groupsTrigger.boundingBox();
+    if (!triggerBox) throw new Error("Card-groups trigger has no visible Android touch target.");
+    const openTouchPoint = await dispatchAndroidTouchTap(
+      page,
+      triggerBox.x + triggerBox.width / 2,
+      triggerBox.y + triggerBox.height / 2,
+    );
+    const groupsSheet = page.locator('[data-mobile-bottom-sheet][data-tutorial-layer="card-groups"]');
+    const sheetOpened = await groupsSheet.waitFor({ state: "visible", timeout: 10_000 }).then(() => true).catch(() => false);
+    const firstGroup = groupsSheet.locator("article").first();
+    const expandButton = firstGroup.locator("button[aria-expanded]").first();
+    const groupVisible = sheetOpened && await firstGroup.waitFor({ state: "visible", timeout: 10_000 }).then(() => true).catch(() => false);
+    let groupExpanded = false;
+    let expandTouchPoint = null;
+    let addCardTouchPoint = null;
+    let addCardButtonHitTest = null;
+    let batchResponseStatus = null;
+    let batchMutationObserved = false;
+    let localCardPersisted = false;
+    let addedSourceKey = null;
+    let closeTouchPoint = null;
+    let sheetClosedByTouch = false;
+    if (groupVisible) {
+      const expandedBefore = await expandButton.getAttribute("aria-expanded") === "true";
+      if (!expandedBefore) {
+        const expandBox = await expandButton.boundingBox();
+        if (!expandBox) throw new Error("First card group has no visible Android expand button.");
+        expandTouchPoint = await dispatchAndroidTouchTap(
+          page,
+          expandBox.x + expandBox.width / 2,
+          expandBox.y + expandBox.height / 2,
+        );
+        groupExpanded = await page.waitForFunction(() => document.querySelector('[data-tutorial-layer="card-groups"] article button[aria-expanded="true"]') !== null,
+          undefined, { timeout: 10_000 }).then(() => true).catch(() => false);
+      } else {
+        groupExpanded = true;
+      }
+      const addCardButton = firstGroup.locator('button[aria-label$="Add to cards"]').first();
+      const addButtonVisible = groupExpanded && await addCardButton.waitFor({ state: "visible", timeout: 10_000 }).then(() => true).catch(() => false);
+      if (addButtonVisible) {
+        addCardButtonHitTest = await addCardButton.evaluate((element) => {
+          const rect = element.getBoundingClientRect();
+          const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+          window.__foxiesDeckGroupAddTouchTrace = [];
+          for (const type of ["pointerdown", "pointerup", "click"]) {
+            element.addEventListener(type, () => window.__foxiesDeckGroupAddTouchTrace.push(type), { capture: true });
+          }
+          return {
+            rect: rect.toJSON(),
+            hitTag: hit?.tagName ?? null,
+            hitIsAddButton: hit === element || Boolean(hit?.closest('button[aria-label$="Add to cards"]') === element),
+          };
+        });
+        const addResponse = page.waitForResponse((response) => {
+          const url = new URL(response.url());
+          return url.origin === appOrigin
+            && url.pathname === "/api/mobile/v1/mutate"
+            && response.request().method() === "POST";
+        }, { timeout: 20_000 });
+        const addBox = await addCardButton.boundingBox();
+        if (!addBox) throw new Error("Expanded group card has no touch bounds.");
+        addCardTouchPoint = await dispatchAndroidTouchTap(
+          page,
+          addBox.x + addBox.width / 2,
+          addBox.y + addBox.height / 2,
+        );
+        const response = await addResponse;
+        batchResponseStatus = response.status();
+        const request = response.request().postDataJSON();
+        addedSourceKey = Array.isArray(request.sourceKeys) ? request.sourceKeys[0] ?? null : null;
+        const addTrace = await page.evaluate(() => window.__foxiesDeckGroupAddTouchTrace ?? []);
+        batchMutationObserved = request.operation === "add_cards"
+          && inventoryBatchMutation?.operation === "add_cards"
+          && Array.isArray(inventoryBatchMutation.sourceKeys)
+          && inventoryBatchMutation.sourceKeys.length === 1
+          && typeof addedSourceKey === "string"
+          && addTrace.includes("pointerdown")
+          && addTrace.includes("pointerup")
+          && addTrace.includes("click");
+        if (batchMutationObserved) {
+          localCardPersisted = await page.waitForFunction((sourceKey) => {
+            try {
+              const persisted = JSON.parse(localStorage.getItem("foxiesdeck:v3") ?? "null");
+              return Array.isArray(persisted?.state?.cards)
+                && persisted.state.cards.some((card) => card.cardId === sourceKey && card.status === "active");
+            } catch {
+              return false;
+            }
+          }, addedSourceKey, { timeout: 10_000 }).then(() => true).catch(() => false);
+        }
+      }
+    }
+    const closeButton = groupsSheet.locator("button[data-mobile-back-close]").first();
+    if (sheetOpened && await closeButton.isVisible().catch(() => false)) {
+      await waitForStableVisibleTouchTarget(closeButton);
+      const closeBox = await closeButton.boundingBox();
+      if (closeBox) {
+        closeTouchPoint = await dispatchAndroidTouchTap(
+          page,
+          closeBox.x + closeBox.width / 2,
+          closeBox.y + closeBox.height / 2,
+        );
+        sheetClosedByTouch = await groupsSheet.waitFor({ state: "hidden", timeout: 10_000 }).then(() => true).catch(() => false);
+      }
+    }
+    await page.screenshot({ path: screenshotPath, fullPage: false });
+    report = {
+      mode: "android-webview-local-vite-with-synthetic-auth-and-mocked-backend",
+      focusedSurface: requestedSurfaceTest,
+      classification: "isolated card group expand and single-card batch-add with synthetic user and mocked API; no live persistence or visual parity",
+      interactionMethod: "adb shell input tap through Android InputManager; DOM used only to locate controls and observe state",
+      route: await page.evaluate(() => `${location.pathname}${location.search}`),
+      landingVisible,
+      authenticatedAccountMenuVisible,
+      openTouchPoint,
+      sheetOpened,
+      groupVisible,
+      expandTouchPoint,
+      groupExpanded,
+      addCardButtonHitTest,
+      addCardTouchPoint,
+      batchResponseStatus,
+      batchMutationObserved,
+      addedSourceKey,
+      localCardPersisted,
+      closeTouchPoint,
+      sheetClosedByTouch,
+      pageErrors,
+      screenshotPath: path.relative(root, screenshotPath),
+      pass: landingVisible && authenticatedAccountMenuVisible && sheetOpened && groupVisible && groupExpanded
+        && batchResponseStatus === 200 && batchMutationObserved && localCardPersisted
+        && sheetClosedByTouch && pageErrors.length === 0,
     };
   } else if (requestedSurfaceTest === "card-center-touch") {
     const cardCenterToggle = page.locator('[data-tutorial-target="landing-card-center"]');
