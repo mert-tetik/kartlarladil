@@ -209,7 +209,15 @@ describe("reproducible Android Firebase bootstrap", () => {
     expect(bridgeSetupSource).toContain("WebViewCompat.addWebMessageListener(");
     expect(bridgeSetupSource.slice(0, legacyBridgeBranch)).not.toContain("addJavascriptInterface(");
     expect(bridgeSetupSource.slice(legacyBridgeBranch)).toContain("addJavascriptInterface(");
-    expect(launcherActivitySource).toContain("if (vitePocMode) return false;");
+    const nativeEntrySurfaceMatch = launcherActivitySource.match(
+      /private void showNativeEntrySurface\(WebView sharedWebView\)\s*\{([\s\S]*?)\n    \}/u,
+    );
+    expect(nativeEntrySurfaceMatch?.[1]).toBeDefined();
+    expect(nativeEntrySurfaceMatch?.[1]).not.toMatch(/new\s+NativeEntryView\s*\(/u);
+    expect(nativeEntrySurfaceMatch?.[1]).not.toMatch(/\.addView\s*\(/u);
+    expect(launcherActivitySource).toMatch(/private boolean isNativeEntryEnabled\(\)\s*\{\s*\/\/[\s\S]*?\breturn false;\s*\}/u);
+    expect(launcherActivitySource).not.toContain("native_entry_enabled");
+    expect(launcherActivitySource).not.toContain("FOXIESDECK_NATIVE_ENTRY_ENABLED");
     expect(launcherActivitySource).toContain("dispatchViteNativeCapability");
     expect(launcherActivitySource).toContain("FoxiesDeckNativeApp");
     expect(launcherActivitySource).toContain("showViteBridgeCompatibilityError");
