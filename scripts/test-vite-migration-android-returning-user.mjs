@@ -2096,6 +2096,14 @@ try {
     let selectedCardText = null;
     let mutatedSourceKey = null;
     let mutationRequest = null;
+    let skipGesture = null;
+    let skipTrace = [];
+    let skipCardReady = false;
+    let skipProducedNoMutation = false;
+    let skipLeftTierHistoryUnchanged = false;
+    let skippedCardText = null;
+    let skipMutationCountBefore = null;
+    let skipMutationCountAfter = null;
     let overlayClosedByTouch = false;
     let closeTouchPoint = null;
     if (cardReady) {
@@ -2148,6 +2156,57 @@ try {
           .then(() => true)
           .catch(() => false);
       }
+      if (mutationObserved && persistedLocally && tierBehaviorRecorded) {
+        skipCardReady = await page.waitForFunction((previousCardText) => {
+          const layer = document.querySelector('[data-tutorial-layer="draw-cards"]');
+          const card = layer?.querySelector("[data-card-swipe-card]");
+          return layer?.getAttribute("data-card-swipe-phase") === "open"
+            && layer.getAttribute("data-card-swipe-incoming-state") === "idle"
+            && card !== null
+            && !card.classList.contains("pointer-events-none")
+            && (card.textContent ?? "").slice(0, 120) !== previousCardText;
+        }, selectedCardText, { timeout: 15_000 }).then(() => true).catch(() => false);
+        if (skipCardReady) {
+          const nextCard = swipeLayer.locator("[data-card-swipe-card]");
+          const nextCardBox = await nextCard.boundingBox();
+          if (!nextCardBox) throw new Error("Next card after the accepted swipe has no touch bounds.");
+          skippedCardText = (await nextCard.innerText()).slice(0, 120);
+          const skipStartX = nextCardBox.x + nextCardBox.width / 2;
+          const skipStartY = nextCardBox.y + nextCardBox.height / 2;
+          const skipEndX = Math.max(10, skipStartX - 180);
+          if (skipStartX - skipEndX < 112) throw new Error(`The Android viewport cannot fit the minimum left-swipe distance: ${JSON.stringify({ skipStartX, skipEndX })}`);
+          skipMutationCountBefore = apiResponses.filter((item) => item.method === "POST" && item.path === "/api/mobile/v1/mutate").length;
+          const tierHistoryBeforeSkip = await page.evaluate(({ ownerId, languageCode }) => {
+            try {
+              const key = `foxiesdeck:card-swipe-tier-behavior:v1:${encodeURIComponent(ownerId)}:${languageCode}`;
+              return JSON.parse(localStorage.getItem(key) ?? "null")?.recentAddedTiers ?? null;
+            } catch {
+              return null;
+            }
+          }, { ownerId: userId, languageCode: profile.preferredLanguageCode });
+          await nextCard.evaluate((element) => {
+            window.__foxiesDeckSwipeTouchTrace = [];
+            for (const type of ["pointerdown", "pointermove", "pointerup", "pointercancel"]) {
+              element.addEventListener(type, () => window.__foxiesDeckSwipeTouchTrace.push(type), { capture: true });
+            }
+          });
+          skipGesture = await dispatchAndroidTouchSwipe(page, skipStartX, skipStartY, skipEndX, skipStartY, 450);
+          skipTrace = await page.evaluate(() => window.__foxiesDeckSwipeTouchTrace ?? []);
+          await page.waitForTimeout(1_250);
+          skipMutationCountAfter = apiResponses.filter((item) => item.method === "POST" && item.path === "/api/mobile/v1/mutate").length;
+          const tierHistoryAfterSkip = await page.evaluate(({ ownerId, languageCode }) => {
+            try {
+              const key = `foxiesdeck:card-swipe-tier-behavior:v1:${encodeURIComponent(ownerId)}:${languageCode}`;
+              return JSON.parse(localStorage.getItem(key) ?? "null")?.recentAddedTiers ?? null;
+            } catch {
+              return null;
+            }
+          }, { ownerId: userId, languageCode: profile.preferredLanguageCode });
+          skipProducedNoMutation = skipMutationCountBefore === skipMutationCountAfter;
+          skipLeftTierHistoryUnchanged = Array.isArray(tierHistoryBeforeSkip)
+            && JSON.stringify(tierHistoryBeforeSkip) === JSON.stringify(tierHistoryAfterSkip);
+        }
+      }
     }
     const closeButton = swipeLayer.locator("button[data-mobile-back-close]");
     if (overlayOpened && await closeButton.isVisible().catch(() => false)) {
@@ -2164,7 +2223,7 @@ try {
     report = {
       mode: "android-webview-local-vite-with-synthetic-auth-and-mocked-backend",
       focusedSurface: requestedSurfaceTest,
-      classification: "isolated real Android right-swipe/add mutation and user-language tier-history probe; no live backend or visual parity",
+      classification: "isolated real Android right-add/left-skip swipe, mocked mutation, local inventory, and tier-history probe; no live backend or visual parity",
       interactionMethod: "adb shell input swipe through Android InputManager; DOM used only to locate the card and observe state",
       route: await page.evaluate(() => `${location.pathname}${location.search}`),
       viewport: await page.evaluate(() => ({ width: innerWidth, height: innerHeight, devicePixelRatio })),
@@ -2183,12 +2242,22 @@ try {
       mutationRequest: mutationRequest ? { operation: mutationRequest.operation, sourceKey: mutationRequest.sourceKey } : null,
       persistedLocally,
       tierBehaviorRecorded,
+      skipCardReady,
+      skippedCardText,
+      skipGesture,
+      skipTrace,
+      skipMutationCountBefore,
+      skipMutationCountAfter,
+      skipProducedNoMutation,
+      skipLeftTierHistoryUnchanged,
       closeTouchPoint,
       overlayClosedByTouch,
       pageErrors,
       pass: landingVisible && authenticatedAccountMenuVisible && overlayOpened && cardReady
         && swipeTrace.includes("pointerdown") && swipeTrace.includes("pointermove") && swipeTrace.includes("pointerup")
         && mutationObserved && mutationStatus === 200 && persistedLocally && tierBehaviorRecorded
+        && skipCardReady && skipTrace.includes("pointerdown") && skipTrace.includes("pointermove") && skipTrace.includes("pointerup")
+        && skipProducedNoMutation && skipLeftTierHistoryUnchanged
         && overlayClosedByTouch && pageErrors.length === 0,
     };
   } else if (requestedSurfaceTest === "card-center-touch") {
