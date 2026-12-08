@@ -78,6 +78,19 @@ export interface QuizPoolCandidateDiagnostics {
   mode: PracticeMode;
 }
 
+export interface QuizPoolPerformanceDiagnostics {
+  candidateSelectionMs: number;
+  questionConstructionMs: number;
+  bonusConstructionMs: number;
+  progressDispatchMs: number;
+  eventLoopYieldMs: number;
+  poolTotalMs: number;
+  firstQuestionBuildMs: number | null;
+  firstQuestionType: string | null;
+  candidateCount: number;
+  builtQuestionCount: number;
+}
+
 const BONUS_QUESTION_KINDS: readonly BonusQuestionKind[] = [
   "matching",
   "sentence-order",
@@ -169,7 +182,19 @@ export async function buildQuizPool(
   onProgress?: (update: QuizPoolProgressUpdate) => void,
   onDiagnostics?: (diagnostics: QuizPoolCandidateDiagnostics) => void,
   workerCatalog?: VocabularyCard[],
+  onPerformanceDiagnostics?: (diagnostics: QuizPoolPerformanceDiagnostics) => void,
 ): Promise<PreparedQuizPool> {
+  const profilingEnabled = Boolean(onPerformanceDiagnostics);
+  const now = () => profilingEnabled ? performance.now() : 0;
+  const poolStartedAt = now();
+  let candidateSelectionMs = 0;
+  let questionConstructionMs = 0;
+  let bonusConstructionMs = 0;
+  let progressDispatchMs = 0;
+  let eventLoopYieldMs = 0;
+  let firstQuestionBuildMs: number | null = null;
+  let firstQuestionType: string | null = null;
+  let builtQuestionCount = 0;
   const {
     key,
     seed,
@@ -247,6 +272,7 @@ export async function buildQuizPool(
     inputLanguage: language,
     mode,
   });
+  if (profilingEnabled) candidateSelectionMs = now() - poolStartedAt;
   const orderedCandidates = moveLearningQuestionsToEnd(candidates);
   const bonusInventoryCards = joined.filter(({ inventory, card }) =>
     card.language === language && (mode !== "learned" || isLearnedCardDue(
@@ -269,6 +295,7 @@ export async function buildQuizPool(
   const emitProgress = (includeMetadata: boolean) => {
     if (!onProgress) return;
 
+    const dispatchStartedAt = now();
     const update: QuizPoolProgressUpdate = {
       totalCandidateCount: candidates.length,
       regularItems: pendingRegularItems,
@@ -279,6 +306,7 @@ export async function buildQuizPool(
     pendingRegularItems = [];
     pendingBonusPlans = [];
     metadataSent = true;
+    if (profilingEnabled) progressDispatchMs += now() - dispatchStartedAt;
   };
 
   emitProgress(true);
@@ -288,6 +316,7 @@ export async function buildQuizPool(
     const { card, inventoryCard, willLearn } = candidate;
     const answerLocale = getStudyLocale(card.language, locale);
     let built: QuizItem | null = null;
+    const questionStartedAt = now();
 
     if (normalQuestionType) {
       switch (normalQuestionType) {
@@ -354,11 +383,18 @@ export async function buildQuizPool(
         built = { card, inventoryCard, questionType: "choice", question: buildQuizQuestion(card, catalogCards, answerLocale), willLearn: false };
       }
     }
+    if (profilingEnabled) questionConstructionMs += now() - questionStartedAt;
     if (built) {
+      if (firstQuestionBuildMs === null && profilingEnabled) {
+        firstQuestionBuildMs = now() - poolStartedAt;
+        firstQuestionType = built.questionType;
+      }
+      builtQuestionCount += 1;
       const index = regularItems.length;
       regularItems.push(built);
       pendingRegularItems.push(built);
 
+      const bonusStartedAt = now();
       const preferredKind = getBonusKind(usedNonMatchingBonusKinds);
       const candidateKinds = [
         preferredKind,
@@ -389,17 +425,38 @@ export async function buildQuizPool(
       const bonusPlan = { index, kind: selectedKind, fallback: selectedFallback, selectedForMaxDeck };
       bonusPlans.push(bonusPlan);
       pendingBonusPlans.push(bonusPlan);
+      if (profilingEnabled) bonusConstructionMs += now() - bonusStartedAt;
 
       if (pendingRegularItems.length >= QUIZ_POOL_PROGRESS_BATCH_SIZE) {
         emitProgress(false);
       }
     }
+    const yieldStartedAt = now();
     await yieldToEventLoop();
+    if (profilingEnabled) eventLoopYieldMs += now() - yieldStartedAt;
   }
 
   if (!metadataSent || pendingRegularItems.length > 0) emitProgress(false);
 
   if (shouldCancel()) throw new DOMException("Quiz preparation cancelled", "AbortError");
+  if (onPerformanceDiagnostics) {
+    try {
+      onPerformanceDiagnostics({
+        candidateSelectionMs,
+        questionConstructionMs,
+        bonusConstructionMs,
+        progressDispatchMs,
+        eventLoopYieldMs,
+        poolTotalMs: now() - poolStartedAt,
+        firstQuestionBuildMs,
+        firstQuestionType,
+        candidateCount: candidates.length,
+        builtQuestionCount,
+      });
+    } catch {
+      // Optional profiling must never fail quiz preparation.
+    }
+  }
   return {
     key,
     regularItems,

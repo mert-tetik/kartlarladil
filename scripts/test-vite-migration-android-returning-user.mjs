@@ -24,6 +24,7 @@ const supportedFocusedSurfaceTests = new Set([
   "landing-language-selection-touch",
   "account-menu-touch",
   "draw-overlay-touch",
+  "quiz-worker-timing",
   "card-swipe-add-touch",
   "card-group-add-touch",
   "card-podium-touch",
@@ -506,7 +507,9 @@ try {
       correctCount: 0,
       addedAt: new Date(Date.now() - index * 1_000).toISOString(),
     }))
-    : [];
+    : requestedSurfaceTest === "quiz-worker-timing"
+      ? [{ cardId: "de:A1:word:apple:noun", status: "active", correctCount: 0, addedAt: new Date().toISOString() }]
+      : [];
   let syntheticAttempts = [];
   let inventoryAddMutation = null;
   let inventoryBatchMutation = null;
@@ -1076,6 +1079,7 @@ try {
           candidateDiagnostics: data?.candidateDiagnostics ?? null,
           poolComplete: data?.poolComplete === true,
           poolBuildMs: Number.isFinite(data?.poolBuildMs) ? Math.round(data.poolBuildMs) : null,
+          poolStages: data?.poolStages && typeof data.poolStages === "object" ? data.poolStages : null,
           firstQuestionBuildMs: Number.isFinite(data?.firstQuestionBuildMs)
             ? Math.round(data.firstQuestionBuildMs)
             : null,
@@ -1270,10 +1274,159 @@ try {
         && landingReadinessTrace.dashboard?.rect?.width > 0
         && pageErrors.length === 0),
     };
+  } else if (requestedSurfaceTest === "quiz-worker-timing") {
+    const quizStartedAt = await page.evaluate(() => performance.now());
+    const touchTrace = [];
+    let presentationSelectionVisible = false;
+    let countSelectionVisible = false;
+    let countOptionsReady = false;
+    let firstQuestionVisible = false;
+    let questionVisibleAtMs = null;
+    let diagnosticFailure = null;
+
+    const tapControl = async (locator, label) => {
+      await locator.waitFor({ state: "visible", timeout: 20_000 });
+      const hit = await locator.evaluate((element) => {
+        const rect = element.getBoundingClientRect();
+        const x = rect.left + rect.width / 2;
+        const y = rect.top + rect.height / 2;
+        const target = document.elementFromPoint(x, y);
+        return { centerHit: target === element || Boolean(target && element.contains(target)), x, y };
+      });
+      if (!hit.centerHit) throw new Error(`${label}_center_hit_test_failed`);
+      const touch = await dispatchAndroidTouchTap(page, hit.x, hit.y);
+      touchTrace.push({ label, hitTest: hit, touch });
+    };
+
+    try {
+      const startLearning = page.locator('[data-tutorial-target="start-learning"]');
+      await page.waitForFunction(() => {
+        const button = document.querySelector('[data-tutorial-target="start-learning"]');
+        return Boolean(button && !button.hasAttribute("disabled"));
+      }, undefined, { timeout: 30_000 });
+      await tapControl(startLearning, "start-learning");
+
+      presentationSelectionVisible = await page.locator("[data-quiz-presentation-selection]")
+        .waitFor({ state: "visible", timeout: 30_000 }).then(() => true).catch(() => false);
+      if (!presentationSelectionVisible) throw new Error("quiz_presentation_not_visible");
+      await tapControl(page.locator('[data-quiz-presentation="classic"]'), "classic-presentation");
+
+      countSelectionVisible = await page.locator("[data-quiz-count-selection]")
+        .waitFor({ state: "visible", timeout: 20_000 }).then(() => true).catch(() => false);
+      if (!countSelectionVisible) throw new Error("quiz_count_selection_not_visible");
+
+      const firstCountOption = page.locator("[data-quiz-count-options] button").first();
+      const countDeadline = Date.now() + 90_000;
+      while (Date.now() < countDeadline) {
+        if (await firstCountOption.isVisible().catch(() => false)
+          && await firstCountOption.isEnabled().catch(() => false)) {
+          countOptionsReady = true;
+          break;
+        }
+        await page.waitForTimeout(250);
+      }
+      if (!countOptionsReady) throw new Error("quiz_count_options_not_ready_before_deadline");
+      await tapControl(firstCountOption, "one-question-session");
+
+      const question = page.locator("[data-quiz-question-content]:visible").first();
+      firstQuestionVisible = await question.waitFor({ state: "visible", timeout: 90_000 })
+        .then(() => true).catch(() => false);
+      if (firstQuestionVisible) {
+        questionVisibleAtMs = await page.evaluate((startedAt) => performance.now() - startedAt, quizStartedAt);
+        await page.screenshot({ path: screenshotPath, fullPage: false });
+      }
+      await page.waitForFunction(() => (window.__foxiesDeckAndroidQuizWorkers ?? [])
+        .some((worker) => worker.messages.some((message) => message.poolComplete || message.error)),
+      undefined, { timeout: 45_000 }).catch(() => undefined);
+    } catch (error) {
+      diagnosticFailure = error instanceof Error ? error.message : String(error);
+    }
+
+    const quizTrace = await page.evaluate((startedAt) => {
+      const workers = window.__foxiesDeckAndroidQuizWorkers ?? [];
+      const resources = performance.getEntriesByType("resource")
+        .map((entry) => {
+          const url = new URL(entry.name, location.href);
+          return {
+            path: url.pathname,
+            startMs: Math.round(entry.startTime - startedAt),
+            durationMs: Math.round(entry.duration),
+            responseStartMs: Math.round(entry.responseStart),
+            responseEndMs: Math.round(entry.responseEnd),
+            transferSize: entry.transferSize,
+            encodedBodySize: entry.encodedBodySize,
+            initiatorType: entry.initiatorType,
+          };
+        })
+        .filter((entry) => entry.path.includes("/_vite-poc/assets/")
+          && /quiz|worker|catalog|definition|translation|example/i.test(entry.path));
+      const visibleQuestion = Array.from(document.querySelectorAll("[data-quiz-question-content]"))
+        .find((element) => element.getClientRects().length > 0);
+      return {
+        route: `${location.pathname}${location.search}`,
+        elapsedDocumentMs: Math.round(performance.now() - startedAt),
+        workers: workers.map((worker) => ({
+          script: worker.script,
+          createdAtMs: Math.round(worker.createdAt - startedAt),
+          messages: worker.messages,
+          errors: worker.errors,
+        })),
+        resources,
+        longTasks: (window.__foxiesDeckAndroidQuizLongTasks ?? [])
+          .filter((entry) => entry.startTime >= startedAt)
+          .map((entry) => ({ startOffsetMs: Math.round(entry.startTime - startedAt), durationMs: Math.round(entry.duration) })),
+        visibleQuestionType: visibleQuestion?.getAttribute("data-quiz-question-content") ?? null,
+      };
+    }, quizStartedAt);
+    const profiledWorker = quizTrace.workers.find((worker) =>
+      worker.messages.some((message) => message.catalogReady || message.poolStages),
+    );
+    const workerMessages = profiledWorker?.messages ?? [];
+    const catalogReady = workerMessages.find((message) => message.catalogReady) ?? null;
+    const poolComplete = workerMessages.find((message) => message.poolComplete) ?? null;
+    report = {
+      mode: "android-webview-local-vite-with-synthetic-auth-and-mocked-backend",
+      focusedSurface: requestedSurfaceTest,
+      classification: "quiz-worker diagnostic only; does not count as full quiz acceptance or explain a separate Android ANR",
+      interactionMethod: "ADB InputManager taps; DOM used only to locate controls and read hit tests/telemetry",
+      presentationSelectionVisible,
+      countSelectionVisible,
+      countOptionsReady,
+      firstQuestionVisible,
+      questionVisibleAtMs,
+      touchTrace,
+      diagnosticFailure,
+      profileInstrumentationPresent: Boolean(catalogReady && poolComplete?.poolStages),
+      catalog: catalogReady ? {
+        workerElapsedMs: catalogReady.elapsedMs,
+        totalLoadMs: catalogReady.catalogLoadMs,
+        cardCount: catalogReady.catalogCardCount,
+        contentLength: catalogReady.catalogContentLength,
+        manifestContentLength: catalogReady.catalogManifestContentLength,
+        assets: catalogReady.catalogAssets,
+      } : null,
+      pool: poolComplete ? {
+        workerElapsedMs: poolComplete.elapsedMs,
+        reportedTotalMs: poolComplete.poolBuildMs,
+        firstQuestionBuildMs: poolComplete.firstQuestionBuildMs,
+        firstQuestionType: poolComplete.firstQuestionType,
+        totalCandidates: poolComplete.totalCandidates,
+        stages: poolComplete.poolStages,
+      } : null,
+      quizTrace,
+      apiResponses,
+      failedRequests,
+      pageErrors,
+      browserConsoleErrors,
+      screenshotPath: firstQuestionVisible ? path.relative(root, screenshotPath) : null,
+      pass: Boolean(presentationSelectionVisible && countSelectionVisible && countOptionsReady
+        && firstQuestionVisible && catalogReady && poolComplete?.poolStages && !pageErrors.length),
+    };
   } else {
   const accountButton = page.locator('button[aria-haspopup="menu"]');
   const skipAccountMenuSetup = [
     "account-menu-touch",
+    "quiz-worker-timing",
     "missions-panel-touch",
     "pricing-details-touch",
     "theme-picker-touch",

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { VOCABULARY_CARDS } from "@/data/cards";
-import { buildQuizPool } from "@/features/quiz/quiz-pool-engine";
+import { buildQuizPool, type QuizPoolPerformanceDiagnostics } from "@/features/quiz/quiz-pool-engine";
 import { buildPreparedQuizDeck } from "@/features/quiz/quiz-pool-deck";
 import type { QuizPoolProgressUpdate } from "@/features/quiz/quiz-pool-types";
 
@@ -99,6 +99,41 @@ describe("buildQuizPool", () => {
       id: workerCard.id,
       term: "Worker-Katalogtest",
     });
+  });
+
+  it("reports opt-in pool-stage timings without changing the prepared question", async () => {
+    const card = VOCABULARY_CARDS.find((item) => item.language === "de")!;
+    let performanceDiagnostics: QuizPoolPerformanceDiagnostics | undefined;
+    const pool = await buildQuizPool({
+      key: "pool-performance-diagnostics",
+      seed: "pool-performance-diagnostics",
+      cards: [{ cardId: card.id, status: "active", correctCount: 0, addedAt: "2026-01-01T00:00:00.000Z" }],
+      customCards: [],
+      language: "de",
+      mode: "active",
+      locale: "en",
+      normalQuestionType: "text",
+      bonusAfterEachNormalQuestion: false,
+    }, undefined, undefined, undefined, [card], (diagnostics) => {
+      performanceDiagnostics = diagnostics;
+    });
+
+    expect(performanceDiagnostics).toMatchObject({
+      firstQuestionType: "text",
+      candidateCount: 1,
+      builtQuestionCount: 1,
+    });
+    expect(performanceDiagnostics?.firstQuestionBuildMs).not.toBeNull();
+    expect(performanceDiagnostics?.poolTotalMs).toBeGreaterThanOrEqual(
+      performanceDiagnostics?.firstQuestionBuildMs ?? Number.POSITIVE_INFINITY,
+    );
+    expect(performanceDiagnostics?.candidateSelectionMs).toBeGreaterThanOrEqual(0);
+    expect(performanceDiagnostics?.questionConstructionMs).toBeGreaterThanOrEqual(0);
+    expect(performanceDiagnostics?.bonusConstructionMs).toBeGreaterThanOrEqual(0);
+    expect(performanceDiagnostics?.progressDispatchMs).toBeGreaterThanOrEqual(0);
+    expect(performanceDiagnostics?.eventLoopYieldMs).toBeGreaterThanOrEqual(0);
+    expect(pool.regularItems).toHaveLength(1);
+    expect(pool.regularItems[0]).toMatchObject({ card: { id: card.id }, questionType: "text" });
   });
 
   it("does not force a first active card to become learned for a new learner", async () => {

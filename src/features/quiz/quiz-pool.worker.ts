@@ -1,6 +1,6 @@
 /// <reference lib="webworker" />
 
-import { buildQuizPool } from "@/features/quiz/quiz-pool-engine";
+import { buildQuizPool, type QuizPoolPerformanceDiagnostics } from "@/features/quiz/quiz-pool-engine";
 import type { QuizPoolWorkerRequest, QuizPoolWorkerResponse } from "@/features/quiz/quiz-pool-worker-protocol";
 import { LANGUAGE_CODES } from "@/data/languages";
 import { getStudyLocale } from "@/features/cards/card-localization";
@@ -243,6 +243,7 @@ workerScope.onmessage = async (event: MessageEvent<QuizPoolWorkerRequest>) => {
     const poolStartedAt = performance.now();
     let firstQuestionBuildMs: number | null = null;
     let firstQuestionType: string | null = null;
+    let poolStages: QuizPoolPerformanceDiagnostics | null = null;
     let totalCandidateCount: number | null = null;
     await buildQuizPool(
       { ...request.input, key: "worker-result" },
@@ -262,6 +263,11 @@ workerScope.onmessage = async (event: MessageEvent<QuizPoolWorkerRequest>) => {
         }
       },
       VOCABULARY_CARDS,
+      isQuizWorkerProfilingEnabled ? (diagnostics) => {
+        poolStages = diagnostics;
+        firstQuestionBuildMs = diagnostics.firstQuestionBuildMs;
+        firstQuestionType = diagnostics.firstQuestionType;
+      } : undefined,
     );
     if (isQuizWorkerProfilingEnabled) {
       workerScope.postMessage({
@@ -271,6 +277,7 @@ workerScope.onmessage = async (event: MessageEvent<QuizPoolWorkerRequest>) => {
         firstQuestionBuildMs,
         firstQuestionType,
         totalCandidateCount,
+        poolStages,
       });
     }
     const response: QuizPoolWorkerResponse = { id: request.id, complete: true };
