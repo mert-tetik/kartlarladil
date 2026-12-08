@@ -4668,6 +4668,45 @@ try {
           authGatewayCount: document.querySelectorAll("[data-mobile-auth-gateway]").length,
         };
       })(),
+      askComposerLayout: requestedSurfaceTest === "ask-chat-touch" ? (() => {
+        const describe = (element) => {
+          const rect = element.getBoundingClientRect();
+          const style = getComputedStyle(element);
+          return {
+            tagName: element.tagName,
+            className: typeof element.className === "string" ? element.className : "",
+            display: style.display,
+            visibility: style.visibility,
+            opacity: style.opacity,
+            rect: rect.toJSON(),
+            clientRects: Array.from(element.getClientRects(), (item) => item.toJSON()),
+          };
+        };
+        const composers = Array.from(document.querySelectorAll('[data-chat-composer="bottom"]'));
+        const textareas = Array.from(document.querySelectorAll('[data-chat-composer="bottom"] textarea'));
+        const textarea = textareas[0] ?? null;
+        const rect = textarea?.getBoundingClientRect();
+        const hit = rect && rect.width > 0 && rect.height > 0
+          ? document.elementFromPoint(rect.left + Math.min(90, rect.width / 2), rect.top + rect.height / 2)
+          : null;
+        return {
+          viewport: { innerWidth: window.innerWidth, innerHeight: window.innerHeight, scrollX, scrollY },
+          visualViewport: window.visualViewport ? {
+            width: window.visualViewport.width,
+            height: window.visualViewport.height,
+            offsetLeft: window.visualViewport.offsetLeft,
+            offsetTop: window.visualViewport.offsetTop,
+            pageLeft: window.visualViewport.pageLeft,
+            pageTop: window.visualViewport.pageTop,
+            scale: window.visualViewport.scale,
+          } : null,
+          documentWidth: document.documentElement.scrollWidth,
+          composerCount: composers.length,
+          textareas: textareas.map(describe),
+          composers: composers.map(describe),
+          hitTarget: hit ? describe(hit) : null,
+        };
+      })() : null,
       networkEstimate: (() => {
         const connection = navigator.connection ?? navigator.mozConnection ?? navigator.webkitConnection;
         return {
