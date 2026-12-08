@@ -407,6 +407,7 @@ const apiResponses = [];
 let profileRequestMocked = false;
 let profilePictureUpdateRequest = null;
 const profilePreferenceUpdateRequests = [];
+const themeUpdateRequests = [];
 let missionClaimRequest = null;
 let missionClaimResult = null;
 
@@ -824,15 +825,19 @@ try {
         }
       } else if (url.pathname === "/api/mobile/v1/profile" && route.request().method() === "POST") {
         const preference = route.request().postDataJSON();
-        if (["preferred_language_code", "preferred_ui_locale"].includes(preference.field)
+        if (["preferred_language_code", "preferred_ui_locale", "theme"].includes(preference.field)
           && typeof preference.value === "string") {
           profilePreferenceUpdateRequests.push({ field: preference.field, value: preference.value });
           if (preference.field === "preferred_language_code") {
             profile.preferredLanguageCode = preference.value;
             profileRow.preferred_language_code = preference.value;
-          } else {
+          } else if (preference.field === "preferred_ui_locale") {
             profile.preferredUiLocale = preference.value;
             profileRow.preferred_ui_locale = preference.value;
+          } else {
+            themeUpdateRequests.push({ field: preference.field, value: preference.value });
+            profile.theme = preference.value;
+            profileRow.theme = preference.value;
           }
           body = { status: "success" };
         }
@@ -1926,6 +1931,60 @@ try {
     const opened = await sheet.waitFor({ state: "visible", timeout: 10_000 })
       .then(() => true)
       .catch(() => false);
+    let paidThemeTouchPoint = null;
+    let paidThemeHitTest = null;
+    let paidThemePointerTrace = [];
+    let restrictionOpened = false;
+    let restrictionCloseTouchPoint = null;
+    let restrictionClosedByTouch = false;
+    let selectedThemeIdAfterRestriction = null;
+    let themeRequestCountAfterRestriction = null;
+    if (opened) {
+      const paidTheme = sheet.locator('button[aria-label="Ocean Blue Dark"]');
+      await paidTheme.waitFor({ state: "visible", timeout: 10_000 });
+      const paidThemeBox = await paidTheme.boundingBox();
+      if (!paidThemeBox) throw new Error("Paid theme option has no visible Android touch target.");
+      paidThemeHitTest = await paidTheme.evaluate((element) => {
+        window.__foxiesDeckPaidThemeTouchTrace = [];
+        for (const type of ["pointerdown", "pointerup", "click"]) {
+          element.addEventListener(type, () => window.__foxiesDeckPaidThemeTouchTrace.push(type), { capture: true });
+        }
+        const rect = element.getBoundingClientRect();
+        const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+        return {
+          rect: rect.toJSON(),
+          hitTag: hit?.tagName ?? null,
+          hitIsPaidTheme: hit === element || element.contains(hit),
+          lockedIndicatorVisible: Boolean(element.querySelector("img[src*='mission-lock-icon']")),
+        };
+      });
+      paidThemeTouchPoint = await dispatchAndroidTouchTap(
+        page,
+        paidThemeBox.x + paidThemeBox.width / 2,
+        paidThemeBox.y + paidThemeBox.height / 2,
+      );
+      const restriction = page.locator('section[role="dialog"][aria-labelledby="upgrade-dialog-title"]');
+      restrictionOpened = await restriction.waitFor({ state: "visible", timeout: 10_000 })
+        .then(() => true)
+        .catch(() => false);
+      if (restrictionOpened) {
+        const laterButton = restriction.locator("[data-tutorial-restriction-later]");
+        await laterButton.waitFor({ state: "visible", timeout: 10_000 });
+        const laterBox = await laterButton.boundingBox();
+        if (!laterBox) throw new Error("Paid-theme restriction dismiss button has no Android touch target.");
+        restrictionCloseTouchPoint = await dispatchAndroidTouchTap(
+          page,
+          laterBox.x + laterBox.width / 2,
+          laterBox.y + laterBox.height / 2,
+        );
+        restrictionClosedByTouch = await restriction.waitFor({ state: "hidden", timeout: 10_000 })
+          .then(() => true)
+          .catch(() => false);
+      }
+      paidThemePointerTrace = await page.evaluate(() => window.__foxiesDeckPaidThemeTouchTrace ?? []);
+      selectedThemeIdAfterRestriction = await page.locator("body").getAttribute("data-theme");
+      themeRequestCountAfterRestriction = themeUpdateRequests.length;
+    }
     let closeTouchPoint = null;
     let closedByTouch = false;
     let closeButtonHitTest = null;
@@ -1976,7 +2035,7 @@ try {
     report = {
       mode: "android-webview-local-vite-with-synthetic-auth-and-mocked-backend",
       focusedSurface: requestedSurfaceTest,
-      classification: "focused theme-picker sheet open/close; theme mutation and paid restriction are not tested",
+      classification: "theme-picker open/close and free-user paid-theme restriction; no live profile mutation or visual parity",
       interactionMethod: "adb shell input tap through Android InputManager; DOM used only to locate controls and observe state",
       route: await page.evaluate(() => `${location.pathname}${location.search}`),
       landingVisible,
@@ -1986,13 +2045,25 @@ try {
       openTouchPoint,
       interactionDiagnostics,
       opened,
+      paidThemeHitTest,
+      paidThemeTouchPoint,
+      paidThemePointerTrace,
+      restrictionOpened,
+      restrictionCloseTouchPoint,
+      restrictionClosedByTouch,
+      selectedThemeIdAfterRestriction,
+      themeRequestCountAfterRestriction,
       closeButtonHitTest,
       closeTouchPoint,
       closeTouchTrace,
       closedByTouch,
       pageErrors,
       pass: landingVisible && (requestedSurfaceTest === "theme-picker-touch" || setupAccountMenuClosedByTouch)
-        && opened && closeButtonHitTest?.hitIsCloseButton === true
+        && opened && paidThemeHitTest?.hitIsPaidTheme === true
+        && paidThemePointerTrace.includes("pointerdown") && paidThemePointerTrace.includes("pointerup")
+        && paidThemePointerTrace.includes("click") && restrictionOpened && restrictionClosedByTouch
+        && selectedThemeIdAfterRestriction === "default-dark" && themeRequestCountAfterRestriction === 0
+        && closeButtonHitTest?.hitIsCloseButton === true
         && closeTouchTrace.includes("click") && closedByTouch && pageErrors.length === 0,
     };
   } else if (requestedSurfaceTest === "landing-language-touch") {
