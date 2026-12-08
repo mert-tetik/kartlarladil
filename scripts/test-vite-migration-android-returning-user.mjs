@@ -33,6 +33,7 @@ const supportedFocusedSurfaceTests = new Set([
   "mobile-main-nav-touch",
   "ask-chat-touch",
   "games-launch-touch",
+  "word-challenge-answer-touch",
   "landing-card-sheets-touch",
   "image-translate-touch",
 ]);
@@ -3037,6 +3038,114 @@ try {
         && sendPointerTrace.includes("pointerdown") && sendPointerTrace.includes("pointerup")
         && sendPointerTrace.includes("click") && askResponseStatus === 200 && askRequestMatched
         && assistantReplyVisible && pageErrors.length === 0,
+    };
+  } else if (requestedSurfaceTest === "word-challenge-answer-touch") {
+    const gamesLink = page.locator('[data-mobile-main-nav] a[href$="/games"]');
+    await gamesLink.waitFor({ state: "visible", timeout: 10_000 });
+    const gamesLinkBox = await gamesLink.boundingBox();
+    if (!gamesLinkBox) throw new Error("Games navigation item has no visible Android touch bounds.");
+    const gamesNavigationTouchPoint = await dispatchAndroidTouchTap(
+      page,
+      gamesLinkBox.x + gamesLinkBox.width / 2,
+      gamesLinkBox.y + gamesLinkBox.height / 2,
+    );
+    const gamesRouteReached = await page.waitForURL((url) => url.pathname === "/_vite-poc/games", { timeout: 20_000 })
+      .then(() => true).catch(() => false);
+    const gamesRoot = page.locator("[data-games-active]");
+    const gamesRootVisible = gamesRouteReached && await gamesRoot.waitFor({ state: "visible", timeout: 15_000 }).then(() => true).catch(() => false);
+    const gameOption = gamesRoot.locator('[data-game-select="wordChallenge"]');
+    const gameOptionBox = gamesRootVisible ? await gameOption.boundingBox() : null;
+    if (gamesRootVisible && !gameOptionBox) throw new Error("Word Challenge has no visible Android selection target.");
+    let selectionTouchTrace = [];
+    let gameSelectionTouchPoint = null;
+    let selectedGame = false;
+    if (gameOptionBox) {
+      await gameOption.evaluate((element) => {
+        window.__foxiesDeckWordChallengeSelectionTrace = [];
+        for (const type of ["pointerdown", "pointerup", "click"]) {
+          element.addEventListener(type, () => window.__foxiesDeckWordChallengeSelectionTrace.push(type), { capture: true });
+        }
+      });
+      gameSelectionTouchPoint = await dispatchAndroidTouchTap(page, gameOptionBox.x + gameOptionBox.width / 2, gameOptionBox.y + gameOptionBox.height / 2);
+      selectedGame = await page.waitForFunction(() => document.querySelector('[data-game-select="wordChallenge"]')?.getAttribute("aria-pressed") === "true",
+        undefined, { timeout: 10_000 }).then(() => true).catch(() => false);
+      selectionTouchTrace = await page.evaluate(() => window.__foxiesDeckWordChallengeSelectionTrace ?? []);
+    }
+    const playButton = selectedGame ? gamesRoot.locator('[data-game-launch="wordChallenge"]') : null;
+    const playButtonBox = playButton ? await playButton.boundingBox() : null;
+    if (selectedGame && !playButtonBox) throw new Error("Word Challenge Play button has no visible Android touch target.");
+    const playTouchPoint = playButtonBox
+      ? await dispatchAndroidTouchTap(page, playButtonBox.x + playButtonBox.width / 2, playButtonBox.y + playButtonBox.height / 2)
+      : null;
+    const expectedGamePath = "/_vite-poc/games/word-challenge";
+    const gameRouteReached = await page.waitForURL((url) => url.pathname === expectedGamePath, { timeout: 20_000 })
+      .then(() => true).catch(() => false);
+    const gameRoot = page.locator("[data-game-ui-ready]");
+    const gameUiReady = gameRouteReached && await gameRoot.waitFor({ state: "visible", timeout: 20_000 }).then(() => true).catch(() => false);
+    const launchCover = page.locator("[data-game-launch-cover]");
+    const launchCoverClosed = gameUiReady && await launchCover.waitFor({ state: "hidden", timeout: 12_000 }).then(() => true).catch(() => false);
+    const question = page.getByRole("button", { name: "Wrong", exact: true });
+    const questionReady = launchCoverClosed && await question.waitFor({ state: "visible", timeout: 10_000 }).then(() => true).catch(() => false);
+    let initialProgress = null;
+    let answerTouchPoint = null;
+    let answerPointerTrace = [];
+    let progressChanged = false;
+    let failureResultVisible = false;
+    if (questionReady) {
+      initialProgress = await page.locator('[data-game-header-item="progress"]').textContent().catch(() => null);
+      const questionContainer = page.locator("[data-game-ui-ready]");
+      await question.evaluate((element) => {
+        window.__foxiesDeckWordChallengeAnswerTrace = [];
+        for (const type of ["pointerdown", "pointerup", "click"]) {
+          element.addEventListener(type, () => window.__foxiesDeckWordChallengeAnswerTrace.push(type), { capture: true });
+        }
+      });
+      const answerBox = await question.boundingBox();
+      if (!answerBox) throw new Error("Word Challenge answer has no visible Android touch bounds.");
+      answerTouchPoint = await dispatchAndroidTouchTap(page, answerBox.x + answerBox.width / 2, answerBox.y + answerBox.height / 2);
+      failureResultVisible = await page.locator('[data-game-result-action="replay"]').waitFor({ state: "visible", timeout: 5_000 })
+        .then(() => true).catch(() => false);
+      if (!failureResultVisible) {
+        progressChanged = await page.waitForFunction((previous) => {
+          const value = document.querySelector('[data-game-header-item="progress"]')?.textContent?.trim() ?? null;
+          return Boolean(value && value !== previous);
+        }, initialProgress, { timeout: 5_000 }).then(() => true).catch(() => false);
+      }
+      answerPointerTrace = await page.evaluate(() => window.__foxiesDeckWordChallengeAnswerTrace ?? []);
+      await questionContainer.waitFor({ state: "visible", timeout: 2_000 }).catch(() => undefined);
+    }
+    await page.screenshot({ path: screenshotPath, fullPage: false });
+    report = {
+      mode: "android-webview-local-vite-with-synthetic-auth-and-mocked-backend",
+      focusedSurface: requestedSurfaceTest,
+      classification: "Word Challenge route, launch sequence, and one answer touch; no level completion or rewards",
+      interactionMethod: "ADB InputManager navigation, game selection, launch and answer taps; DOM used only for locating controls and observing state",
+      route: await page.evaluate(() => `${location.pathname}${location.search}`),
+      landingVisible,
+      gamesNavigationTouchPoint,
+      gamesRouteReached,
+      gamesRootVisible,
+      gameSelectionTouchPoint,
+      selectionTouchTrace,
+      selectedGame,
+      playTouchPoint,
+      gameRouteReached,
+      gameUiReady,
+      launchCoverClosed,
+      questionReady,
+      initialProgress,
+      answerTouchPoint,
+      answerPointerTrace,
+      progressChanged,
+      failureResultVisible,
+      pageErrors,
+      screenshotPath: path.relative(root, screenshotPath),
+      pass: landingVisible && gamesRouteReached && gamesRootVisible && selectedGame
+        && selectionTouchTrace.includes("pointerdown") && selectionTouchTrace.includes("pointerup")
+        && selectionTouchTrace.includes("click") && Boolean(playTouchPoint) && gameRouteReached
+        && gameUiReady && launchCoverClosed && questionReady && Boolean(answerTouchPoint)
+        && answerPointerTrace.includes("pointerdown") && answerPointerTrace.includes("pointerup")
+        && answerPointerTrace.includes("click") && (progressChanged || failureResultVisible) && pageErrors.length === 0,
     };
   } else if (requestedSurfaceTest === "games-launch-touch") {
     const gamesLink = page.locator('[data-mobile-main-nav] a[href$="/games"]');
