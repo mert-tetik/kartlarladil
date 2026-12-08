@@ -618,6 +618,18 @@ try {
       let body = { status: "error", message: "isolated_test_mock" };
       if (url.pathname === "/api/analytics/events" && route.request().method() === "POST") {
         body = { accepted: true };
+      } else if (url.pathname === "/api/mobile/v1/bootstrap"
+        && route.request().method() === "GET"
+        && requestedSurfaceTest === "quiz-worker-timing") {
+        // The quiz timing fixture uses a synthetic authenticated account. The
+        // dashboard's daily-streak client may request bootstrap in parallel;
+        // return its real consumer contract instead of the generic 503 mock.
+        body = {
+          schemaVersion: 2,
+          authenticated: true,
+          currentStreak: 0,
+          streakDates: [],
+        };
       } else if (url.pathname.endsWith("/inventory")) {
         body = { status: "success", message: "", data: { cards: syntheticInventory, attempts: syntheticAttempts } };
       } else if (url.pathname.endsWith("/offline/reachability")) {
@@ -1276,6 +1288,25 @@ try {
     };
   } else if (requestedSurfaceTest === "quiz-worker-timing") {
     const quizStartedAt = await page.evaluate(() => performance.now());
+    await page.evaluate(() => {
+      window.__foxiesDeckQuizUiEvents = [];
+      for (const type of ["touchstart", "touchend", "pointerdown", "pointerup", "click", "animationend"]) {
+        document.addEventListener(type, (event) => {
+          const element = event.target instanceof Element ? event.target : null;
+          const control = element?.closest("[data-quiz-presentation], [data-quiz-count-options] button");
+          if (!control || window.__foxiesDeckQuizUiEvents.length >= 100) return;
+          window.__foxiesDeckQuizUiEvents.push({
+            type: event.type,
+            target: control.getAttribute("data-quiz-presentation")
+              ?? control.getAttribute("aria-label")
+              ?? control.textContent?.trim().slice(0, 40)
+              ?? control.tagName,
+            trusted: event.isTrusted,
+            elapsedMs: Math.round(performance.now()),
+          });
+        }, true);
+      }
+    });
     const touchTrace = [];
     let presentationSelectionVisible = false;
     let countSelectionVisible = false;
@@ -1283,6 +1314,7 @@ try {
     let firstQuestionVisible = false;
     let questionVisibleAtMs = null;
     let diagnosticFailure = null;
+    let countSelectionDiagnostics = null;
 
     const tapControl = async (locator, label) => {
       await locator.waitFor({ state: "visible", timeout: 20_000 });
@@ -1313,10 +1345,54 @@ try {
 
       countSelectionVisible = await page.locator("[data-quiz-count-selection]")
         .waitFor({ state: "visible", timeout: 20_000 }).then(() => true).catch(() => false);
-      if (!countSelectionVisible) throw new Error("quiz_count_selection_not_visible");
+      if (!countSelectionVisible) {
+        countSelectionDiagnostics = await page.evaluate((startedAt) => {
+          const describe = (element) => {
+            const rect = element.getBoundingClientRect();
+            const style = getComputedStyle(element);
+            return {
+              tag: element.tagName,
+              text: (element.textContent ?? "").trim().slice(0, 80),
+              disabled: element instanceof HTMLButtonElement ? element.disabled : null,
+              ariaBusy: element.getAttribute("aria-busy"),
+              selected: element.getAttribute("data-selected"),
+              className: typeof element.className === "string" ? element.className.slice(0, 160) : "",
+              visible: element.getClientRects().length > 0 && style.visibility !== "hidden" && style.display !== "none",
+              rect: { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) },
+            };
+          };
+          return {
+            elapsedMs: Math.round(performance.now() - startedAt),
+            route: `${location.pathname}${location.search}`,
+            documentVisibility: document.visibilityState,
+            routeTransition: document.documentElement.dataset.routeTransition ?? null,
+            presentationSections: Array.from(document.querySelectorAll("[data-quiz-presentation-selection]"), (section) => ({
+              ...describe(section),
+              busy: section.getAttribute("aria-busy"),
+              options: Array.from(section.querySelectorAll("[data-quiz-presentation]"), describe),
+            })),
+            countSections: Array.from(document.querySelectorAll("[data-quiz-count-selection]"), describe),
+            visibleQuizSelectors: [
+              "[data-quiz-question-content]",
+              "[data-quiz-language-selection]",
+              "[data-quiz-presentation-selection]",
+              "[data-quiz-count-selection]",
+            ].flatMap((selector) => Array.from(document.querySelectorAll(selector))
+              .filter((element) => element.getClientRects().length > 0)
+              .map((element) => ({ selector, ...describe(element) }))),
+            uiEvents: window.__foxiesDeckQuizUiEvents ?? [],
+          };
+        }, quizStartedAt);
+        await fs.mkdir(path.dirname(quizStateScreenshotPath), { recursive: true });
+        await page.screenshot({ path: quizStateScreenshotPath, fullPage: false }).catch(() => undefined);
+        throw new Error("quiz_count_selection_not_visible_after_touch");
+      }
 
       const firstCountOption = page.locator("[data-quiz-count-options] button").first();
-      const countDeadline = Date.now() + 90_000;
+      // The count intro is ~2.6 seconds by design and the profiled worker
+      // completes within ~8 seconds. A 20-second ceiling is ample for this
+      // isolated diagnosis and prevents repeating a 90-second blind wait.
+      const countDeadline = Date.now() + 20_000;
       while (Date.now() < countDeadline) {
         if (await firstCountOption.isVisible().catch(() => false)
           && await firstCountOption.isEnabled().catch(() => false)) {
@@ -1325,7 +1401,40 @@ try {
         }
         await page.waitForTimeout(250);
       }
-      if (!countOptionsReady) throw new Error("quiz_count_options_not_ready_before_deadline");
+      if (!countOptionsReady) {
+        countSelectionDiagnostics = await page.evaluate((startedAt) => {
+          const describe = (element) => {
+            const rect = element.getBoundingClientRect();
+            const style = getComputedStyle(element);
+            return {
+              tag: element.tagName,
+              text: (element.textContent ?? "").trim().slice(0, 100),
+              disabled: element instanceof HTMLButtonElement ? element.disabled : null,
+              ariaBusy: element.getAttribute("aria-busy"),
+              ariaLabel: element.getAttribute("aria-label"),
+              className: typeof element.className === "string" ? element.className.slice(0, 180) : "",
+              visible: element.getClientRects().length > 0 && style.visibility !== "hidden" && style.display !== "none",
+              rect: { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) },
+            };
+          };
+          return {
+            elapsedMs: Math.round(performance.now() - startedAt),
+            documentVisibility: document.visibilityState,
+            routeTransition: document.documentElement.dataset.routeTransition ?? null,
+            selections: Array.from(document.querySelectorAll("[data-quiz-count-selection]"), (section) => ({
+              ...describe(section),
+              ready: section.getAttribute("data-quiz-count-ready"),
+              launching: section.getAttribute("data-quiz-count-launching"),
+              buttons: Array.from(section.querySelectorAll("[data-quiz-count-options] button"), describe),
+              intro: section.querySelector("[data-quiz-count-intro]")?.getAttribute("class") ?? null,
+            })),
+            uiEvents: window.__foxiesDeckQuizUiEvents ?? [],
+          };
+        }, quizStartedAt);
+        await fs.mkdir(path.dirname(quizStateScreenshotPath), { recursive: true });
+        await page.screenshot({ path: quizStateScreenshotPath, fullPage: false }).catch(() => undefined);
+        throw new Error("quiz_count_options_not_ready_before_20s_diagnostic_deadline");
+      }
       await tapControl(firstCountOption, "one-question-session");
 
       const question = page.locator("[data-quiz-question-content]:visible").first();
@@ -1392,6 +1501,7 @@ try {
       presentationSelectionVisible,
       countSelectionVisible,
       countOptionsReady,
+      countSelectionDiagnostics,
       firstQuestionVisible,
       questionVisibleAtMs,
       touchTrace,
@@ -1416,9 +1526,10 @@ try {
       quizTrace,
       apiResponses,
       failedRequests,
-      pageErrors,
+        pageErrors,
       browserConsoleErrors,
       screenshotPath: firstQuestionVisible ? path.relative(root, screenshotPath) : null,
+      stateScreenshotPath: countSelectionDiagnostics ? path.relative(root, quizStateScreenshotPath) : null,
       pass: Boolean(presentationSelectionVisible && countSelectionVisible && countOptionsReady
         && firstQuestionVisible && catalogReady && poolComplete?.poolStages && !pageErrors.length),
     };
