@@ -521,3 +521,14 @@ Both guest and synthetic-authenticated critical-resource budgets have passed in 
 
 - On the isolated `.vitefullqa2` emulator app, `account-settings-touch` passed: account menu opened by ADB touch, the settings link received `pointerdown`/`pointerup`/`click`, route `/_vite-poc/account/settings` was reached, the synthetic display name rendered, and the email field was disabled/read-only. There were zero JavaScript page errors, no failed requests, and test storage/cookies were restored. Report: `D:\FoxiesDeckMigrationSupport\artifacts\account-settings-touch-20261208.json`.
 - The harness could not capture its requested screenshot (`screenshotCaptured: false`); no visual acceptance is claimed. This probe only reads the form: no settings were edited/saved and API responses were mocked. Account settings remains pending for visual parity, editable-field/save behavior, and live persistence. Surface inventory remains `51 pending / 10 excluded`.
+
+### Theme picker focused Android probe (2026-12-08)
+
+- The isolated `theme-picker-touch` probe passed on `.vitefullqa2`: the theme trigger received ADB pointer/click input, the Themes sheet became visible, its close button received ADB input and the sheet closed. There were no JavaScript errors and synthetic storage/cookies were restored. Report: `D:\FoxiesDeckMigrationSupport\artifacts\theme-picker-touch-20261208.json`.
+- Theme resolver/action tests passed `7/7`. The probe did not select a theme, test paid-theme restrictions, or compare screenshots against Next.js; those theme UI acceptance checks remain pending.
+
+### Landing learning-language selection focused Android probe (2026-12-08)
+
+- The isolated `landing-language-selection-touch` probe passed on `.vitefullqa2`: the landing language sheet opened by ADB input, French was hit-tested and selected by ADB, the sheet closed, `foxiesdeck:landing-card-language` became `fr`, and the visible language label updated. A mocked `POST /api/mobile/v1/profile` recorded `preferred_language_code=fr` and returned `200`; no live profile was written. There were zero JavaScript errors, no failed requests, and cleanup restored synthetic storage/cookies. Report: `D:\FoxiesDeckMigrationSupport\artifacts\landing-language-selection-touch-20261208.json`.
+- Focused tests for the mobile language sheet, landing-card-language state, and locale provider passed `10/10`. No Next.js-vs-Vite visual parity or live preference persistence was tested; language surfaces remain pending.
+- These focused probes do not promote catalog entries. Coverage remains `51 pending / 10 excluded`.
