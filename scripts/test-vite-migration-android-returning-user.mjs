@@ -31,6 +31,7 @@ const supportedFocusedSurfaceTests = new Set([
   "card-center-touch",
   "landing-overlays-touch",
   "mobile-main-nav-touch",
+  "mission-claim-touch",
   "ask-chat-touch",
   "games-launch-touch",
   "word-challenge-answer-touch",
@@ -406,6 +407,8 @@ const apiResponses = [];
 let profileRequestMocked = false;
 let profilePictureUpdateRequest = null;
 const profilePreferenceUpdateRequests = [];
+let missionClaimRequest = null;
+let missionClaimResult = null;
 
 function normalizeAppCookies(cookies) {
   return cookies
@@ -486,7 +489,21 @@ try {
   const offlineRetryRequestKeys = [];
   let offlineRetryResponseDropped = false;
   let offlineRetrySucceeded = false;
-  let syntheticInventory = [];
+  const missionClaimSeedCardIds = [
+    "de:A1:word:apple:noun",
+    "de:A1:word:book:noun",
+    "de:A1:word:car:noun",
+    "de:A1:word:card:noun",
+    "de:A1:word:carrot:noun",
+  ];
+  let syntheticInventory = requestedSurfaceTest === "mission-claim-touch"
+    ? missionClaimSeedCardIds.map((cardId, index) => ({
+      cardId,
+      status: "active",
+      correctCount: 0,
+      addedAt: new Date(Date.now() - index * 1_000).toISOString(),
+    }))
+    : [];
   let syntheticAttempts = [];
   let inventoryAddMutation = null;
   let inventoryBatchMutation = null;
@@ -820,23 +837,57 @@ try {
           body = { status: "success" };
         }
       } else if (url.pathname === "/api/mobile/v1/missions" && route.request().method() === "GET") {
-        body = {
-          status: "success",
-          missions: [{
-            missionId: "add_cards_1",
-            progress: 0,
-            status: "locked",
-            claimedAt: null,
-            requirement: 5,
-            definition: {
-              id: "add_cards_1",
-              index: 0,
-              type: "add_cards",
+        body = requestedSurfaceTest === "mission-claim-touch"
+          ? {
+            status: "success",
+            missions: [{
+              missionId: "add_cards_1",
+              progress: 5,
+              status: "waiting",
+              claimedAt: null,
               requirement: 5,
-              reward: { kind: "chest", tier: "wood" },
-            },
-          }],
-        };
+              definition: {
+                id: "add_cards_1",
+                index: 0,
+                type: "add_cards",
+                requirement: 5,
+                reward: { kind: "chest", tier: "wood" },
+              },
+            }],
+          }
+          : {
+            status: "success",
+            missions: [{
+              missionId: "add_cards_1",
+              progress: 0,
+              status: "locked",
+              claimedAt: null,
+              requirement: 5,
+              definition: {
+                id: "add_cards_1",
+                index: 0,
+                type: "add_cards",
+                requirement: 5,
+                reward: { kind: "chest", tier: "wood" },
+              },
+            }],
+          };
+      } else if (url.pathname === "/api/mobile/v1/missions" && route.request().method() === "POST") {
+        missionClaimRequest = route.request().postDataJSON();
+        if (missionClaimRequest.missionId === "add_cards_1") {
+          missionClaimResult = {
+            status: "success",
+            reward: { kind: "chest", tier: "wood" },
+            points: 25,
+            chestTier: "wood",
+            missionPoints: 25,
+            chestPoints: 0,
+            gemRewards: [],
+          };
+          profile.missionPoints = 25;
+          profileRow.mission_points = 25;
+          body = missionClaimResult;
+        }
       } else if (url.pathname.endsWith("/subscription")) {
         body = {
           status: "success",
@@ -1203,6 +1254,7 @@ try {
     "account-settings-touch",
     "landing-language-selection-touch",
     "mobile-main-nav-touch",
+    "mission-claim-touch",
     "games-launch-touch",
   ].includes(requestedSurfaceTest ?? "");
   if (!skipAccountMenuSetup) {
@@ -1538,6 +1590,128 @@ try {
       pass: landingVisible && !alreadyOpen && opened && missionDataLoaded
         && missionDetailsOpened && missionDetailsClosedByTouch && closedByTouch
         && missionTouchTrace.some((event) => event.type === "click") && pageErrors.length === 0,
+    };
+  } else if (requestedSurfaceTest === "mission-claim-touch") {
+    const trigger = page.locator("button:has([data-mobile-missions-icon])");
+    await trigger.waitFor({ state: "visible", timeout: 10_000 });
+    const triggerBox = await trigger.boundingBox();
+    if (!triggerBox) throw new Error("Missions trigger has no visible Android touch target.");
+    const openTouchPoint = await dispatchAndroidTouchTap(
+      page,
+      triggerBox.x + triggerBox.width / 2,
+      triggerBox.y + triggerBox.height / 2,
+    );
+    const sheet = page.locator('[data-mobile-bottom-sheet][aria-hidden="false"][aria-label="Missions"]');
+    const opened = await sheet.waitFor({ state: "visible", timeout: 15_000 })
+      .then(() => true)
+      .catch(() => false);
+    const missionCard = page.locator('[data-mission-card="add_cards_1"]');
+    const missionVisible = opened && await missionCard.waitFor({ state: "visible", timeout: 15_000 })
+      .then(() => true)
+      .catch(() => false);
+    const initialMissionStatus = missionVisible ? await missionCard.getAttribute("data-mission-status") : null;
+    let claimTouchPoint = null;
+    let claimPointerTrace = [];
+    let claimResponseStatus = null;
+    let claimedStateVisible = false;
+    let rewardFlightMounted = false;
+    let rewardOverlayTrace = [];
+    let cachedMissionPoints = null;
+    if (missionVisible && initialMissionStatus === "waiting") {
+      await missionCard.evaluate((element) => {
+        window.__foxiesDeckMissionClaimTouchTrace = [];
+        window.__foxiesDeckMissionRewardOverlayTrace = [];
+        let previous = null;
+        const captureRewardOverlay = (event) => {
+          const overlay = document.querySelector("[data-mission-reward-overlay]");
+          const chest = document.querySelector("[data-chest-opening-view]");
+          const state = {
+            event,
+            at: Math.round(performance.now()),
+            overlayPresent: Boolean(overlay),
+            overlayState: overlay?.getAttribute("data-state") ?? null,
+            chestPresent: Boolean(chest),
+          };
+          const signature = JSON.stringify(state);
+          if (signature !== previous) window.__foxiesDeckMissionRewardOverlayTrace.push(state);
+          previous = signature;
+        };
+        captureRewardOverlay("before-claim");
+        const observer = new MutationObserver(() => captureRewardOverlay("mutation"));
+        observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-state"] });
+        window.__foxiesDeckMissionRewardOverlayObserver = observer;
+        for (const type of ["pointerdown", "pointerup", "click"]) {
+          element.addEventListener(type, () => window.__foxiesDeckMissionClaimTouchTrace.push(type), { capture: true });
+        }
+      });
+      await missionCard.scrollIntoViewIfNeeded();
+      const missionBox = await missionCard.boundingBox();
+      if (!missionBox) throw new Error("Claimable mission has no visible Android touch target.");
+      const claimResponse = page.waitForResponse((response) => {
+        const url = new URL(response.url());
+        return url.origin === appOrigin && url.pathname === "/api/mobile/v1/missions"
+          && response.request().method() === "POST";
+      }, { timeout: 15_000 });
+      claimTouchPoint = await dispatchAndroidTouchTap(
+        page,
+        missionBox.x + missionBox.width / 2,
+        missionBox.y + missionBox.height / 2,
+      );
+      const response = await claimResponse;
+      claimResponseStatus = response.status();
+      claimedStateVisible = await page.waitForFunction(() => (
+        document.querySelector('[data-mission-card="add_cards_1"]')?.getAttribute("data-mission-status") === "claimed"
+      ), undefined, { timeout: 10_000 }).then(() => true).catch(() => false);
+      rewardFlightMounted = await page.locator("[data-mission-reward-overlay]")
+        .waitFor({ state: "visible", timeout: 5_000 }).then(() => true).catch(() => false);
+      cachedMissionPoints = await page.waitForFunction((cacheKey) => {
+        try {
+          const cached = JSON.parse(localStorage.getItem(cacheKey) ?? "null");
+          return cached?.profile?.missionPoints === 25 ? 25 : null;
+        } catch {
+          return null;
+        }
+      }, profileCacheKey, { timeout: 5_000 }).then((handle) => handle.jsonValue()).catch(() => null);
+      claimPointerTrace = await page.evaluate(() => window.__foxiesDeckMissionClaimTouchTrace ?? []);
+      rewardOverlayTrace = await page.evaluate(() => {
+        window.__foxiesDeckMissionRewardOverlayObserver?.disconnect();
+        return window.__foxiesDeckMissionRewardOverlayTrace ?? [];
+      });
+    }
+    await page.screenshot({ path: screenshotPath, fullPage: false });
+    report = {
+      mode: "android-webview-local-vite-with-synthetic-auth-and-mocked-backend",
+      focusedSurface: requestedSurfaceTest,
+      classification: "claimable mission touch, mocked versioned API response, claimed state, and local profile point update; no live mission/reward write",
+      interactionMethod: "ADB InputManager tap; DOM used only to locate controls and observe state",
+      route: await page.evaluate(() => `${location.pathname}${location.search}`),
+      landingVisible,
+      openTouchPoint,
+      opened,
+      missionId: "add_cards_1",
+      initialMissionStatus,
+      claimTouchPoint,
+      claimPointerTrace,
+      missionClaimRequest,
+      claimResponseStatus,
+      missionClaimResult,
+      claimedStateVisible,
+      rewardFlightMounted,
+      rewardOverlayTrace,
+      rewardOverlayEverMounted: rewardOverlayTrace.some((event) => event.overlayPresent),
+      cachedMissionPoints,
+      pageErrors,
+      apiPaths,
+      apiResponses,
+      failedRequests,
+      screenshotPath: path.relative(root, screenshotPath),
+      pass: landingVisible && opened && missionVisible && initialMissionStatus === "waiting"
+        && claimPointerTrace.includes("pointerdown") && claimPointerTrace.includes("pointerup")
+        && claimPointerTrace.includes("click") && missionClaimRequest?.missionId === "add_cards_1"
+        && claimResponseStatus === 200 && missionClaimResult?.status === "success"
+        && claimedStateVisible && rewardOverlayTrace.some((event) => event.overlayPresent)
+        && cachedMissionPoints === 25
+        && pageErrors.length === 0,
     };
   } else if (requestedSurfaceTest === "profile-picture-picker-touch") {
     const accountButton = page.locator('button[aria-haspopup="menu"]');
