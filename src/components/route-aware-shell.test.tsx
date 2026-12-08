@@ -49,4 +49,15 @@ describe("RouteAwareShell", () => {
 
     expect(document.getElementById("main-content")).not.toHaveAttribute("data-mobile-hide-bottom-nav");
   });
+
+  it.each(["/profile", "/account/settings", "/account/update-password", "/contact"])(
+    "reserves mobile bottom-nav space on %s",
+    (pathname) => {
+      renderWithPath(pathname);
+
+      const main = document.getElementById("main-content");
+      expect(main).not.toHaveAttribute("data-mobile-hide-bottom-nav");
+      expect(main).toHaveClass("max-lg:pb-[var(--mobile-nav-bar-height)]");
+    },
+  );
 });

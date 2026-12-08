@@ -406,6 +406,8 @@ const apiPaths = [];
 const apiResponses = [];
 let profileRequestMocked = false;
 let profilePictureUpdateRequest = null;
+let profileUpdateRequest = null;
+let profileUpdateResult = null;
 const profilePreferenceUpdateRequests = [];
 const themeUpdateRequests = [];
 let missionClaimRequest = null;
@@ -812,7 +814,27 @@ try {
         body = { status: "success", message: "", data: [] };
       } else if (url.pathname.endsWith("/auth-actions") && route.request().method() === "POST") {
         const action = route.request().postDataJSON();
-        if (action.operation === "update_profile_picture"
+        if (action.operation === "update_profile"
+          && typeof action.displayName === "string"
+          && action.displayName.length <= 80
+          && action.preferredLanguageCode === profile.preferredLanguageCode
+          && action.preferredUiLocale === profile.preferredUiLocale
+          && action.preferredTier === profile.preferredTier
+          && typeof action.leaderboardVisible === "boolean") {
+          profileUpdateRequest = {
+            operation: action.operation,
+            displayName: action.displayName,
+            preferredLanguageCode: action.preferredLanguageCode,
+            preferredUiLocale: action.preferredUiLocale,
+            preferredTier: action.preferredTier,
+            leaderboardVisible: action.leaderboardVisible,
+          };
+          profile.displayName = action.displayName;
+          profileRow.display_name = action.displayName;
+          profileRow.leaderboard_visible = action.leaderboardVisible;
+          profileUpdateResult = { status: "success", message: "Profile settings saved." };
+          body = profileUpdateResult;
+        } else if (action.operation === "update_profile_picture"
           && Number.isInteger(action.profilePictureIndex)
           && action.profilePictureIndex >= 0
           && action.profilePictureIndex < 19) {
@@ -1864,6 +1886,121 @@ try {
     const displayNameValue = settingsFormVisible ? await displayNameInput.inputValue() : null;
     const emailFieldReadOnly = settingsFormVisible
       && await page.locator('form input[readonly][disabled]').count() === 1;
+    let displayNameTouchPoint = null;
+    let displayNamePointerTrace = [];
+    let displayNameFocused = false;
+    const updatedDisplayName = "FoxyQAProfileUpdate";
+    let displayNameEntryVerified = false;
+    let keyboardBackKeptSettings = false;
+    let saveFormScrollTouch = null;
+    let saveTouchPoint = null;
+    let saveButtonHitTest = null;
+    let savePointerTrace = [];
+    let saveRequestTimedOut = false;
+    let saveResponseStatus = null;
+    let saveFormStateAfterTouch = null;
+    let savedStatusVisible = false;
+    if (settingsFormVisible) {
+      await displayNameInput.scrollIntoViewIfNeeded();
+      const displayNameBox = await displayNameInput.boundingBox();
+      if (!displayNameBox) throw new Error("Account display-name field has no visible Android touch bounds.");
+      await displayNameInput.evaluate((element) => {
+        window.__foxiesDeckAccountSettingsInputTrace = [];
+        for (const type of ["pointerdown", "pointerup", "click"]) {
+          element.addEventListener(type, () => window.__foxiesDeckAccountSettingsInputTrace.push(type), { capture: true });
+        }
+      });
+      displayNameTouchPoint = await dispatchAndroidTouchTap(
+        page,
+        displayNameBox.x + displayNameBox.width / 2,
+        displayNameBox.y + displayNameBox.height / 2,
+      );
+      displayNameFocused = await page.waitForFunction(() => document.activeElement?.matches('form input[name="displayName"]'),
+        undefined, { timeout: 5_000 }).then(() => true).catch(() => false);
+      if (displayNameFocused) {
+        const serial = process.env.FOXIESDECK_ANDROID_DEVICE_SERIAL ?? "emulator-5554";
+        await page.waitForTimeout(300);
+        await displayNameInput.fill("");
+        execFileSync("adb", ["-s", serial, "shell", "input", "text", updatedDisplayName], { windowsHide: true, stdio: "pipe" });
+        displayNameEntryVerified = await page.waitForFunction((expected) => (
+          document.querySelector('form input[name="displayName"]')?.value === expected
+        ), updatedDisplayName, { timeout: 8_000 }).then(() => true).catch(() => false);
+      }
+      displayNamePointerTrace = await page.evaluate(() => window.__foxiesDeckAccountSettingsInputTrace ?? []);
+      if (displayNameEntryVerified) {
+        const serial = process.env.FOXIESDECK_ANDROID_DEVICE_SERIAL ?? "emulator-5554";
+        execFileSync("adb", ["-s", serial, "shell", "input", "keyevent", "4"], { windowsHide: true, stdio: "pipe" });
+        await page.waitForTimeout(400);
+        keyboardBackKeptSettings = await page.evaluate(() => location.pathname === "/_vite-poc/account/settings")
+          && await displayNameInput.isVisible().catch(() => false)
+          && await displayNameInput.inputValue().catch(() => "") === updatedDisplayName;
+        const saveButton = page.getByRole("button", { name: "Save settings", exact: true });
+        await saveButton.waitFor({ state: "visible", timeout: 10_000 });
+        const viewport = await page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight }));
+        saveFormScrollTouch = await dispatchAndroidTouchSwipe(
+          page,
+          viewport.width * 0.62,
+          viewport.height * 0.84,
+          viewport.width * 0.62,
+          viewport.height * 0.56,
+          400,
+        );
+        await page.waitForTimeout(250);
+        const saveBox = await saveButton.boundingBox();
+        if (!saveBox) throw new Error("Account settings save button has no visible Android touch bounds.");
+        saveButtonHitTest = await saveButton.evaluate((element) => {
+          window.__foxiesDeckAccountSettingsSaveTrace = [];
+          for (const type of ["pointerdown", "pointerup", "click"]) {
+            element.addEventListener(type, () => window.__foxiesDeckAccountSettingsSaveTrace.push(type), { capture: true });
+          }
+          const rect = element.getBoundingClientRect();
+          const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+          const form = element.closest("form");
+          return {
+            rect: rect.toJSON(),
+            disabled: element.disabled,
+            hitTag: hit?.tagName ?? null,
+            hitIsSaveButton: hit === element || Boolean(hit?.closest("button") === element),
+            formValid: form instanceof HTMLFormElement ? form.checkValidity() : null,
+          };
+        });
+        const profileUpdateResponse = page.waitForResponse((response) => {
+          const url = new URL(response.url());
+          return url.origin === appOrigin && url.pathname === "/api/mobile/v1/auth-actions"
+            && response.request().method() === "POST";
+        }, { timeout: 6_000 }).then((response) => ({ response }), () => ({ response: null }));
+        saveTouchPoint = await dispatchAndroidTouchTap(
+          page,
+          saveBox.x + saveBox.width / 2,
+          saveBox.y + saveBox.height / 2,
+        );
+        const profileUpdateOutcome = await profileUpdateResponse;
+        saveRequestTimedOut = profileUpdateOutcome.response === null;
+        saveResponseStatus = profileUpdateOutcome.response?.status() ?? null;
+        savePointerTrace = await page.evaluate(() => window.__foxiesDeckAccountSettingsSaveTrace ?? []).catch(() => []);
+        saveFormStateAfterTouch = await page.evaluate(() => {
+          const form = document.querySelector('form input[name="displayName"]')?.closest("form");
+          return {
+            route: `${location.pathname}${location.search}`,
+            displayName: document.querySelector('form input[name="displayName"]')?.value ?? null,
+            formValid: form instanceof HTMLFormElement ? form.checkValidity() : null,
+            submitButtons: Array.from(form?.querySelectorAll('button[type="submit"]') ?? []).map((button) => ({
+              text: button.textContent?.trim() ?? "",
+              disabled: button.disabled,
+              ariaBusy: button.getAttribute("aria-busy"),
+            })),
+            visibleAlerts: Array.from(document.querySelectorAll('[role="alert"]'))
+              .filter((element) => element.getClientRects().length > 0)
+              .map((element) => element.textContent?.trim() ?? ""),
+            pageTextTail: document.body.innerText.replace(/\s+/g, " ").trim().slice(-500),
+          };
+        }).catch(() => null);
+        if (profileUpdateOutcome.response) {
+          savedStatusVisible = await page.getByText("Profile settings saved.", { exact: true })
+            .waitFor({ state: "visible", timeout: 10_000 }).then(() => true).catch(() => false);
+        }
+      }
+    }
     const screenshotCaptured = settingsFormVisible && await page.screenshot({ path: screenshotPath, fullPage: false, timeout: 5_000 })
       .then(() => true)
       .catch(() => false);
@@ -1871,8 +2008,8 @@ try {
     report = {
       mode: "android-webview-local-vite-with-synthetic-auth-and-mocked-backend",
       focusedSurface: requestedSurfaceTest,
-      classification: "isolated account-menu to settings-route touch navigation and read-only form rendering; no settings saved",
-      interactionMethod: "adb shell input tap through Android InputManager; DOM used only to locate controls and observe state",
+      classification: "isolated account-menu/settings touch navigation and synthetic profile update through the versioned auth endpoint; no live profile write or visual parity",
+      interactionMethod: "ADB InputManager taps, ADB text input, and Android Back; DOM used only to locate controls and observe state",
       route: await page.evaluate(() => `${location.pathname}${location.search}`),
       landingVisible,
       accountMenuOpened,
@@ -1884,6 +2021,22 @@ try {
       settingsFormVisible,
       displayNameValue,
       emailFieldReadOnly,
+      displayNameTouchPoint,
+      displayNamePointerTrace,
+      displayNameFocused,
+      updatedDisplayName,
+      displayNameEntryVerified,
+      keyboardBackKeptSettings,
+      saveFormScrollTouch,
+      saveTouchPoint,
+      saveButtonHitTest,
+      savePointerTrace,
+      saveRequestTimedOut,
+      saveFormStateAfterTouch,
+      profileUpdateRequest,
+      profileUpdateResponseStatus: saveResponseStatus,
+      profileUpdateResult,
+      savedStatusVisible,
       screenshotCaptured,
       screenshotPath: path.relative(root, screenshotPath),
       pageErrors,
@@ -1893,7 +2046,14 @@ try {
       pass: landingVisible && accountMenuOpened && settingsLinkHitTest.hitIsSettingsLink
         && navigationTouchTrace.includes("pointerdown") && navigationTouchTrace.includes("pointerup")
         && navigationTouchTrace.includes("click") && settingsRouteReached && settingsFormVisible
-        && displayNameValue === profile.displayName && emailFieldReadOnly && pageErrors.length === 0,
+        && displayNameValue === "Foxy Android Test" && emailFieldReadOnly
+        && displayNamePointerTrace.includes("pointerdown") && displayNamePointerTrace.includes("pointerup")
+        && displayNamePointerTrace.includes("click") && displayNameFocused && displayNameEntryVerified
+        && keyboardBackKeptSettings && saveTouchPoint !== null
+        && savePointerTrace.includes("pointerdown") && savePointerTrace.includes("pointerup")
+        && savePointerTrace.includes("click") && profileUpdateRequest?.operation === "update_profile"
+        && profileUpdateRequest.displayName === updatedDisplayName && saveResponseStatus === 200
+        && profileUpdateResult?.status === "success" && savedStatusVisible && pageErrors.length === 0,
     };
   } else if (requestedSurfaceTest === "theme-picker-touch") {
     const trigger = page.locator('button[aria-label="Themes"]');
