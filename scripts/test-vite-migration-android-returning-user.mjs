@@ -615,9 +615,18 @@ try {
 
     if (url.host === appHost && url.pathname.startsWith("/api/")) {
       apiPaths.push(url.pathname);
+      let responseStatus = null;
       let body = { status: "error", message: "isolated_test_mock" };
-      if (url.pathname === "/api/analytics/events" && route.request().method() === "POST") {
-        body = { accepted: true };
+      if ((url.pathname.endsWith("/analytics/events") || url.pathname === "/api/analytics/events")
+        && route.request().method() === "POST") {
+        // Best-effort analytics routes intentionally return 204 in production;
+        // do not turn their traffic into noisy synthetic 503s in UI probes.
+        responseStatus = 204;
+        body = null;
+      } else if (url.pathname.endsWith("/analytics/sessions")
+        && route.request().method() === "POST") {
+        responseStatus = 204;
+        body = null;
       } else if (url.pathname === "/api/mobile/v1/bootstrap"
         && route.request().method() === "GET"
         && requestedSurfaceTest === "quiz-worker-timing") {
@@ -964,9 +973,11 @@ try {
         };
       }
       return route.fulfill({
-        status: body.status === "error" ? 503 : 200,
-        contentType: "application/json",
-        body: JSON.stringify(body),
+        status: responseStatus ?? (body.status === "error" ? 503 : 200),
+        ...(responseStatus === 204 ? {} : {
+          contentType: "application/json",
+          body: JSON.stringify(body),
+        }),
       });
     }
 
