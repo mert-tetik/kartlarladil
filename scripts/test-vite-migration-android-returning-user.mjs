@@ -24,6 +24,7 @@ const supportedFocusedSurfaceTests = new Set([
   "landing-language-selection-touch",
   "account-menu-touch",
   "draw-overlay-touch",
+  "card-swipe-add-touch",
   "card-center-touch",
   "landing-overlays-touch",
   "mobile-main-nav-touch",
@@ -76,7 +77,7 @@ async function navigateToReactRouterRoute(page, routePath) {
     window.dispatchEvent(new PopStateEvent("popstate", { state }));
   }, destination);
 }
-async function dispatchAndroidTouchTap(page, x, y) {
+async function mapAndroidTouchPoints(page, cssPoints) {
   const viewport = await page.evaluate(() => ({ dpr: window.devicePixelRatio }));
   const targets = await fetch(`${cdpUrl}/json/list`).then((response) => response.json());
   const target = targets.find((item) => item.type === "page" && item.url === page.url());
@@ -113,12 +114,35 @@ async function dispatchAndroidTouchTap(page, x, y) {
     throw new Error(`CDP reported an implausible first WebView screen offset; refusing ADB touch. ${JSON.stringify({ targetId: target.id, currentOffset, displaySize })}`);
   }
   if (!cachedOffset) androidTouchOffsetsByTarget.set(targetKey, usedOffset);
-  const screenX = Math.round(usedOffset.x + x * viewport.dpr);
-  const screenY = Math.round(usedOffset.y + y * viewport.dpr);
-  if (screenX < 0 || screenX >= displaySize.width || screenY < 0 || screenY >= displaySize.height) {
-    throw new Error(`Refusing out-of-display ADB touch. ${JSON.stringify({ targetId: target.id, cssPoint: { x, y }, dpr: viewport.dpr, currentOffset, usedOffset, displaySize, screenPoint: { x: screenX, y: screenY } })}`);
+  const points = cssPoints.map(({ x, y }) => ({
+    cssX: x,
+    cssY: y,
+    screenX: Math.round(usedOffset.x + x * viewport.dpr),
+    screenY: Math.round(usedOffset.y + y * viewport.dpr),
+  }));
+  const outsidePoint = points.find(({ screenX, screenY }) => screenX < 0
+    || screenX >= displaySize.width
+    || screenY < 0
+    || screenY >= displaySize.height);
+  if (outsidePoint) {
+    throw new Error(`Refusing out-of-display ADB touch. ${JSON.stringify({ targetId: target.id, cssPoints, dpr: viewport.dpr, currentOffset, usedOffset, displaySize, screenPoint: outsidePoint })}`);
   }
-  execFileSync("adb", ["-s", serial, "shell", "input", "tap", String(screenX), String(screenY)], {
+  return {
+    targetId: target.id,
+    currentOffset,
+    usedOffset,
+    cachedOffsetUsed: Boolean(cachedOffset),
+    displaySize,
+    devicePixelRatio: viewport.dpr,
+    points,
+    serial,
+  };
+}
+async function dispatchAndroidTouchTap(page, x, y) {
+  const mapped = await mapAndroidTouchPoints(page, [{ x, y }]);
+  const [point] = mapped.points;
+  const { screenX, screenY } = point;
+  execFileSync("adb", ["-s", mapped.serial, "shell", "input", "tap", String(screenX), String(screenY)], {
     windowsHide: true,
     stdio: "pipe",
   });
@@ -126,14 +150,37 @@ async function dispatchAndroidTouchTap(page, x, y) {
   return {
     screenX,
     screenY,
-    cssX: x,
-    cssY: y,
-    devicePixelRatio: viewport.dpr,
-    targetId: target.id,
-    currentOffset,
-    usedOffset,
-    cachedOffsetUsed: Boolean(cachedOffset),
-    displaySize,
+    cssX: point.cssX,
+    cssY: point.cssY,
+    devicePixelRatio: mapped.devicePixelRatio,
+    targetId: mapped.targetId,
+    currentOffset: mapped.currentOffset,
+    usedOffset: mapped.usedOffset,
+    cachedOffsetUsed: mapped.cachedOffsetUsed,
+    displaySize: mapped.displaySize,
+  };
+}
+async function dispatchAndroidTouchSwipe(page, startX, startY, endX, endY, durationMs = 350) {
+  const mapped = await mapAndroidTouchPoints(page, [{ x: startX, y: startY }, { x: endX, y: endY }]);
+  const [startPoint, endPoint] = mapped.points;
+  execFileSync("adb", [
+    "-s", mapped.serial,
+    "shell", "input", "swipe",
+    String(startPoint.screenX), String(startPoint.screenY),
+    String(endPoint.screenX), String(endPoint.screenY),
+    String(durationMs),
+  ], { windowsHide: true, stdio: "pipe" });
+  await new Promise((resolve) => setTimeout(resolve, durationMs + 150));
+  return {
+    startPoint,
+    endPoint,
+    durationMs,
+    targetId: mapped.targetId,
+    currentOffset: mapped.currentOffset,
+    usedOffset: mapped.usedOffset,
+    cachedOffsetUsed: mapped.cachedOffsetUsed,
+    displaySize: mapped.displaySize,
+    devicePixelRatio: mapped.devicePixelRatio,
   };
 }
 async function waitForStableVisibleTouchTarget(locator, timeoutMs = 5_000) {
@@ -2016,6 +2063,133 @@ try {
       pageErrors,
       screenshotPath: path.relative(root, screenshotPath),
       pass: landingVisible && authenticatedAccountMenuVisible && overlayOpened && overlayClosed && pageErrors.length === 0,
+    };
+  } else if (requestedSurfaceTest === "card-swipe-add-touch") {
+    const drawTarget = page.locator('[data-tutorial-target="landing-draw-cards"]');
+    await drawTarget.waitFor({ state: "visible", timeout: 20_000 });
+    const drawTargetBox = await drawTarget.boundingBox();
+    if (!drawTargetBox) throw new Error("Draw-card control has no visible Android touch target.");
+    const openTouchPoint = await dispatchAndroidTouchTap(
+      page,
+      drawTargetBox.x + drawTargetBox.width / 2,
+      drawTargetBox.y + drawTargetBox.height / 2,
+    );
+    const swipeLayer = page.locator('[data-tutorial-layer="draw-cards"]');
+    const overlayOpened = await swipeLayer.waitFor({ state: "visible", timeout: 10_000 }).then(() => true).catch(() => false);
+    const swipeCard = swipeLayer.locator("[data-card-swipe-card]");
+    const cardReady = overlayOpened && await page.waitForFunction(() => {
+      const layer = document.querySelector('[data-tutorial-layer="draw-cards"]');
+      const card = layer?.querySelector("[data-card-swipe-card]");
+      return layer?.getAttribute("data-card-swipe-phase") === "open"
+        && layer.getAttribute("data-card-swipe-entry-complete") === "true"
+        && layer.getAttribute("data-card-swipe-incoming-state") === "idle"
+        && card !== null
+        && !card.classList.contains("pointer-events-none");
+    }, undefined, { timeout: 20_000 }).then(() => true).catch(() => false);
+    let swipeGesture = null;
+    let swipeTrace = [];
+    let mutationObserved = false;
+    let mutationStatus = null;
+    let persistedLocally = false;
+    let tierBehaviorRecorded = false;
+    let selectedCardTier = null;
+    let selectedCardText = null;
+    let mutatedSourceKey = null;
+    let mutationRequest = null;
+    let overlayClosedByTouch = false;
+    let closeTouchPoint = null;
+    if (cardReady) {
+      const swipeCardBox = await swipeCard.boundingBox();
+      if (!swipeCardBox) throw new Error("Ready swipe card has no visible Android touch target.");
+      selectedCardTier = await swipeCard.locator('[data-testid="card-tier-badge"]').textContent();
+      selectedCardText = (await swipeCard.innerText()).slice(0, 120);
+      const startX = swipeCardBox.x + swipeCardBox.width / 2;
+      const startY = swipeCardBox.y + swipeCardBox.height / 2;
+      const endX = Math.min(await page.evaluate(() => window.innerWidth - 10), startX + 180);
+      if (endX - startX < 112) throw new Error(`The Android viewport cannot fit the minimum right-swipe distance: ${JSON.stringify({ startX, endX })}`);
+      await swipeCard.evaluate((element) => {
+        window.__foxiesDeckSwipeTouchTrace = [];
+        for (const type of ["pointerdown", "pointermove", "pointerup", "pointercancel"]) {
+          element.addEventListener(type, () => window.__foxiesDeckSwipeTouchTrace.push(type), { capture: true });
+        }
+      });
+      const mutationResponse = page.waitForResponse((response) => {
+        const url = new URL(response.url());
+        return url.origin === appOrigin
+          && url.pathname === "/api/mobile/v1/mutate"
+          && response.request().method() === "POST";
+      }, { timeout: 20_000 });
+      swipeGesture = await dispatchAndroidTouchSwipe(page, startX, startY, endX, startY, 450);
+      swipeTrace = await page.evaluate(() => window.__foxiesDeckSwipeTouchTrace ?? []);
+      const response = await mutationResponse;
+      mutationStatus = response.status();
+      mutationRequest = response.request().postDataJSON();
+      mutatedSourceKey = mutationRequest?.sourceKey ?? null;
+      mutationObserved = mutationRequest?.operation === "add_card" && typeof mutatedSourceKey === "string";
+      if (mutationObserved) {
+        persistedLocally = await page.waitForFunction((sourceKey) => {
+          try {
+            const persisted = JSON.parse(localStorage.getItem("foxiesdeck:v3") ?? "null");
+            return Array.isArray(persisted?.state?.cards)
+              && persisted.state.cards.some((card) => card.cardId === sourceKey && card.status === "active");
+          } catch {
+            return false;
+          }
+        }, mutatedSourceKey, { timeout: 10_000 }).then(() => true).catch(() => false);
+        tierBehaviorRecorded = await page.waitForFunction(({ ownerId, languageCode, tier }) => {
+          try {
+            const key = `foxiesdeck:card-swipe-tier-behavior:v1:${encodeURIComponent(ownerId)}:${languageCode}`;
+            const stored = JSON.parse(localStorage.getItem(key) ?? "null");
+            return stored?.version === 1 && stored.recentAddedTiers?.at(-1) === tier;
+          } catch {
+            return false;
+          }
+        }, { ownerId: userId, languageCode: profile.preferredLanguageCode, tier: selectedCardTier?.trim() }, { timeout: 5_000 })
+          .then(() => true)
+          .catch(() => false);
+      }
+    }
+    const closeButton = swipeLayer.locator("button[data-mobile-back-close]");
+    if (overlayOpened && await closeButton.isVisible().catch(() => false)) {
+      const closeBox = await closeButton.boundingBox();
+      if (closeBox) {
+        closeTouchPoint = await dispatchAndroidTouchTap(
+          page,
+          closeBox.x + closeBox.width / 2,
+          closeBox.y + closeBox.height / 2,
+        );
+        overlayClosedByTouch = await swipeLayer.waitFor({ state: "hidden", timeout: 10_000 }).then(() => true).catch(() => false);
+      }
+    }
+    report = {
+      mode: "android-webview-local-vite-with-synthetic-auth-and-mocked-backend",
+      focusedSurface: requestedSurfaceTest,
+      classification: "isolated real Android right-swipe/add mutation and user-language tier-history probe; no live backend or visual parity",
+      interactionMethod: "adb shell input swipe through Android InputManager; DOM used only to locate the card and observe state",
+      route: await page.evaluate(() => `${location.pathname}${location.search}`),
+      viewport: await page.evaluate(() => ({ width: innerWidth, height: innerHeight, devicePixelRatio })),
+      landingVisible,
+      authenticatedAccountMenuVisible,
+      openTouchPoint,
+      overlayOpened,
+      cardReady,
+      selectedCardTier,
+      selectedCardText,
+      swipeGesture,
+      swipeTrace,
+      mutationObserved,
+      mutationStatus,
+      mutatedSourceKey,
+      mutationRequest: mutationRequest ? { operation: mutationRequest.operation, sourceKey: mutationRequest.sourceKey } : null,
+      persistedLocally,
+      tierBehaviorRecorded,
+      closeTouchPoint,
+      overlayClosedByTouch,
+      pageErrors,
+      pass: landingVisible && authenticatedAccountMenuVisible && overlayOpened && cardReady
+        && swipeTrace.includes("pointerdown") && swipeTrace.includes("pointermove") && swipeTrace.includes("pointerup")
+        && mutationObserved && mutationStatus === 200 && persistedLocally && tierBehaviorRecorded
+        && overlayClosedByTouch && pageErrors.length === 0,
     };
   } else if (requestedSurfaceTest === "card-center-touch") {
     const cardCenterToggle = page.locator('[data-tutorial-target="landing-card-center"]');
