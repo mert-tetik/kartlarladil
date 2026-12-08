@@ -477,6 +477,38 @@ describe("packaged Vite startup failure handling", () => {
   });
 });
 
+describe("legacy service worker upgrade safety", () => {
+  it("retires stale workers in the APK-served preflight before opening the packaged Vite UI", () => {
+    const launcher = fs.readFileSync(
+      path.join(PROJECT_ROOT, "scripts", "android-template", "LauncherActivity.java"),
+      "utf8",
+    );
+    const webViewClient = fs.readFileSync(
+      path.join(PROJECT_ROOT, "scripts", "android-template", "LocalMediaWebViewClient.java"),
+      "utf8",
+    );
+    const loadStartUrl = launcher.match(/private void loadStartUrl\(Intent intent\)\s*\{([\s\S]*?)\n    \}/u)?.[1] ?? "";
+    const preflight = launcher.match(/private void loadViteBundleAfterServiceWorkerPreflight\(Uri launch\)\s*\{([\s\S]*?)\n    \}/u)?.[1] ?? "";
+    const preflightScript = preflight.match(/String script = ([\s\S]*?);\s*String html =/u)?.[1] ?? "";
+    const completion = launcher.match(/completeVitePocServiceWorkerPreflight\(\)\s*\{([\s\S]*?)\n        \}/u)?.[1] ?? "";
+
+    expect(loadStartUrl).toContain("loadViteBundleAfterServiceWorkerPreflight(launch);");
+    expect(preflight).toContain('appOrigin + "/_vite-poc/"');
+    expect(preflightScript).toContain("registration.scope!==localScope");
+    expect(preflightScript).toContain("registration.unregister()");
+    expect(preflightScript).toContain("workers.getRegistrations()");
+    expect(preflightScript).toContain("legacy_worker_remains");
+    expect(preflightScript).toContain("legacy_sw_preflight_failed");
+    expect(preflightScript).not.toMatch(/localStorage\.clear|caches\.delete|indexedDB\.deleteDatabase/u);
+    expect(preflight).toContain('webView.loadUrl(appOrigin + "/_vite-poc/__native_preflight__.html");');
+    expect(webViewClient).toContain('if ("/_vite-poc/__native_preflight__.html".equals(path))');
+    expect(webViewClient).toContain('String assetPath = "foxiesdeck-vite/" + relativePath;');
+    expect(completion).toContain(".putInt(VITE_LEGACY_SW_PREFLIGHT_VERSION_KEY, VITE_LEGACY_SW_PREFLIGHT_VERSION)");
+    expect(completion).toContain(".commit();");
+    expect(completion).toContain("restartWebViewAfterViteServiceWorkerCleanup");
+  });
+});
+
 describe("Android WebView file input support", () => {
   it("forwards web file inputs to the native picker and returns the selected URIs", () => {
     const launcherSource = fs.readFileSync(
