@@ -62,7 +62,6 @@ export function WordMatchGame({ initialLevel }: WordMatchGameProps) {
   const sounds = useGameSounds();
   const startLevel = useGameProgressStore((state) => state.startLevel);
   const completeLevel = useGameProgressStore((state) => state.completeLevel);
-  const addLocalPoints = useGameProgressStore((state) => state.addPoints);
   const selectedLanguage = useGameProgressStore((state) => state.selectedLanguage);
 
   const [level, setLevel] = useState(initialLevel);
@@ -200,7 +199,6 @@ export function WordMatchGame({ initialLevel }: WordMatchGameProps) {
     if (allMatched) {
       const points = getPointsForLevel(level);
       completeLevel("wordMatch", level);
-      addLocalPoints("wordMatch", points);
       if (user) {
         updateProfileField({
           gamePoints: (user.profile.gamePoints ?? 0) + points,
@@ -219,7 +217,7 @@ export function WordMatchGame({ initialLevel }: WordMatchGameProps) {
       }
       setPhase("completed");
     }
-  }, [items, phase, level, sounds, completeLevel, addLocalPoints, user, refreshProfile, refreshEntitlements, updateProfileField]);
+  }, [items, phase, level, sounds, completeLevel, user, refreshProfile, refreshEntitlements, updateProfileField]);
 
   const handleItemClick = useCallback(
     (id: string) => {

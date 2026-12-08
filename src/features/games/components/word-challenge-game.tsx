@@ -43,7 +43,6 @@ export function WordChallengeGame({ initialLevel }: WordChallengeGameProps) {
   const sounds = useGameSounds();
   const startLevel = useGameProgressStore((state) => state.startLevel);
   const completeLevel = useGameProgressStore((state) => state.completeLevel);
-  const addLocalPoints = useGameProgressStore((state) => state.addPoints);
 
   const [level, setLevel] = useState(initialLevel);
   const [phase, setPhase] = useState<WordChallengePhase>("splash");
@@ -123,7 +122,6 @@ export function WordChallengeGame({ initialLevel }: WordChallengeGameProps) {
         if (isFinalAnswer) {
           const points = getPointsForLevel(level);
           completeLevel("wordChallenge", level);
-          addLocalPoints("wordChallenge", points);
           if (user) {
             updateProfileField({
               gamePoints: (user.profile.gamePoints ?? 0) + points,
@@ -151,7 +149,7 @@ export function WordChallengeGame({ initialLevel }: WordChallengeGameProps) {
         setPhase("failed");
       }
     },
-    [phase, currentItem, index, items.length, sounds, completeLevel, addLocalPoints, level, user, refreshProfile, refreshEntitlements, updateProfileField],
+    [phase, currentItem, index, items.length, sounds, completeLevel, level, user, refreshProfile, refreshEntitlements, updateProfileField],
   );
 
   const handleNextLevel = useCallback(() => {

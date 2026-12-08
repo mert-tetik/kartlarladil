@@ -34,6 +34,7 @@ const supportedFocusedSurfaceTests = new Set([
   "mobile-main-nav-touch",
   "mission-claim-touch",
   "ask-chat-touch",
+  "word-challenge-complete-level-touch",
   "games-launch-touch",
   "word-challenge-answer-touch",
   "landing-card-sheets-touch",
@@ -413,6 +414,8 @@ const profilePreferenceUpdateRequests = [];
 const themeUpdateRequests = [];
 let missionClaimRequest = null;
 let missionClaimResult = null;
+let gamePointsRequest = null;
+let gamePointsResult = null;
 
 function normalizeAppCookies(cookies) {
   return cookies
@@ -629,7 +632,7 @@ try {
         body = null;
       } else if (url.pathname === "/api/mobile/v1/bootstrap"
         && route.request().method() === "GET"
-        && ["quiz-worker-timing", "mission-claim-touch"].includes(requestedSurfaceTest)) {
+        && ["quiz-worker-timing", "mission-claim-touch", "word-challenge-complete-level-touch"].includes(requestedSurfaceTest)) {
         // These focused probes use a synthetic authenticated account. The
         // dashboard's daily-streak client may request bootstrap in parallel;
         // return its real consumer contract instead of the generic 503 mock.
@@ -716,12 +719,25 @@ try {
           },
         };
       } else if (url.pathname.endsWith("/rewards") && route.request().method() === "POST") {
-        body = {
-          success: true,
-          awarded: false,
-          points: 0,
-          balances: { blue: 0, green: 0, purple: 0 },
-        };
+        const rewardRequest = route.request().postDataJSON();
+        if (rewardRequest.operation === "game_points") {
+          gamePointsRequest = rewardRequest;
+          if (Number.isSafeInteger(rewardRequest.level) && rewardRequest.level > 0) {
+            // Synthetic server-side persistence mirrors increment_game_points.
+            // Level 1 is worth 10 points in the app's game-level rules.
+            profile.gamePoints += 10;
+            profileRow.game_points = profile.gamePoints;
+          }
+          gamePointsResult = { status: "success" };
+          body = gamePointsResult;
+        } else {
+          body = {
+            success: true,
+            awarded: false,
+            points: 0,
+            balances: { blue: profile.blueGems, green: profile.greenGems, purple: profile.purpleGems },
+          };
+        }
       } else if (url.pathname.endsWith("/cards/generate") && route.request().method() === "POST") {
         customCardGenerationRequest = route.request().postDataJSON();
         body = {
@@ -993,7 +1009,8 @@ try {
     if (url.origin !== appOrigin) return route.abort("blockedbyclient");
     return route.continue();
   });
-  await page.addInitScript((captureLandingReadiness) => {
+  await page.addInitScript(({ captureLandingReadiness, forceWordChallengeTrueItems }) => {
+    if (forceWordChallengeTrueItems) Math.random = () => 0.999999;
     const records = [];
     Object.defineProperty(window, "__foxiesDeckAndroidQuizLongTasks", {
       configurable: false,
@@ -1133,7 +1150,10 @@ try {
         },
       });
     }
-  }, requestedSurfaceTest === "landing-readiness-only");
+  }, {
+    captureLandingReadiness: requestedSurfaceTest === "landing-readiness-only",
+    forceWordChallengeTrueItems: requestedSurfaceTest === "word-challenge-complete-level-touch",
+  });
 
   authCookieDomains = [...new Set([
     ...previousCookies.map((cookie) => cookie.domain),
@@ -1151,16 +1171,31 @@ try {
     secure: new URL(appOrigin).protocol === "https:",
     sameSite: "Lax",
   }]);
-  const seedSyntheticStorage = ({ cacheKey, cacheValue }) => {
+  const seedSyntheticStorage = ({ cacheKey, cacheValue, seedGameProgress }) => {
     localStorage.setItem(cacheKey, cacheValue);
     localStorage.setItem("foxiesdeck:locale", "en");
     // The emulator may retain a guest's previous landing-language selection.
     // This synthetic profile owns a German card, so align the test selection.
     localStorage.setItem("foxiesdeck:landing-card-language", "de");
+    if (seedGameProgress) {
+      const defaultProgress = { currentLevel: 1, bestLevel: 0, totalPoints: 0 };
+      localStorage.setItem("foxiesdeck:games:progress", JSON.stringify({
+        state: {
+          progress: {
+            memory: defaultProgress,
+            wordChallenge: defaultProgress,
+            wordMatch: defaultProgress,
+          },
+          selectedLanguage: "de",
+        },
+        version: 0,
+      }));
+    }
   };
   const syntheticStorage = {
     cacheKey: profileCacheKey,
     cacheValue: profileCache,
+    seedGameProgress: requestedSurfaceTest === "word-challenge-complete-level-touch",
   };
   if (launchIsolatedBrowser) await page.addInitScript(seedSyntheticStorage, syntheticStorage);
   else await page.evaluate(seedSyntheticStorage, syntheticStorage);
@@ -3762,6 +3797,144 @@ try {
         && sendPointerTrace.includes("pointerdown") && sendPointerTrace.includes("pointerup")
         && sendPointerTrace.includes("click") && askResponseStatus === 200 && askRequestMatched
         && assistantReplyVisible && pageErrors.length === 0,
+    };
+  } else if (requestedSurfaceTest === "word-challenge-complete-level-touch") {
+    const gamesLink = page.locator('[data-mobile-main-nav] a[href$="/games"]');
+    await gamesLink.waitFor({ state: "visible", timeout: 10_000 });
+    const gamesLinkBox = await gamesLink.boundingBox();
+    if (!gamesLinkBox) throw new Error("Games navigation item has no visible Android touch bounds.");
+    const gamesNavigationTouchPoint = await dispatchAndroidTouchTap(
+      page,
+      gamesLinkBox.x + gamesLinkBox.width / 2,
+      gamesLinkBox.y + gamesLinkBox.height / 2,
+    );
+    const gamesRouteReached = await page.waitForURL((url) => url.pathname === "/_vite-poc/games", { timeout: 20_000 })
+      .then(() => true).catch(() => false);
+    const gamesRoot = page.locator("[data-games-active]");
+    const gamesRootVisible = gamesRouteReached
+      && await gamesRoot.waitFor({ state: "visible", timeout: 15_000 }).then(() => true).catch(() => false);
+    const gameOption = gamesRoot.locator('[data-game-select="wordChallenge"]');
+    const gameOptionBox = gamesRootVisible ? await gameOption.boundingBox() : null;
+    if (gamesRootVisible && !gameOptionBox) throw new Error("Word Challenge has no visible Android selection target.");
+    const selectionTouchPoint = gameOptionBox
+      ? await dispatchAndroidTouchTap(page, gameOptionBox.x + gameOptionBox.width / 2, gameOptionBox.y + gameOptionBox.height / 2)
+      : null;
+    const selectedGame = gameOptionBox && await page.waitForFunction(() => (
+      document.querySelector('[data-game-select="wordChallenge"]')?.getAttribute("aria-pressed") === "true"
+    ), undefined, { timeout: 10_000 }).then(() => true).catch(() => false);
+    const playButton = selectedGame ? gamesRoot.locator('[data-game-launch="wordChallenge"]') : null;
+    const playButtonBox = playButton ? await playButton.boundingBox() : null;
+    if (selectedGame && !playButtonBox) throw new Error("Word Challenge Play button has no visible Android touch bounds.");
+    const playTouchPoint = playButtonBox
+      ? await dispatchAndroidTouchTap(page, playButtonBox.x + playButtonBox.width / 2, playButtonBox.y + playButtonBox.height / 2)
+      : null;
+    const expectedGamePath = "/_vite-poc/games/word-challenge";
+    const gameRouteReached = await page.waitForURL((url) => url.pathname === expectedGamePath, { timeout: 20_000 })
+      .then(() => true).catch(() => false);
+    const gameUiReady = gameRouteReached
+      && await page.locator("[data-game-ui-ready]").waitFor({ state: "visible", timeout: 20_000 }).then(() => true).catch(() => false);
+    const launchCoverClosed = gameUiReady
+      && await page.locator("[data-game-launch-cover]").waitFor({ state: "hidden", timeout: 12_000 }).then(() => true).catch(() => false);
+    const correctAnswer = page.getByRole("button", { name: "Correct", exact: true });
+    const questionReady = launchCoverClosed
+      && await correctAnswer.waitFor({ state: "visible", timeout: 15_000 }).then(() => true).catch(() => false);
+    const correctAnswerTouchPoints = [];
+    const answerTransitionSettled = [];
+    const progressTransitions = [];
+    if (questionReady) {
+      await page.evaluate(() => {
+        window.__foxiesDeckWordChallengeCorrectTrace = [];
+        for (const type of ["pointerdown", "pointerup", "click"]) {
+          document.addEventListener(type, (event) => {
+            const button = event.target instanceof Element ? event.target.closest("button") : null;
+            if (button?.textContent?.trim() === "Correct") window.__foxiesDeckWordChallengeCorrectTrace.push(type);
+          }, true);
+        }
+      });
+      for (let answerIndex = 0; answerIndex < 7; answerIndex += 1) {
+        const transitionSettled = await page.waitForFunction(() => {
+          const currentScreen = document.querySelector('[data-game-ui-transition-screen="current"]');
+          return !currentScreen || currentScreen.getAnimations().every((animation) => animation.playState !== "running");
+        }, undefined, { timeout: 5_000 }).then(() => true).catch(() => false);
+        answerTransitionSettled.push(transitionSettled);
+        if (!transitionSettled) break;
+        const previousProgress = await page.locator('[data-game-header-item="progress"]').textContent();
+        const answerBox = await correctAnswer.boundingBox();
+        if (!answerBox) throw new Error(`Word Challenge correct answer ${answerIndex + 1} has no visible Android touch bounds.`);
+        correctAnswerTouchPoints.push(await dispatchAndroidTouchTap(
+          page,
+          answerBox.x + answerBox.width / 2,
+          answerBox.y + answerBox.height / 2,
+        ));
+        const advanced = await page.waitForFunction(({ previous, finalAnswer }) => {
+          if (finalAnswer) return Boolean(document.querySelector('[data-game-result-action="play"]'));
+          return (document.querySelector('[data-game-header-item="progress"]')?.textContent?.trim() ?? null) !== previous;
+        }, { previous: previousProgress, finalAnswer: answerIndex === 6 }, { timeout: 10_000 })
+          .then(() => true).catch(() => false);
+        const currentProgress = await page.locator('[data-game-header-item="progress"]').textContent().catch(() => null);
+        progressTransitions.push({ answerIndex: answerIndex + 1, previousProgress, currentProgress, advanced });
+        if (!advanced) break;
+      }
+    }
+    const levelComplete = await page.locator('[data-game-result-action="play"]')
+      .waitFor({ state: "visible", timeout: 10_000 }).then(() => true).catch(() => false);
+    const correctAnswerPointerTrace = await page.evaluate(() => window.__foxiesDeckWordChallengeCorrectTrace ?? []);
+    const localGameProgress = await page.evaluate(() => {
+      try {
+        return JSON.parse(localStorage.getItem("foxiesdeck:games:progress") ?? "null")?.state?.progress?.wordChallenge ?? null;
+      } catch {
+        return null;
+      }
+    });
+    const syntheticProfile = await page.evaluate((cacheKey) => {
+      try {
+        return JSON.parse(localStorage.getItem(cacheKey) ?? "null")?.profile ?? null;
+      } catch {
+        return null;
+      }
+    }, profileCacheKey);
+    await page.screenshot({ path: screenshotPath, fullPage: false });
+    report = {
+      mode: "android-webview-local-vite-with-synthetic-auth-and-mocked-backend",
+      focusedSurface: requestedSurfaceTest,
+      classification: "Word Challenge full level using seven deterministic correct answers, local progress/reward reconciliation through mocked v1 API; no live reward write",
+      interactionMethod: "ADB InputManager taps for navigation, game selection, start, and every answer; DOM used only for locating controls and observing state",
+      route: await page.evaluate(() => `${location.pathname}${location.search}`),
+      gamesNavigationTouchPoint,
+      gamesRouteReached,
+      gamesRootVisible,
+      selectionTouchPoint,
+      selectedGame,
+      playTouchPoint,
+      gameRouteReached,
+      gameUiReady,
+      launchCoverClosed,
+      questionReady,
+      correctAnswerTouchPoints,
+      answerTransitionSettled,
+      correctAnswerPointerTrace,
+      progressTransitions,
+      levelComplete,
+      gamePointsRequest,
+      gamePointsResult,
+      localGameProgress,
+      syntheticGamePoints: syntheticProfile?.gamePoints ?? null,
+      pageErrors,
+      apiPaths,
+      apiResponses,
+      failedRequests,
+      screenshotPath: path.relative(root, screenshotPath),
+      pass: gamesRouteReached && gamesRootVisible && selectedGame && Boolean(playTouchPoint)
+        && gameRouteReached && gameUiReady && launchCoverClosed && questionReady
+        && correctAnswerTouchPoints.length === 7 && answerTransitionSettled.length === 7
+        && answerTransitionSettled.every(Boolean)
+        && correctAnswerPointerTrace.filter((event) => event === "click").length === 7
+        && progressTransitions.length === 7 && progressTransitions.every((transition) => transition.advanced)
+        && levelComplete && gamePointsRequest?.operation === "game_points" && gamePointsRequest?.level === 1
+        && gamePointsResult?.status === "success"
+        && localGameProgress?.currentLevel === 2 && localGameProgress?.bestLevel === 1
+        && localGameProgress?.totalPoints === 10 && syntheticProfile?.gamePoints === 10
+        && pageErrors.length === 0,
     };
   } else if (requestedSurfaceTest === "word-challenge-answer-touch") {
     const gamesLink = page.locator('[data-mobile-main-nav] a[href$="/games"]');
