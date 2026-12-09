@@ -3878,6 +3878,14 @@ try {
     }
     const levelComplete = await page.locator('[data-game-result-action="play"]')
       .waitFor({ state: "visible", timeout: 10_000 }).then(() => true).catch(() => false);
+    const pointsRewardAnimationReachedTen = levelComplete
+      && await page.waitForFunction(() => {
+        const rewardDisplays = document.querySelector("[data-game-result-reward-displays]");
+        const score = rewardDisplays?.querySelector("[data-main-points-display]");
+        return Boolean(rewardDisplays && score
+          && Number.parseFloat(getComputedStyle(rewardDisplays).opacity) >= 0.95
+          && score.textContent?.trim() === "10");
+      }, undefined, { timeout: 10_000 }).then(() => true).catch(() => false);
     const correctAnswerPointerTrace = await page.evaluate(() => window.__foxiesDeckWordChallengeCorrectTrace ?? []);
     const localGameProgress = await page.evaluate(() => {
       try {
@@ -3915,6 +3923,7 @@ try {
       correctAnswerPointerTrace,
       progressTransitions,
       levelComplete,
+      pointsRewardAnimationReachedTen,
       gamePointsRequest,
       gamePointsResult,
       localGameProgress,
@@ -3930,7 +3939,8 @@ try {
         && answerTransitionSettled.every(Boolean)
         && correctAnswerPointerTrace.filter((event) => event === "click").length === 7
         && progressTransitions.length === 7 && progressTransitions.every((transition) => transition.advanced)
-        && levelComplete && gamePointsRequest?.operation === "game_points" && gamePointsRequest?.level === 1
+        && levelComplete && pointsRewardAnimationReachedTen
+        && gamePointsRequest?.operation === "game_points" && gamePointsRequest?.level === 1
         && gamePointsResult?.status === "success"
         && localGameProgress?.currentLevel === 2 && localGameProgress?.bestLevel === 1
         && localGameProgress?.totalPoints === 10 && syntheticProfile?.gamePoints === 10
