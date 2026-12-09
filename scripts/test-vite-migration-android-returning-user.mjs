@@ -4329,6 +4329,18 @@ try {
         readySelector: "[data-games-active]",
       },
       {
+        name: "practice",
+        href: "/ai-practice",
+        expectedPath: "/_vite-poc/ai-practice/de/character",
+        readySelector: "[data-ai-practice-character-list]",
+      },
+      {
+        name: "home",
+        href: "/_vite-poc",
+        expectedPath: "/_vite-poc",
+        readySelector: "[data-mobile-landing-dashboard]",
+      },
+      {
         name: "ask",
         href: "/ask",
         expectedPath: "/_vite-poc/ask/en",
