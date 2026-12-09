@@ -346,7 +346,10 @@ function isQuizPoolReadyToStart(pool: PreparedQuizPool, hasFixedQuestionType: bo
 }
 
 type QuizViewTransitionDocument = Document & {
-  startViewTransition?: (update: () => void) => { finished: Promise<void> };
+  startViewTransition?: (update: () => void) => {
+    ready: Promise<void>;
+    finished: Promise<void>;
+  };
 };
 
 type PendingQuizTransition = {
@@ -1424,8 +1427,11 @@ export function QuizStation({
         const transition = transitionDocument.startViewTransition!(() => {
           flushSync(update);
         });
-        // A rejected native transition must not become an unhandled promise
-        // rejection. Its update callback has already committed the state.
+        // The browser may abort the visual transition (for example after a
+        // viewport resize) even though its synchronous state update committed.
+        // Handle both native promises so that an animation-only abort cannot
+        // surface as an unhandled page error or undo the quiz state.
+        void transition.ready.catch(() => undefined);
         void transition.finished.catch(() => undefined);
         return;
       } catch {

@@ -26,6 +26,7 @@ const supportedFocusedSurfaceTests = new Set([
   "draw-overlay-touch",
   "draw-overlay-android-back",
   "quiz-worker-timing",
+  "quiz-first-answer-touch",
   "card-swipe-add-touch",
   "card-group-add-touch",
   "card-podium-touch",
@@ -187,6 +188,7 @@ async function dispatchAndroidTouchTap(page, x, y) {
     screenY,
     cssX: point.cssX,
     cssY: point.cssY,
+    serial: mapped.serial,
     devicePixelRatio: mapped.devicePixelRatio,
     targetId: mapped.targetId,
     currentOffset: mapped.currentOffset,
@@ -577,7 +579,7 @@ try {
       correctCount: 0,
       addedAt: new Date(Date.now() - index * 1_000).toISOString(),
     }))
-    : requestedSurfaceTest === "quiz-worker-timing"
+    : requestedSurfaceTest === "quiz-worker-timing" || requestedSurfaceTest === "quiz-first-answer-touch"
       ? [{ cardId: "de:A1:word:apple:noun", status: "active", correctCount: 0, addedAt: new Date().toISOString() }]
       : [];
   let syntheticAttempts = [];
@@ -699,9 +701,12 @@ try {
         && route.request().method() === "POST") {
         responseStatus = 204;
         body = null;
+      } else if (url.pathname.endsWith("/quiz/validate-answer")
+        && route.request().method() === "POST") {
+        body = { accepted: false };
       } else if (url.pathname === "/api/mobile/v1/bootstrap"
         && route.request().method() === "GET"
-        && ["quiz-worker-timing", "mission-claim-touch", "word-challenge-complete-level-touch", "memory-game-complete-level-touch", "word-match-incorrect-pair-touch", "word-match-complete-level-touch", "games-launch-touch", "word-challenge-answer-touch", "custom-card-create-touch", "missions-panel-touch", "daily-streak-calendar-touch", "leaderboard-consent-touch", "learned-review-intro-touch", "ai-practice-chat-touch", "free-card-limit-touch", "account-settings-touch", "landing-language-selection-touch"].includes(requestedSurfaceTest)) {
+        && ["quiz-worker-timing", "quiz-first-answer-touch", "mission-claim-touch", "word-challenge-complete-level-touch", "memory-game-complete-level-touch", "word-match-incorrect-pair-touch", "word-match-complete-level-touch", "games-launch-touch", "word-challenge-answer-touch", "custom-card-create-touch", "missions-panel-touch", "daily-streak-calendar-touch", "leaderboard-consent-touch", "learned-review-intro-touch", "ai-practice-chat-touch", "free-card-limit-touch", "account-settings-touch", "landing-language-selection-touch"].includes(requestedSurfaceTest)) {
         // These focused probes use a synthetic authenticated account. The
         // dashboard's daily-streak client may request bootstrap in parallel;
         // return its real consumer contract instead of the generic 503 mock.
@@ -1374,7 +1379,7 @@ try {
     }
   }, {
     captureLandingReadiness: requestedSurfaceTest === "landing-readiness-only",
-    captureQuizRouting: requestedSurfaceTest === "quiz-worker-timing",
+    captureQuizRouting: requestedSurfaceTest === "quiz-worker-timing" || requestedSurfaceTest === "quiz-first-answer-touch",
     forceWordChallengeTrueItems: requestedSurfaceTest === "word-challenge-complete-level-touch",
   });
 
@@ -1575,7 +1580,7 @@ try {
         && landingReadinessTrace.dashboard?.rect?.width > 0
         && pageErrors.length === 0),
     };
-  } else if (requestedSurfaceTest === "quiz-worker-timing") {
+  } else if (requestedSurfaceTest === "quiz-worker-timing" || requestedSurfaceTest === "quiz-first-answer-touch") {
     const quizStartedAt = await page.evaluate(() => performance.now());
     await page.evaluate(() => {
       window.__foxiesDeckQuizUiEvents = [];
@@ -1601,6 +1606,7 @@ try {
     let countSelectionVisible = false;
     let countOptionsReady = false;
     let firstQuestionVisible = false;
+    let quizAnswerTouch = null;
     let questionVisibleAtMs = null;
     let quizGuardDiagnostics = null;
     let diagnosticFailure = null;
@@ -1680,10 +1686,12 @@ try {
         return Boolean(button && !button.hasAttribute("disabled"));
       }, undefined, { timeout: 30_000 });
       try {
+        if (requestedSurfaceTest !== "quiz-first-answer-touch") {
         cpuProfileSession = await page.context().newCDPSession(page);
         await cpuProfileSession.send("Profiler.enable");
         await cpuProfileSession.send("Profiler.start");
         cpuProfileStarted = true;
+        }
       } catch (error) {
         cpuProfileError = error instanceof Error ? error.message : String(error);
         await cpuProfileSession?.detach().catch(() => undefined);
@@ -1862,10 +1870,119 @@ try {
           questionVisibleAtMs = await page.evaluate((startedAt) => performance.now() - startedAt, quizStartedAt);
           await stopCpuProfile();
           await page.screenshot({ path: screenshotPath, fullPage: false });
+          if (requestedSurfaceTest === "quiz-first-answer-touch") {
+            const questionType = await question.getAttribute("data-quiz-question-content");
+            await page.evaluate(() => {
+              window.__foxiesDeckQuizAnswerTouchEvents = [];
+              for (const type of ["pointerdown", "pointerup", "click"]) {
+                document.addEventListener(type, (event) => {
+                  const target = event.target instanceof Element
+                    ? event.target.closest("[data-quiz-question-content] button")
+                    : null;
+                  if (!target) return;
+                  window.__foxiesDeckQuizAnswerTouchEvents.push({
+                    type: event.type,
+                    trusted: event.isTrusted,
+                    label: (target.textContent ?? "").trim().slice(0, 100),
+                  });
+                }, true);
+              }
+            });
+            if (questionType === "text") {
+              const answerInput = question.locator('input[type="text"]');
+              await answerInput.waitFor({ state: "visible", timeout: 8_000 });
+              await tapControl(answerInput, "first-text-answer-input");
+              const serial = touchTrace.at(-1)?.touch?.serial;
+              if (!serial) throw new Error("quiz_text_input_touch_did_not_resolve_emulator");
+              execFileSync("adb", ["-s", serial, "shell", "input", "text", "apple"], {
+                windowsHide: true,
+                stdio: "pipe",
+              });
+              await answerInput.waitFor({ state: "visible", timeout: 2_000 });
+              await page.waitForFunction(() => {
+                const input = document.querySelector('[data-quiz-question-content="text"] input[type="text"]');
+                return input instanceof HTMLInputElement && input.value === "apple";
+              }, undefined, { timeout: 3_000 });
+              execFileSync("adb", ["-s", serial, "shell", "input", "keyevent", "4"], {
+                windowsHide: true,
+                stdio: "pipe",
+              });
+              const submitButton = question.locator("[data-quiz-question-actions] button").first();
+              const submitLabel = (await submitButton.innerText()).trim().slice(0, 100);
+              await tapControl(submitButton, "first-text-answer-submit");
+              await page.waitForFunction(() => {
+                const input = document.querySelector('[data-quiz-question-content="text"] input[type="text"]');
+                return input instanceof HTMLInputElement && input.disabled;
+              }, undefined, { timeout: 8_000 });
+              quizAnswerTouch = await page.evaluate(() => ({
+                feedback: "text-submitted",
+                disabled: document.querySelector('[data-quiz-question-content="text"] input[type="text"]')?.disabled ?? false,
+                touchEvents: window.__foxiesDeckQuizAnswerTouchEvents ?? [],
+              }));
+              quizAnswerTouch.questionType = questionType;
+              quizAnswerTouch.answerLabel = "apple";
+              quizAnswerTouch.submitLabel = submitLabel;
+            } else {
+              const answerOption = question.locator('button[data-quiz-answer-feedback="idle"]:visible').first();
+              await answerOption.waitFor({ state: "visible", timeout: 8_000 });
+              const optionIdentity = await answerOption.evaluate((element) => {
+                const identityAttribute = [
+                  "data-quiz-option",
+                  "data-quiz-group-option",
+                  "data-quiz-listening-option",
+                  "data-quiz-definition-option",
+                  "data-quiz-sentence-option",
+                  "data-quiz-true-false-option",
+                ].find((attribute) => element.hasAttribute(attribute));
+                return {
+                  questionType: element.closest("[data-quiz-question-content]")
+                    ?.getAttribute("data-quiz-question-content") ?? null,
+                  identityAttribute,
+                  identity: identityAttribute ? element.getAttribute(identityAttribute) : null,
+                  label: (element.textContent ?? "").trim().slice(0, 100),
+                };
+              });
+              if (!optionIdentity.identityAttribute || !optionIdentity.identity) {
+                throw new Error("quiz_first_answer_option_has_no_stable_identity");
+              }
+              await tapControl(answerOption, "first-choice-answer");
+              await page.waitForFunction(() => Array.from(document.querySelectorAll(
+                '[data-quiz-question-content] button[data-quiz-answer-feedback]',
+              )).some((element) => ["correct", "incorrect"].includes(
+                element.getAttribute("data-quiz-answer-feedback") ?? "",
+              )), undefined, { timeout: 8_000 });
+              quizAnswerTouch = await page.evaluate(({ identityAttribute, identity }) => {
+                const question = Array.from(document.querySelectorAll("[data-quiz-question-content]"))
+                  .find((element) => element.getClientRects().length > 0);
+                const selected = question
+                  ? Array.from(question.querySelectorAll("button[data-quiz-answer-feedback]"))
+                    .find((element) => element.getAttribute(identityAttribute) === identity)
+                  : null;
+                return {
+                  feedback: selected?.getAttribute("data-quiz-answer-feedback") ?? null,
+                  disabled: selected instanceof HTMLButtonElement ? selected.disabled : null,
+                  touchEvents: window.__foxiesDeckQuizAnswerTouchEvents ?? [],
+                };
+              }, optionIdentity);
+              quizAnswerTouch.questionType = optionIdentity.questionType;
+              quizAnswerTouch.answerLabel = optionIdentity.label;
+            }
+            const trustedAnswerClick = quizAnswerTouch.touchEvents.some((event) =>
+              event.type === "click" && event.trusted
+              && event.label === (quizAnswerTouch.submitLabel ?? quizAnswerTouch.answerLabel));
+            if (questionType === "text"
+              ? quizAnswerTouch.feedback !== "text-submitted" || !quizAnswerTouch.disabled || !trustedAnswerClick
+              : !["correct", "incorrect"].includes(quizAnswerTouch.feedback ?? "") || !trustedAnswerClick) {
+              throw new Error("quiz_first_answer_did_not_produce_trusted_feedback");
+            }
+            await page.screenshot({ path: screenshotPath, fullPage: false });
+          }
         }
-        await page.waitForFunction(() => (window.__foxiesDeckAndroidQuizWorkers ?? [])
-          .some((worker) => worker.messages.some((message) => message.poolComplete || message.error)),
-        undefined, { timeout: 45_000 }).catch(() => undefined);
+        if (requestedSurfaceTest !== "quiz-first-answer-touch") {
+          await page.waitForFunction(() => (window.__foxiesDeckAndroidQuizWorkers ?? [])
+            .some((worker) => worker.messages.some((message) => message.poolComplete || message.error)),
+          undefined, { timeout: 45_000 }).catch(() => undefined);
+        }
       }
     } catch (error) {
       diagnosticFailure = error instanceof Error ? error.message : String(error);
@@ -1918,7 +2035,9 @@ try {
     report = {
       mode: "android-webview-local-vite-with-synthetic-auth-and-mocked-backend",
       focusedSurface: requestedSurfaceTest,
-      classification: process.env.FOXIESDECK_ANDROID_QUIZ_GUARD_ONLY === "1"
+      classification: requestedSurfaceTest === "quiz-first-answer-touch"
+        ? "one-question answer-feedback slice only; no full quiz/reward acceptance or ANR attribution"
+        : process.env.FOXIESDECK_ANDROID_QUIZ_GUARD_ONLY === "1"
         ? "quiz route-guard-only diagnostic; count option not selected and catalog/pool completion not awaited; does not explain a separate Android ANR"
         : "quiz-worker diagnostic only; does not count as full quiz acceptance or explain a separate Android ANR",
       interactionMethod: "ADB InputManager taps; DOM used only to locate controls and read hit tests/telemetry",
@@ -1931,6 +2050,7 @@ try {
       cpuProfileError,
       firstQuestionVisible,
       questionVisibleAtMs,
+      quizAnswerTouch,
       quizGuardDiagnostics,
       touchTrace,
       diagnosticFailure,
@@ -1962,7 +2082,17 @@ try {
       stateScreenshotPath: countSelectionDiagnostics || presentationSelectionDiagnostics
         ? path.relative(root, quizStateScreenshotPath)
         : null,
-      pass: process.env.FOXIESDECK_ANDROID_QUIZ_GUARD_ONLY === "1"
+      pass: requestedSurfaceTest === "quiz-first-answer-touch"
+        ? Boolean(presentationSelectionVisible && countSelectionVisible && countOptionsReady
+          && firstQuestionVisible && quizAnswerTouch
+          && (["correct", "incorrect"].includes(quizAnswerTouch.feedback)
+            || (quizAnswerTouch.questionType === "text"
+              && quizAnswerTouch.feedback === "text-submitted"
+              && quizAnswerTouch.disabled === true))
+          && quizAnswerTouch.touchEvents.some((event) => event.type === "click" && event.trusted
+            && event.label === (quizAnswerTouch.submitLabel ?? quizAnswerTouch.answerLabel))
+          && !pageErrors.length && !failedRequests.length && !browserConsoleErrors.length)
+        : process.env.FOXIESDECK_ANDROID_QUIZ_GUARD_ONLY === "1"
         ? Boolean(presentationSelectionVisible && countSelectionVisible && countOptionsReady
           && quizGuardDiagnostics?.route.startsWith("/_vite-poc/learn")
           && quizGuardDiagnostics.countSelectionVisible
@@ -1980,6 +2110,7 @@ try {
   const skipAccountMenuSetup = [
     "account-menu-touch",
     "quiz-worker-timing",
+    "quiz-first-answer-touch",
     "missions-panel-touch",
     "pricing-details-touch",
     "theme-picker-touch",
