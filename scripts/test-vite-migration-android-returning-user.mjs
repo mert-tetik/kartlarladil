@@ -1645,6 +1645,12 @@ try {
     };
   } else if (requestedSurfaceTest === "quiz-worker-timing" || requestedSurfaceTest === "quiz-first-answer-touch") {
     const quizStartedAt = await page.evaluate(() => performance.now());
+    const quizPhaseTimings = [{ name: "diagnostic_started", elapsedMs: 0 }];
+    const recordQuizPhaseTiming = async (name) => {
+      const elapsedMs = await page.evaluate((startedAt) => Math.round(performance.now() - startedAt), quizStartedAt);
+      quizPhaseTimings.push({ name, elapsedMs });
+      return elapsedMs;
+    };
     await page.evaluate(() => {
       window.__foxiesDeckQuizUiEvents = [];
       for (const type of ["touchstart", "touchend", "pointerdown", "pointerup", "click", "animationend"]) {
@@ -1748,8 +1754,10 @@ try {
         const button = document.querySelector('[data-tutorial-target="start-learning"]');
         return Boolean(button && !button.hasAttribute("disabled"));
       }, undefined, { timeout: 30_000 });
+      await recordQuizPhaseTiming("start_learning_ready");
       try {
-        if (requestedSurfaceTest !== "quiz-first-answer-touch") {
+        if (requestedSurfaceTest !== "quiz-first-answer-touch"
+          && process.env.FOXIESDECK_ANDROID_QUIZ_DISABLE_CPU_PROFILE !== "1") {
         cpuProfileSession = await page.context().newCDPSession(page);
         await cpuProfileSession.send("Profiler.enable");
         await cpuProfileSession.send("Profiler.start");
@@ -1761,9 +1769,11 @@ try {
         cpuProfileSession = null;
       }
       await tapControl(startLearning, "start-learning");
+      await recordQuizPhaseTiming("start_learning_tapped");
 
       presentationSelectionVisible = await page.locator("[data-quiz-presentation-selection]")
         .waitFor({ state: "visible", timeout: 30_000 }).then(() => true).catch(() => false);
+      if (presentationSelectionVisible) await recordQuizPhaseTiming("presentation_selection_visible");
       if (!presentationSelectionVisible) {
         presentationSelectionDiagnostics = await page.evaluate(() => {
           const target = document.querySelector("[data-quiz-presentation-selection]");
@@ -1812,9 +1822,11 @@ try {
         throw new Error("quiz_presentation_not_visible");
       }
       await tapControl(page.locator('[data-quiz-presentation="classic"]'), "classic-presentation");
+      await recordQuizPhaseTiming("classic_presentation_tapped");
 
       countSelectionVisible = await page.locator("[data-quiz-count-selection]")
         .waitFor({ state: "visible", timeout: 20_000 }).then(() => true).catch(() => false);
+      if (countSelectionVisible) await recordQuizPhaseTiming("count_selection_visible");
       if (!countSelectionVisible) {
         countSelectionDiagnostics = await page.evaluate((startedAt) => {
           const describe = (element) => {
@@ -1905,6 +1917,7 @@ try {
         await page.screenshot({ path: quizStateScreenshotPath, fullPage: false }).catch(() => undefined);
         throw new Error("quiz_count_options_not_ready_before_20s_diagnostic_deadline");
       }
+      await recordQuizPhaseTiming("count_options_ready");
       if (process.env.FOXIESDECK_ANDROID_QUIZ_GUARD_ONLY === "1") {
         // Isolate the previously observed redirect window. Do not tap a count
         // option or wait for catalog/pool completion or a quiz question here.
@@ -1925,12 +1938,14 @@ try {
         await page.screenshot({ path: screenshotPath, fullPage: false });
       } else {
         await tapControl(firstCountOption, "one-question-session");
+        await recordQuizPhaseTiming("one_question_session_tapped");
 
         const question = page.locator("[data-quiz-question-content]:visible").first();
         firstQuestionVisible = await question.waitFor({ state: "visible", timeout: 90_000 })
           .then(() => true).catch(() => false);
         if (firstQuestionVisible) {
           questionVisibleAtMs = await page.evaluate((startedAt) => performance.now() - startedAt, quizStartedAt);
+          quizPhaseTimings.push({ name: "first_question_visible", elapsedMs: Math.round(questionVisibleAtMs) });
           await stopCpuProfile();
           await page.screenshot({ path: screenshotPath, fullPage: false });
           if (requestedSurfaceTest === "quiz-first-answer-touch") {
@@ -2087,6 +2102,7 @@ try {
           .map((entry) => ({ startOffsetMs: Math.round(entry.startTime - startedAt), durationMs: Math.round(entry.duration) })),
         visibleQuestionType: visibleQuestion?.getAttribute("data-quiz-question-content") ?? null,
         navigationDiagnostics: window.__foxiesDeckQuizRoutingDiagnostics ?? [],
+        quizUiEvents: window.__foxiesDeckQuizUiEvents ?? [],
       };
     }, quizStartedAt);
     const profiledWorker = quizTrace.workers.find((worker) =>
@@ -2104,6 +2120,7 @@ try {
         ? "quiz route-guard-only diagnostic; count option not selected and catalog/pool completion not awaited; does not explain a separate Android ANR"
         : "quiz-worker diagnostic only; does not count as full quiz acceptance or explain a separate Android ANR",
       interactionMethod: "ADB InputManager taps; DOM used only to locate controls and read hit tests/telemetry",
+      quizPhaseTimings,
       presentationSelectionVisible,
       countSelectionVisible,
       countOptionsReady,

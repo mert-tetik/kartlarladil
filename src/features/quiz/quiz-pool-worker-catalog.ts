@@ -10,6 +10,7 @@ export type QuizWorkerCoreRow = [
   termKind: VocabularyCard["termKind"],
   term: string,
   partOfSpeech: string,
+  pronunciation: string,
 ];
 
 export type QuizWorkerExampleRow = [exampleId: string, sentence: string, translation: string];
@@ -28,7 +29,7 @@ export interface QuizWorkerCatalogAssets {
 }
 
 export interface QuizWorkerCatalogManifest {
-  version: 1;
+  version: 2;
   cardCount: number;
   assets: {
     core: string;
@@ -60,6 +61,7 @@ export function createQuizWorkerCatalogAssets(
       card.termKind,
       card.term,
       card.partOfSpeech,
+      card.pronunciation,
     ]);
 
     const languageExamples = examples.get(card.language) ?? [];
@@ -111,7 +113,7 @@ export const CARD_DEFINITIONS: CardDefinitionMap = {};
 let catalogInitialized = false;
 
 export function createQuizPoolWorkerCards(rows: QuizWorkerCoreRow[]): VocabularyCard[] {
-  return rows.map(([id, sourceKey, englishKey, language, tier, termKind, term, partOfSpeech]) => ({
+  return rows.map(([id, sourceKey, englishKey, language, tier, termKind, term, partOfSpeech, pronunciation]) => ({
     id,
     sourceKey,
     englishKey,
@@ -122,7 +124,7 @@ export function createQuizPoolWorkerCards(rows: QuizWorkerCoreRow[]): Vocabulary
     translation: "",
     translations: {} as VocabularyCard["translations"],
     translationMeaningsByLocale: {} as VocabularyCard["translationMeaningsByLocale"],
-    pronunciation: "",
+    pronunciation,
     partOfSpeech,
     example: "",
     exampleTranslation: "",

@@ -49,6 +49,42 @@ describe("buildQuizPool", () => {
     expect(() => JSON.stringify(pool)).not.toThrow();
   });
 
+  it("publishes the quick-start question batch before preparing result and easy-learning catalog candidates", async () => {
+    const cards = VOCABULARY_CARDS
+      .filter((card) => card.language === "en" && card.tier === "A1")
+      .slice(0, 3);
+    const progress: QuizPoolProgressUpdate[] = [];
+
+    const pool = await buildQuizPool({
+      key: "feature-candidates-after-quick-start",
+      seed: "feature-candidates-after-quick-start",
+      cards: cards.map((card) => ({
+        cardId: card.id,
+        status: "active" as const,
+        correctCount: 0,
+        addedAt: "2026-01-01T00:00:00.000Z",
+      })),
+      customCards: [],
+      language: "en",
+      mode: "active",
+      locale: "tr",
+      normalQuestionType: "text",
+      bonusAfterEachNormalQuestion: false,
+    }, undefined, (update) => progress.push(update));
+
+    const quickStartUpdate = progress.find((update) => update.regularItems.length >= 2);
+    const featureMetadataUpdate = [...progress].reverse().find((update) =>
+      update.metadata?.deckAdditionCards.length && update.metadata.easyLearningCatalogCandidates.length,
+    );
+
+    expect(quickStartUpdate).toBeDefined();
+    expect(quickStartUpdate?.metadata).toBeUndefined();
+    expect(featureMetadataUpdate?.metadata?.deckAdditionCards).toHaveLength(10);
+    expect(featureMetadataUpdate?.metadata?.easyLearningCatalogCandidates.length).toBeGreaterThan(0);
+    expect(pool.deckAdditionCards).toHaveLength(10);
+    expect(pool.easyLearningCatalogCandidates.length).toBeGreaterThan(0);
+  });
+
   it("reports candidate diagnostics from the same catalog and filters used by quiz preparation", async () => {
     const card = VOCABULARY_CARDS.find((item) => item.language === "de")!;
     let diagnostics: Parameters<NonNullable<Parameters<typeof buildQuizPool>[3]>>[0] | undefined;

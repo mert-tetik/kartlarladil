@@ -10,6 +10,7 @@
     "build:vite:poc": "vite build --config vite.poc.config.ts",
     "test:vite:dev-assets": "node scripts/test-vite-dev-assets.mjs",
     "test:vite:quiz-catalog-dev": "node scripts/test-vite-quiz-catalog-dev.mjs",
+    "test:vite:catalog-preview": "node scripts/test-vite-quiz-catalog-preview.mjs",
     "build:android:vite-migration-debug": "node scripts/build-vite-migration-debug-apk.mjs",
     "test:android:vite-native-bridge": "node scripts/test-vite-native-capability-bridge.mjs",
     "test:android:vite-oauth-deep-link": "node scripts/test-vite-native-oauth-deep-link.mjs",

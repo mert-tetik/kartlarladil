@@ -86,6 +86,8 @@ export type PreparedQuizPool = {
   regularItems: QuizItem[];
   bonusCards: VocabularyCard[];
   bonusLearnedCards: VocabularyCard[];
+  deckAdditionCards: VocabularyCard[];
+  easyLearningCatalogCandidates: VocabularyCard[];
   bonusPlans: PreparedBonusPlan[];
   totalCandidateCount: number;
   metadataReady: boolean;
@@ -99,5 +101,7 @@ export type QuizPoolProgressUpdate = {
   metadata?: {
     bonusCards: VocabularyCard[];
     bonusLearnedCards: VocabularyCard[];
+    deckAdditionCards: VocabularyCard[];
+    easyLearningCatalogCandidates: VocabularyCard[];
   };
 };

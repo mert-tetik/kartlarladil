@@ -1,11 +1,19 @@
 import { customCardRegistry } from "@/features/cards/custom-card-registry";
 import { getRegisteredVocabularyCard, getVocabularyCardMetadata } from "@/features/cards/card-catalog-runtime";
-import type { CardStatus, InventoryCard, LanguageCode, VocabularyCard } from "@/types/domain";
+import type { CardStatus, InventoryCard, LanguageCode, Tier, VocabularyCard } from "@/types/domain";
 import { getInventoryCardLanguage } from "./active-card-limits";
 
 export interface InventoryCardView {
   inventory: InventoryCard;
   card: VocabularyCard;
+}
+
+export interface InventoryCardMetadataView {
+  inventory: InventoryCard;
+  id: string;
+  sourceKey: string;
+  language: LanguageCode;
+  tier: Tier;
 }
 
 export function isLearnedInventoryCard(inventory?: Pick<InventoryCard, "status">) {
@@ -44,15 +52,33 @@ export function countInventoryCards(input: {
   return count;
 }
 
-export function getInventoryCardMetadata(cards: readonly InventoryCard[]) {
+export function getInventoryCardMetadata(cards: readonly InventoryCard[]): InventoryCardMetadataView[] {
   return cards.flatMap((inventory) => {
     const customCard = customCardRegistry.findBySourceKey(inventory.cardId)
       ?? customCardRegistry.findById(inventory.cardId);
     const metadata = customCard
-      ? { id: customCard.id, language: customCard.language, tier: customCard.tier }
+      ? {
+          id: customCard.id,
+          sourceKey: customCard.sourceKey,
+          language: customCard.language,
+          tier: customCard.tier,
+        }
       : getVocabularyCardMetadata(inventory.cardId);
 
     return metadata ? [{ inventory, ...metadata }] : [];
+  });
+}
+
+export function filterInventoryCardMetadata(input: {
+  cards: readonly InventoryCard[];
+  language?: LanguageCode | "all";
+  status?: CardStatus | "all";
+}): InventoryCardMetadataView[] {
+  return getInventoryCardMetadata(input.cards).filter(({ inventory, language }) => {
+    const languageMatches = !input.language || input.language === "all" || language === input.language;
+    const normalizedStatus = typeof inventory.status === "string" ? inventory.status.trim().toLowerCase() : "";
+    const statusMatches = !input.status || input.status === "all" || normalizedStatus === input.status;
+    return languageMatches && statusMatches;
   });
 }
 

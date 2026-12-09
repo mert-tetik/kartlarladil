@@ -131,6 +131,8 @@ function createEmptyPool(key: string): PreparedQuizPool {
     regularItems: [],
     bonusCards: [],
     bonusLearnedCards: [],
+    deckAdditionCards: [],
+    easyLearningCatalogCandidates: [],
     bonusPlans: [],
     totalCandidateCount: 0,
     metadataReady: false,
@@ -154,7 +156,9 @@ function isProgressUpdate(value: unknown): value is QuizPoolProgressUpdate {
     return Boolean(
       update.metadata &&
       Array.isArray(update.metadata.bonusCards) && update.metadata.bonusCards.length <= MAX_BONUS_CARDS &&
-      Array.isArray(update.metadata.bonusLearnedCards) && update.metadata.bonusLearnedCards.length <= MAX_BONUS_CARDS,
+      Array.isArray(update.metadata.bonusLearnedCards) && update.metadata.bonusLearnedCards.length <= MAX_BONUS_CARDS &&
+      Array.isArray(update.metadata.deckAdditionCards) && update.metadata.deckAdditionCards.length <= 10 &&
+      Array.isArray(update.metadata.easyLearningCatalogCandidates) && update.metadata.easyLearningCatalogCandidates.length <= 256,
     );
   }
 
@@ -212,6 +216,8 @@ function appendProgress(active: ActivePreparation, update: QuizPoolProgressUpdat
     ...(update.metadata ? {
       bonusCards: update.metadata.bonusCards,
       bonusLearnedCards: update.metadata.bonusLearnedCards,
+      deckAdditionCards: update.metadata.deckAdditionCards,
+      easyLearningCatalogCandidates: update.metadata.easyLearningCatalogCandidates,
       metadataReady: true,
     } : {}),
   };

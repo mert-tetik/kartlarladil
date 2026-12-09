@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { countInventoryCards, getInventoryCardMetadata } from "./inventory-selectors";
+import {
+  countInventoryCards,
+  filterInventoryCardMetadata,
+  getInventoryCardMetadata,
+} from "./inventory-selectors";
 import type { InventoryCard } from "@/types/domain";
 
 const cards: InventoryCard[] = [
@@ -25,6 +29,17 @@ describe("inventory selectors without the vocabulary catalog", () => {
       { id: cards[0]!.cardId, language: "en", tier: "A1", status: "active" },
       { id: cards[1]!.cardId, language: "de", tier: "B1", status: "learned" },
       { id: cards[2]!.cardId, language: "en", tier: "C1", status: "active" },
+    ]);
+  });
+
+  it("filters quiz-eligible inventory using stable keys without loading the full catalog", () => {
+    expect(filterInventoryCardMetadata({ cards, language: "en", status: "active" }).map(({ id, language, tier }) => ({
+      id,
+      language,
+      tier,
+    }))).toEqual([
+      { id: cards[0]!.cardId, language: "en", tier: "A1" },
+      { id: cards[2]!.cardId, language: "en", tier: "C1" },
     ]);
   });
 });

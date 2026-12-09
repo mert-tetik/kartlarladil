@@ -373,7 +373,7 @@ function quizWorkerCatalogAssetPlugin(command: "build" | "serve"): Plugin {
       ...addAsset("examples", language, payload),
     }));
     const manifest = {
-      version: 1,
+      version: 2,
       cardCount: payloads.core.length,
       assets: {
         core: urls["core:all"],
@@ -464,14 +464,28 @@ function quizWorkerCatalogAssetPlugin(command: "build" | "serve"): Plugin {
     }
     if (!pathname.startsWith(viteBasePath)) return next();
     const relativePath = pathname.slice(viteBasePath.length);
-    const body = getCatalogAssets().gzipFiles.get(relativePath);
-    if (!body) return next();
+    if (!relativePath.startsWith("assets/quiz-worker-catalog-") || !relativePath.endsWith(".gzbin")) return next();
+
+    // The compressed catalog files are already emitted into the Vite output
+    // during build. Re-serializing all 59k cards here would block the preview
+    // server on the first quiz request, so serve the immutable packaged bytes.
+    const assetPath = path.resolve(viteOutputDirectory, relativePath);
+    if (!assetPath.startsWith(`${viteOutputDirectory}${path.sep}`)) return next();
+
+    let assetStats: fs.Stats;
+    try {
+      assetStats = fs.statSync(assetPath);
+    } catch {
+      return next();
+    }
+    if (!assetStats.isFile()) return next();
+
     response.statusCode = 200;
     response.setHeader("Content-Type", "application/json; charset=utf-8");
     response.setHeader("Content-Encoding", "gzip");
-    response.setHeader("Content-Length", body.byteLength);
+    response.setHeader("Content-Length", assetStats.size);
     response.setHeader("Cache-Control", "public, max-age=31536000, immutable");
-    response.end(body);
+    fs.createReadStream(assetPath).pipe(response);
   };
 
   return {

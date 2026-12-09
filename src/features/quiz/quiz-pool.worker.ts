@@ -103,7 +103,7 @@ async function ensureManifest() {
     return { manifest: null, asset: null as LoadedAsset | null };
   }
   const result = await fetchJsonAsset<QuizWorkerCatalogManifest>(__FOXIESDECK_VITE_QUIZ_WORKER_CATALOG_URL__);
-  if (result.value.version !== 1 || typeof result.value.assets?.core !== "string") {
+  if (result.value.version !== 2 || typeof result.value.assets?.core !== "string") {
     throw new Error("Quiz catalog manifest has an invalid shape");
   }
   catalogManifest = result.value;

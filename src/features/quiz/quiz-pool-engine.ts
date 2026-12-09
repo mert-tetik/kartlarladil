@@ -39,6 +39,11 @@ import type {
   QuizItem,
   QuizPoolProgressUpdate,
 } from "@/features/quiz/quiz-pool-types";
+import {
+  createQuizFeatureRandom,
+  selectDeckAdditionCards,
+  selectEasyLearningCatalogCandidates,
+} from "@/features/quiz/quiz-pool-feature-cards";
 
 export type NormalQuestionType =
   | "choice"
@@ -282,6 +287,9 @@ export async function buildQuizPool(
   const bonusLearnedCards = bonusInventoryCards
     .filter(({ inventory }) => inventory.status.trim().toLowerCase() === "learned")
     .map(({ card }) => card);
+  let deckAdditionCards: VocabularyCard[] = [];
+  let easyLearningCatalogCandidates: VocabularyCard[] = [];
+  let featureCardsPrepared = false;
   const forceBonusAfterEachQuestion = bonusAfterEachNormalQuestion && !normalQuestionType;
   const usedNonMatchingBonusKinds = new Set<BonusQuestionKind>();
   const regularItems: QuizItem[] = [];
@@ -298,13 +306,39 @@ export async function buildQuizPool(
       totalCandidateCount: candidates.length,
       regularItems: pendingRegularItems,
       bonusPlans: pendingBonusPlans,
-      ...(includeMetadata ? { metadata: { bonusCards, bonusLearnedCards } } : {}),
+      ...(includeMetadata ? {
+        metadata: {
+          bonusCards,
+          bonusLearnedCards,
+          deckAdditionCards,
+          easyLearningCatalogCandidates,
+        },
+      } : {}),
     };
     onProgress(update);
     pendingRegularItems = [];
     pendingBonusPlans = [];
     metadataSent = true;
     if (profilingEnabled) progressDispatchMs += now() - dispatchStartedAt;
+  };
+
+  const prepareFeatureCards = () => {
+    if (featureCardsPrepared) return;
+    const featureRandomSeed = `${seed}:${Date.now()}`;
+    deckAdditionCards = selectDeckAdditionCards(
+      cards,
+      language,
+      catalogCards,
+      customCards,
+      createQuizFeatureRandom(`${featureRandomSeed}:deck-addition`),
+    );
+    easyLearningCatalogCandidates = selectEasyLearningCatalogCandidates(
+      cards,
+      language,
+      catalogCards,
+      createQuizFeatureRandom(`${featureRandomSeed}:easy-learning`),
+    );
+    featureCardsPrepared = true;
   };
 
   emitProgress(true);
@@ -427,6 +461,13 @@ export async function buildQuizPool(
 
       if (pendingRegularItems.length >= QUIZ_POOL_PROGRESS_BATCH_SIZE) {
         emitProgress(false);
+        // The first complete question batch is enough to start a quiz. Keep
+        // result-only/easy-learning candidate scans behind that quick-start
+        // boundary, then publish their metadata as a separate worker update.
+        if (!featureCardsPrepared) {
+          prepareFeatureCards();
+          emitProgress(true);
+        }
       }
     }
     const yieldStartedAt = now();
@@ -435,6 +476,10 @@ export async function buildQuizPool(
   }
 
   if (!metadataSent || pendingRegularItems.length > 0) emitProgress(false);
+  if (!featureCardsPrepared) {
+    prepareFeatureCards();
+    emitProgress(true);
+  }
 
   if (shouldCancel()) throw new DOMException("Quiz preparation cancelled", "AbortError");
   if (onPerformanceDiagnostics) {
@@ -460,6 +505,8 @@ export async function buildQuizPool(
     regularItems,
     bonusCards,
     bonusLearnedCards,
+    deckAdditionCards,
+    easyLearningCatalogCandidates,
     bonusPlans,
     totalCandidateCount: candidates.length,
     metadataReady: true,

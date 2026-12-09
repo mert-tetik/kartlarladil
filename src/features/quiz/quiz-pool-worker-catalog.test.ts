@@ -21,7 +21,7 @@ import { hydrateQuizWorkerCards } from "@/features/quiz/quiz-pool-worker-card-hy
 
 describe("quiz pool worker catalog injection", () => {
   it("hydrates the worker-only catalog and definitions once without replacing exported references", () => {
-    const rows = [["en:A1:word:hello", "en:A1:word:hello", "hello", "en", "A1", "word", "hello", "noun"]] as const;
+    const rows = [["en:A1:word:hello", "en:A1:word:hello", "hello", "en", "A1", "word", "hello", "noun", "həˈloʊ"]] as const;
     const cards = createQuizPoolWorkerCards(rows as never);
     const definitions = {
       "en:A1:word:hello": { tr: "merhaba" },
@@ -67,12 +67,13 @@ describe("split quiz worker catalog assets", () => {
       sourceCard.termKind,
       sourceCard.term,
       sourceCard.partOfSpeech,
+      sourceCard.pronunciation,
     ]);
     for (const uiLocale of LOCALE_CODES) {
       const studyLocale = getStudyLocale(sourceCard.language, uiLocale);
       expect(assets.translations[studyLocale]?.[0]).toBe(getPrimaryCardTranslation(sourceCard, uiLocale));
     }
-    expect(assets.core[0]).toHaveLength(8);
+    expect(assets.core[0]).toHaveLength(9);
   });
 
   it("keeps definition locales, per-card overrides, and indexed examples in separate packs", () => {
@@ -110,7 +111,7 @@ describe("split quiz worker catalog assets", () => {
       term: sourceCard.term,
     });
     expect(card).not.toHaveProperty("grammarByLocale", sourceCard.grammarByLocale);
-    expect(card.pronunciation).toBe("");
+    expect(card.pronunciation).toBe(sourceCard.pronunciation);
   });
 });
 

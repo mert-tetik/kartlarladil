@@ -8,19 +8,33 @@ import { preview } from "vite";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const outputDirectory = process.env.FOXIESDECK_VITE_OUT_DIR ?? ".vite-browser-migration";
 const absoluteOutputDirectory = path.resolve(root, outputDirectory);
-const reportDirectory = path.join(root, ".android-migration-artifacts");
+const reportDirectory = process.env.FOXIESDECK_VITE_REPORT_DIR
+  ? path.resolve(root, process.env.FOXIESDECK_VITE_REPORT_DIR)
+  : path.join(root, ".android-migration-artifacts");
 const baseUrl = "http://127.0.0.1:4173";
+const harnessStartedAt = process.hrtime.bigint();
+const elapsedHarnessMs = () => Number(process.hrtime.bigint() - harnessStartedAt) / 1e6;
+const harnessDiagnostics = { previewReadyMs: null, browserLaunchMs: null, navigationCallStartMs: null, navigationCallEndMs: null, pageEvents: [], serverEvents: [] };
 
 process.env.FOXIESDECK_VITE_OUT_DIR = outputDirectory;
 const server = await preview({
   configFile: path.join(root, "vite.poc.config.ts"),
   preview: { host: "127.0.0.1", port: 4173, strictPort: true },
 });
+harnessDiagnostics.previewReadyMs = elapsedHarnessMs();
+server.httpServer.prependListener("request", (request, response) => {
+  if (request.url !== "/_vite-poc/") return;
+  const event = { type: "request", atMs: elapsedHarnessMs(), method: request.method, path: request.url };
+  harnessDiagnostics.serverEvents.push(event);
+  response.once("finish", () => harnessDiagnostics.serverEvents.push({ type: "response_finish", atMs: elapsedHarnessMs(), statusCode: response.statusCode }));
+});
 
 let browser;
 try {
   await fs.access(path.join(absoluteOutputDirectory, "index.html"));
+  const browserLaunchStartedAt = elapsedHarnessMs();
   browser = await chromium.launch({ headless: true });
+  harnessDiagnostics.browserLaunchMs = elapsedHarnessMs() - browserLaunchStartedAt;
   const context = await browser.newContext({
     viewport: { width: 412, height: 915 },
     deviceScaleFactor: 1,
@@ -29,6 +43,12 @@ try {
   const page = await context.newPage();
   const pageErrors = [];
   const failedRequests = [];
+  page.on("request", (request) => {
+    if (request.isNavigationRequest()) harnessDiagnostics.pageEvents.push({ type: "navigation_request", atMs: elapsedHarnessMs(), url: request.url() });
+  });
+  page.on("response", (response) => {
+    if (response.request().isNavigationRequest()) harnessDiagnostics.pageEvents.push({ type: "navigation_response", atMs: elapsedHarnessMs(), status: response.status(), url: response.url() });
+  });
   page.on("pageerror", (error) => pageErrors.push(error.message));
   page.on("requestfailed", (request) => {
     const url = new URL(request.url());
@@ -37,7 +57,9 @@ try {
     }
   });
 
+  harnessDiagnostics.navigationCallStartMs = elapsedHarnessMs();
   await page.goto(`${baseUrl}/_vite-poc/`, { waitUntil: "domcontentloaded", timeout: 30_000 });
+  harnessDiagnostics.navigationCallEndMs = elapsedHarnessMs();
   await page.waitForFunction(
     () => {
       const visible = (selector) => {
@@ -90,6 +112,33 @@ try {
     const criticalJsCssFontBytes = jsBytes + cssBytes + fontBytes;
     const criticalTransferBytes = bootstrapHtmlBytes
       + critical.reduce((total, entry) => total + (entry.transferSize || entry.encodedBodySize || 0), 0);
+    const navigationTiming = navigation ? {
+      startTime: navigation.startTime,
+      responseStart: navigation.responseStart,
+      responseEnd: navigation.responseEnd,
+      domInteractive: navigation.domInteractive,
+      domContentLoadedEventEnd: navigation.domContentLoadedEventEnd,
+      loadEventEnd: navigation.loadEventEnd,
+      duration: navigation.duration,
+      transferSize: navigation.transferSize,
+      encodedBodySize: navigation.encodedBodySize,
+      decodedBodySize: navigation.decodedBodySize,
+    } : null;
+    const slowestResources = [...critical]
+      .sort((left, right) => right.duration - left.duration)
+      .slice(0, 15)
+      .map((entry) => ({
+        path: new URL(entry.name, location.href).pathname,
+        type: entry.initiatorType,
+        startTime: Math.round(entry.startTime),
+        duration: Math.round(entry.duration),
+        requestStart: Math.round(entry.requestStart),
+        responseStart: Math.round(entry.responseStart),
+        responseEnd: Math.round(entry.responseEnd),
+        transferBytes: entry.transferSize,
+        encodedBytes: entry.encodedBodySize,
+        decodedBytes: entry.decodedBodySize,
+      }));
     const budget = {
       criticalJsCssFontLimitBytes: 2.5 * 1024 * 1024,
       criticalVisibleMediaLimitBytes: 1 * 1024 * 1024,
@@ -105,6 +154,8 @@ try {
     return {
       location: `${location.pathname}${location.search}`,
       title: document.title,
+      navigationTiming,
+      slowestResources,
       milestones: window.__foxiesDeckVitePocMilestones ?? [],
       dashboardVisible: Boolean(document.querySelector("[data-mobile-landing-dashboard]")),
       gatewayVisible: Boolean(document.querySelector("[data-mobile-auth-gateway]")),
@@ -168,7 +219,7 @@ try {
     };
   });
 
-  const report = { ...evidence, deferredPreloadEvidence, pageErrors, failedRequests, screenshotPath };
+  const report = { ...evidence, harnessDiagnostics, deferredPreloadEvidence, pageErrors, failedRequests, screenshotPath };
   console.log(JSON.stringify(report, null, 2));
 
   if (
