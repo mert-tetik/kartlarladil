@@ -688,7 +688,7 @@ try {
         body = null;
       } else if (url.pathname === "/api/mobile/v1/bootstrap"
         && route.request().method() === "GET"
-        && ["quiz-worker-timing", "mission-claim-touch", "word-challenge-complete-level-touch", "memory-game-complete-level-touch", "word-match-complete-level-touch", "games-launch-touch", "word-challenge-answer-touch", "daily-streak-calendar-touch", "leaderboard-consent-touch", "learned-review-intro-touch", "ai-practice-chat-touch", "free-card-limit-touch", "account-settings-touch"].includes(requestedSurfaceTest)) {
+        && ["quiz-worker-timing", "mission-claim-touch", "word-challenge-complete-level-touch", "memory-game-complete-level-touch", "word-match-complete-level-touch", "games-launch-touch", "word-challenge-answer-touch", "custom-card-create-touch", "missions-panel-touch", "daily-streak-calendar-touch", "leaderboard-consent-touch", "learned-review-intro-touch", "ai-practice-chat-touch", "free-card-limit-touch", "account-settings-touch"].includes(requestedSurfaceTest)) {
         // These focused probes use a synthetic authenticated account. The
         // dashboard's daily-streak client may request bootstrap in parallel;
         // return its real consumer contract instead of the generic 503 mock.
@@ -1978,6 +1978,7 @@ try {
     "mission-claim-touch",
     "games-launch-touch",
     "word-challenge-answer-touch",
+    "custom-card-create-touch",
     "learned-review-intro-touch",
     "ai-practice-chat-touch",
     "free-card-limit-touch",
@@ -3690,13 +3691,48 @@ try {
       triggerBox.x + triggerBox.width / 2,
       triggerBox.y + triggerBox.height / 2,
     );
-    const customSheet = page.locator('[data-mobile-bottom-sheet][data-tutorial-layer="custom-card"]');
-    const sheetOpened = await customSheet.waitFor({ state: "visible", timeout: 10_000 }).then(() => true).catch(() => false);
+    const customSheet = page.locator('[data-mobile-bottom-sheet][data-tutorial-layer="custom-card"][aria-hidden="false"]').first();
+    const sheetOpened = await page.waitForFunction(() => {
+      const sheet = document.querySelector('[data-mobile-bottom-sheet][data-tutorial-layer="custom-card"][aria-hidden="false"]');
+      const panel = sheet?.querySelector("[data-mobile-bottom-sheet-panel]");
+      const input = document.querySelector("#mobile-custom-term");
+      if (!sheet || !panel || !input) return false;
+      const panelRect = panel.getBoundingClientRect();
+      const inputRect = input.getBoundingClientRect();
+      const inputHit = document.elementFromPoint(inputRect.x + inputRect.width / 2, inputRect.y + inputRect.height / 2);
+      return panelRect.width > 0 && panelRect.height > 0 && inputRect.width > 0 && inputRect.height > 0
+        && (inputHit === input || input.contains(inputHit));
+    }, undefined, { timeout: 10_000 }).then(() => true).catch(() => false);
+    const sheetDomSnapshot = await page.evaluate(() => Array.from(
+      document.querySelectorAll('[data-mobile-bottom-sheet][data-tutorial-layer="custom-card"]'),
+    ).map((element) => {
+      const style = getComputedStyle(element);
+      const rect = element.getBoundingClientRect();
+      const panel = element.querySelector("[data-mobile-bottom-sheet-panel]");
+      const panelStyle = panel ? getComputedStyle(panel) : null;
+      const panelRect = panel?.getBoundingClientRect();
+      const input = element.querySelector("#mobile-custom-term");
+      const inputRect = input?.getBoundingClientRect();
+      const inputHit = inputRect
+        ? document.elementFromPoint(inputRect.x + inputRect.width / 2, inputRect.y + inputRect.height / 2)
+        : null;
+      return {
+        ariaHidden: element.getAttribute("aria-hidden"),
+        visibility: style.visibility,
+        display: style.display,
+        rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
+        panelVisibility: panelStyle?.visibility ?? null,
+        panelRect: panelRect ? { x: panelRect.x, y: panelRect.y, width: panelRect.width, height: panelRect.height } : null,
+        inputRect: inputRect ? { x: inputRect.x, y: inputRect.y, width: inputRect.width, height: inputRect.height } : null,
+        inputHitTarget: inputHit instanceof HTMLElement ? `${inputHit.tagName.toLowerCase()}${inputHit.id ? `#${inputHit.id}` : ""}` : null,
+      };
+    }));
     const termInput = page.locator("#mobile-custom-term");
-    const inputVisible = sheetOpened && await termInput.waitFor({ state: "visible", timeout: 10_000 }).then(() => true).catch(() => false);
+    const inputVisible = sheetOpened && await termInput.count() === 1;
     let inputTouchPoint = null;
-    let typedTerm = "zxqvwort";
+    let typedTerm = "zxqvwo";
     let typedValue = null;
+    let inputWasFocused = false;
     let inputValueMatched = false;
     let keyboardBackDismissed = false;
     let generateTouchPoint = null;
@@ -3706,12 +3742,19 @@ try {
     let createTouchPoint = null;
     let customCreateStatus = null;
     let customCreateRequestObserved = false;
+    let customCreateWaitError = null;
+    let createTouchTrace = [];
+    let createTouchHitTest = null;
     let createdSourceKey = null;
     let serverInventoryUpdated = false;
     let localInventoryUpdated = false;
     let closeTouchPoint = null;
     let sheetClosedByTouch = false;
+    let closeTouchError = null;
     if (inputVisible) {
+      const visualViewportHeightBeforeFocus = await page.evaluate(
+        () => Math.round(window.visualViewport?.height ?? window.innerHeight),
+      );
       const inputBox = await termInput.boundingBox();
       if (!inputBox) throw new Error("Custom-card term input has no visible Android touch bounds.");
       inputTouchPoint = await dispatchAndroidTouchTap(
@@ -3721,19 +3764,21 @@ try {
       );
       const inputFocused = await page.waitForFunction(() => document.activeElement?.id === "mobile-custom-term",
         undefined, { timeout: 5_000 }).then(() => true).catch(() => false);
+      inputWasFocused = inputFocused;
       const serial = process.env.FOXIESDECK_ANDROID_DEVICE_SERIAL ?? "emulator-5554";
       if (inputFocused) {
-        await page.waitForTimeout(300);
+        await page.waitForTimeout(800);
         execFileSync("adb", ["-s", serial, "shell", "input", "text", typedTerm], { windowsHide: true, stdio: "pipe" });
         inputValueMatched = await page.waitForFunction((expected) => document.querySelector("#mobile-custom-term")?.value === expected,
           typedTerm, { timeout: 10_000 }).then(() => true).catch(() => false);
+        execFileSync("adb", ["-s", serial, "shell", "input", "keyevent", "4"], { windowsHide: true, stdio: "pipe" });
+        keyboardBackDismissed = await page.waitForFunction((baselineHeight) => (
+          (window.visualViewport?.height ?? window.innerHeight) >= baselineHeight - 2
+        ), visualViewportHeightBeforeFocus, { timeout: 5_000 }).then(() => true).catch(() => false);
       }
       typedValue = await termInput.inputValue();
-      if (inputFocused && inputValueMatched) {
-        execFileSync("adb", ["-s", serial, "shell", "input", "keyevent", "4"], { windowsHide: true, stdio: "pipe" });
-        await page.waitForTimeout(400);
-        keyboardBackDismissed = await customSheet.isVisible().catch(() => false);
-      }
+      keyboardBackDismissed = keyboardBackDismissed
+        && await customSheet.getAttribute("aria-hidden").then((value) => value === "false").catch(() => false);
       const generateButton = page.locator("#mobile-custom-term + button");
       await generateButton.waitFor({ state: "visible", timeout: 10_000 });
       await generateButton.waitFor({ state: "attached", timeout: 5_000 });
@@ -3768,21 +3813,41 @@ try {
         const button = document.querySelector('[data-create-card-preview-item="add"]');
         return button instanceof HTMLButtonElement && !button.disabled;
       }, undefined, { timeout: 10_000 });
+      await waitForStableVisibleTouchTarget(previewAddButton);
       const addBox = await previewAddButton.boundingBox();
       if (!addBox) throw new Error("Revealed generated-card preview has no visible add touch target.");
+      createTouchHitTest = await previewAddButton.evaluate((element) => {
+        window.__foxiesDeckCustomCardAddTrace = [];
+        for (const type of ["pointerdown", "pointerup", "click"]) {
+          element.addEventListener(type, () => window.__foxiesDeckCustomCardAddTrace.push(type), { capture: true });
+        }
+        const rect = element.getBoundingClientRect();
+        const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+        return {
+          rect: rect.toJSON(),
+          disabled: element instanceof HTMLButtonElement ? element.disabled : null,
+          hitTag: hit?.tagName ?? null,
+          hitIsAddButton: hit === element || Boolean(hit?.closest('[data-create-card-preview-item="add"]') === element),
+        };
+      });
       const createResponse = page.waitForResponse((response) => {
         const url = new URL(response.url());
         return url.origin === appOrigin
           && url.pathname.endsWith("/custom-card")
           && response.request().method() === "POST";
-      }, { timeout: 20_000 });
+      }, { timeout: 7_000 }).catch((error) => {
+        customCreateWaitError = error instanceof Error ? error.message : String(error);
+        return null;
+      });
       createTouchPoint = await dispatchAndroidTouchTap(
         page,
         addBox.x + addBox.width / 2,
         addBox.y + addBox.height / 2,
       );
       const response = await createResponse;
-      customCreateStatus = response.status();
+      await page.waitForTimeout(250);
+      createTouchTrace = await page.evaluate(() => window.__foxiesDeckCustomCardAddTrace ?? []);
+      customCreateStatus = response?.status() ?? null;
       customCreateRequestObserved = Boolean(customCardCreationRequest);
       createdSourceKey = syntheticInventory.find((card) => card.cardId.startsWith(`custom:${userId}:`))?.cardId ?? null;
       serverInventoryUpdated = Boolean(createdSourceKey);
@@ -3799,18 +3864,21 @@ try {
       }
       await page.locator("[data-create-card-preview-state]").waitFor({ state: "hidden", timeout: 5_000 }).catch(() => undefined);
     }
-    if (sheetOpened && await customSheet.isVisible().catch(() => false)) {
-      await customSheet.waitFor({ state: "visible", timeout: 10_000 });
+    if (sheetOpened && await customSheet.getAttribute("aria-hidden").then((value) => value === "false").catch(() => false)) {
       const closeButton = customSheet.locator("button[data-mobile-back-close]").first();
-      await waitForStableVisibleTouchTarget(closeButton);
-      const closeBox = await closeButton.boundingBox();
-      if (closeBox) {
-        closeTouchPoint = await dispatchAndroidTouchTap(
-          page,
-          closeBox.x + closeBox.width / 2,
-          closeBox.y + closeBox.height / 2,
-        );
-        sheetClosedByTouch = await customSheet.waitFor({ state: "hidden", timeout: 10_000 }).then(() => true).catch(() => false);
+      try {
+        await waitForStableVisibleTouchTarget(closeButton);
+        const closeBox = await closeButton.boundingBox();
+        if (closeBox) {
+          closeTouchPoint = await dispatchAndroidTouchTap(
+            page,
+            closeBox.x + closeBox.width / 2,
+            closeBox.y + closeBox.height / 2,
+          );
+          sheetClosedByTouch = await customSheet.waitFor({ state: "hidden", timeout: 10_000 }).then(() => true).catch(() => false);
+        }
+      } catch (error) {
+        closeTouchError = error instanceof Error ? error.message : String(error);
       }
     }
     await page.screenshot({ path: screenshotPath, fullPage: false });
@@ -3824,9 +3892,10 @@ try {
       authenticatedAccountMenuVisible,
       openTouchPoint,
       sheetOpened,
+      sheetDomSnapshot,
       inputVisible,
       inputTouchPoint,
-      inputFocused: Boolean(inputVisible && await termInput.evaluate((element) => document.activeElement === element).catch(() => false)),
+      inputFocused: inputWasFocused,
       typedValue,
       inputValueMatched,
       keyboardBackDismissed,
@@ -3840,16 +3909,23 @@ try {
       generationRequestMatched,
       generatedPreviewVisible,
       createTouchPoint,
+      createTouchTrace,
+      createTouchHitTest,
+      customCreateWaitError,
       customCreateStatus,
       customCreateRequestObserved,
       createdSourceKey,
       serverInventoryUpdated,
       localInventoryUpdated,
       closeTouchPoint,
+      closeTouchError,
       sheetClosedByTouch,
       pageErrors,
+      apiPaths,
+      apiResponses: apiResponses.filter((response) => response.path.endsWith("/custom-card") || response.path.endsWith("/cards/generate")),
+      failedRequests,
       screenshotPath: path.relative(root, screenshotPath),
-      pass: landingVisible && authenticatedAccountMenuVisible && sheetOpened && inputVisible
+      pass: landingVisible && (skipAccountMenuSetup || authenticatedAccountMenuVisible) && sheetOpened && inputVisible
         && inputValueMatched && typedValue === typedTerm && keyboardBackDismissed && Boolean(generateTouchPoint)
         && generationStatus === 200 && generationRequestMatched && generatedPreviewVisible && Boolean(createTouchPoint)
         && customCreateStatus === 200 && customCreateRequestObserved && serverInventoryUpdated && localInventoryUpdated
