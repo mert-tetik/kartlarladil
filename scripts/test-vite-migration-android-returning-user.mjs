@@ -688,7 +688,7 @@ try {
         body = null;
       } else if (url.pathname === "/api/mobile/v1/bootstrap"
         && route.request().method() === "GET"
-        && ["quiz-worker-timing", "mission-claim-touch", "word-challenge-complete-level-touch", "memory-game-complete-level-touch", "word-match-complete-level-touch", "daily-streak-calendar-touch", "leaderboard-consent-touch", "learned-review-intro-touch", "ai-practice-chat-touch", "free-card-limit-touch", "account-settings-touch"].includes(requestedSurfaceTest)) {
+        && ["quiz-worker-timing", "mission-claim-touch", "word-challenge-complete-level-touch", "memory-game-complete-level-touch", "word-match-complete-level-touch", "games-launch-touch", "word-challenge-answer-touch", "daily-streak-calendar-touch", "leaderboard-consent-touch", "learned-review-intro-touch", "ai-practice-chat-touch", "free-card-limit-touch", "account-settings-touch"].includes(requestedSurfaceTest)) {
         // These focused probes use a synthetic authenticated account. The
         // dashboard's daily-streak client may request bootstrap in parallel;
         // return its real consumer contract instead of the generic 503 mock.
@@ -1977,6 +1977,7 @@ try {
     "offline-note-close-protection-touch",
     "mission-claim-touch",
     "games-launch-touch",
+    "word-challenge-answer-touch",
     "learned-review-intro-touch",
     "ai-practice-chat-touch",
     "free-card-limit-touch",
@@ -5718,6 +5719,8 @@ try {
       && await page.locator("[data-game-ui-ready]").waitFor({ state: "visible", timeout: 20_000 }).then(() => true).catch(() => false);
     const launchCoverClosed = launchCoverOpened
       && await launchCover.waitFor({ state: "hidden", timeout: 10_000 }).then(() => true).catch(() => false);
+    const gameUiScreenshotCaptured = gameUiReady
+      && await page.screenshot({ path: screenshotPath, fullPage: false, timeout: 5_000 }).then(() => true).catch(() => false);
     const selectionTouchTrace = await page.evaluate(() => window.__foxiesDeckGameSelectionTouchTrace ?? []);
     report = {
       mode: "android-webview-local-vite-with-synthetic-auth-and-mocked-backend",
@@ -5742,6 +5745,8 @@ try {
       gameRouteReached,
       gameUiReady,
       launchCoverClosed,
+      gameUiScreenshotCaptured,
+      screenshotPath: gameUiScreenshotCaptured ? path.relative(root, screenshotPath) : null,
       pageErrors,
       apiPaths,
       apiResponses,
@@ -5751,7 +5756,7 @@ try {
         && selectionTouchTrace.includes("pointerdown") && selectionTouchTrace.includes("pointerup")
         && selectionTouchTrace.includes("click") && selectedGame === targetGame
         && playButtonGame === targetGame && Boolean(playTouchPoint) && launchCoverOpened
-        && gameRouteReached && gameUiReady && launchCoverClosed && pageErrors.length === 0,
+        && gameRouteReached && gameUiReady && launchCoverClosed && gameUiScreenshotCaptured && pageErrors.length === 0,
     };
   } else if (requestedSurfaceTest === "daily-streak-calendar-touch") {
     const trigger = page.locator("[data-mobile-day-streak-action]");
