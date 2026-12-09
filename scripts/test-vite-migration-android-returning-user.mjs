@@ -24,6 +24,7 @@ const supportedFocusedSurfaceTests = new Set([
   "landing-language-selection-touch",
   "account-menu-touch",
   "draw-overlay-touch",
+  "draw-overlay-android-back",
   "quiz-worker-timing",
   "card-swipe-add-touch",
   "card-group-add-touch",
@@ -2782,7 +2783,7 @@ try {
       screenshotPath: path.relative(root, screenshotPath),
       pass: landingVisible && !initialExpanded && opened && emailVisible && closedByTouch && pageErrors.length === 0,
     };
-  } else if (requestedSurfaceTest === "draw-overlay-touch") {
+  } else if (requestedSurfaceTest === "draw-overlay-touch" || requestedSurfaceTest === "draw-overlay-android-back") {
     const drawTarget = page.locator('[data-tutorial-target="landing-draw-cards"]');
     await drawTarget.waitFor({ state: "visible", timeout: 20_000 });
     const drawTargetBox = await drawTarget.boundingBox();
@@ -2792,6 +2793,8 @@ try {
     let openTouchPoint = null;
     let closeTouchPoint = null;
     let closeTouchDispatched = false;
+    let androidBackDispatched = false;
+    let androidBackKeptAppForeground = false;
     openTouchPoint = await dispatchAndroidTouchTap(
       page,
       drawTargetBox.x + drawTargetBox.width / 2,
@@ -2802,26 +2805,49 @@ try {
       .then(() => true)
       .catch(() => false);
     if (overlayOpened) {
-      const closeButton = drawOverlay.locator("button[data-mobile-back-close]");
-      await waitForStableVisibleTouchTarget(closeButton);
-      const closeBox = await closeButton.boundingBox();
-      if (closeBox) {
-        closeTouchPoint = await dispatchAndroidTouchTap(
-          page,
-          closeBox.x + closeBox.width / 2,
-          closeBox.y + closeBox.height / 2,
-        );
-        closeTouchDispatched = true;
+      if (requestedSurfaceTest === "draw-overlay-android-back") {
+        const serial = process.env.FOXIESDECK_ANDROID_DEVICE_SERIAL ?? "emulator-5554";
+        execFileSync("adb", ["-s", serial, "shell", "input", "keyevent", "4"], { windowsHide: true, stdio: "pipe" });
+        androidBackDispatched = true;
         overlayClosed = await drawOverlay.waitFor({ state: "hidden", timeout: 10_000 })
           .then(() => true)
           .catch(() => false);
+        const foreground = execFileSync("adb", ["-s", serial, "shell", "dumpsys", "activity", "activities"], {
+          windowsHide: true,
+          encoding: "utf8",
+          stdio: "pipe",
+        });
+        const expectedPackage = process.env.FOXIESDECK_ANDROID_PACKAGE_NAME ?? "com.LigidTools.Glidecore.vitefullqa2";
+        androidBackKeptAppForeground = foreground
+          .split(/\r?\n/u)
+          .some((line) => line.includes("topResumedActivity=") && line.includes(expectedPackage));
+      } else {
+        const closeButton = drawOverlay.locator("button[data-mobile-back-close]");
+        await waitForStableVisibleTouchTarget(closeButton);
+        const closeBox = await closeButton.boundingBox();
+        if (closeBox) {
+          closeTouchPoint = await dispatchAndroidTouchTap(
+            page,
+            closeBox.x + closeBox.width / 2,
+            closeBox.y + closeBox.height / 2,
+          );
+          closeTouchDispatched = true;
+          overlayClosed = await drawOverlay.waitFor({ state: "hidden", timeout: 10_000 })
+            .then(() => true)
+            .catch(() => false);
+        }
       }
     }
     await page.screenshot({ path: screenshotPath, fullPage: false });
     report = {
       mode: "android-webview-local-vite-with-synthetic-auth-and-mocked-backend",
       focusedSurface: requestedSurfaceTest,
-      interactionMethod: "adb shell input tap through Android InputManager; automated emulator touch injection, not manual physical-device validation",
+      classification: requestedSurfaceTest === "draw-overlay-android-back"
+        ? "focused Android system-back dismissal of the draw sheet; not general navigation/back-stack acceptance"
+        : "focused draw-sheet touch open/close; not full card-draw acceptance",
+      interactionMethod: requestedSurfaceTest === "draw-overlay-android-back"
+        ? "sheet opened by ADB touchscreen tap; closed by Android KEYCODE_BACK through the native-to-WebView bridge"
+        : "adb shell input tap through Android InputManager; automated emulator touch injection, not manual physical-device validation",
       route: await page.evaluate(() => `${location.pathname}${location.search}`),
       viewport: await page.evaluate(() => ({ width: innerWidth, height: innerHeight, devicePixelRatio })),
       landingVisible,
@@ -2830,12 +2856,17 @@ try {
       touchInputDispatched: openTouchPoint !== null,
       openTouchPoint,
       drawOverlayOpened: overlayOpened,
+      androidBackDispatched,
+      androidBackKeptAppForeground,
       closeTouchDispatched,
       closeTouchPoint,
-      drawOverlayClosedByTouch: overlayClosed,
+      drawOverlayClosed: overlayClosed,
+      drawOverlayClosedByTouch: requestedSurfaceTest === "draw-overlay-touch" ? overlayClosed : null,
       pageErrors,
       screenshotPath: path.relative(root, screenshotPath),
-      pass: landingVisible && authenticatedAccountMenuVisible && overlayOpened && overlayClosed && pageErrors.length === 0,
+      pass: landingVisible && authenticatedAccountMenuVisible && overlayOpened && overlayClosed
+        && (requestedSurfaceTest !== "draw-overlay-android-back" || (androidBackDispatched && androidBackKeptAppForeground))
+        && pageErrors.length === 0,
     };
   } else if (requestedSurfaceTest === "card-swipe-add-touch") {
     const drawTarget = page.locator('[data-tutorial-target="landing-draw-cards"]');
