@@ -1981,6 +1981,7 @@ try {
     "ai-practice-chat-touch",
     "free-card-limit-touch",
     "daily-streak-calendar-touch",
+    "leaderboard-consent-touch",
   ].includes(requestedSurfaceTest ?? "");
   if (!skipAccountMenuSetup) {
     await accountButton.first().waitFor({ state: "visible", timeout: 5_000 });
