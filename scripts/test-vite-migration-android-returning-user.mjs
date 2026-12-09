@@ -35,6 +35,7 @@ const supportedFocusedSurfaceTests = new Set([
   "mission-claim-touch",
   "ask-chat-touch",
   "word-challenge-complete-level-touch",
+  "memory-game-complete-level-touch",
   "games-launch-touch",
   "word-challenge-answer-touch",
   "landing-card-sheets-touch",
@@ -632,7 +633,7 @@ try {
         body = null;
       } else if (url.pathname === "/api/mobile/v1/bootstrap"
         && route.request().method() === "GET"
-        && ["quiz-worker-timing", "mission-claim-touch", "word-challenge-complete-level-touch"].includes(requestedSurfaceTest)) {
+        && ["quiz-worker-timing", "mission-claim-touch", "word-challenge-complete-level-touch", "memory-game-complete-level-touch"].includes(requestedSurfaceTest)) {
         // These focused probes use a synthetic authenticated account. The
         // dashboard's daily-streak client may request bootstrap in parallel;
         // return its real consumer contract instead of the generic 503 mock.
@@ -1195,7 +1196,7 @@ try {
   const syntheticStorage = {
     cacheKey: profileCacheKey,
     cacheValue: profileCache,
-    seedGameProgress: requestedSurfaceTest === "word-challenge-complete-level-touch",
+    seedGameProgress: ["word-challenge-complete-level-touch", "memory-game-complete-level-touch"].includes(requestedSurfaceTest),
   };
   if (launchIsolatedBrowser) await page.addInitScript(seedSyntheticStorage, syntheticStorage);
   else await page.evaluate(seedSyntheticStorage, syntheticStorage);
@@ -3939,6 +3940,238 @@ try {
         && answerTransitionSettled.every(Boolean)
         && correctAnswerPointerTrace.filter((event) => event === "click").length === 7
         && progressTransitions.length === 7 && progressTransitions.every((transition) => transition.advanced)
+        && levelComplete && pointsRewardAnimationReachedTen
+        && gamePointsRequest?.operation === "game_points" && gamePointsRequest?.level === 1
+        && gamePointsResult?.status === "success"
+        && localGameProgress?.currentLevel === 2 && localGameProgress?.bestLevel === 1
+        && localGameProgress?.totalPoints === 10 && syntheticProfile?.gamePoints === 10
+        && pageErrors.length === 0,
+    };
+  } else if (requestedSurfaceTest === "memory-game-complete-level-touch") {
+    const gamesLink = page.locator('[data-mobile-main-nav] a[href$="/games"]');
+    await gamesLink.waitFor({ state: "visible", timeout: 10_000 });
+    const gamesLinkBox = await gamesLink.boundingBox();
+    if (!gamesLinkBox) throw new Error("Games navigation item has no visible Android touch bounds.");
+    const gamesNavigationTouchPoint = await dispatchAndroidTouchTap(
+      page,
+      gamesLinkBox.x + gamesLinkBox.width / 2,
+      gamesLinkBox.y + gamesLinkBox.height / 2,
+    );
+    const gamesRouteReached = await page.waitForURL((url) => url.pathname === "/_vite-poc/games", { timeout: 20_000 })
+      .then(() => true).catch(() => false);
+    const gamesRoot = page.locator("[data-games-active]");
+    const gamesRootVisible = gamesRouteReached
+      && await gamesRoot.waitFor({ state: "visible", timeout: 15_000 }).then(() => true).catch(() => false);
+    const gameSelectionAnimationsSettled = gamesRootVisible && await page.waitForFunction(() => {
+      const options = Array.from(document.querySelectorAll("[data-game-select]"));
+      return options.length === 3 && options.every((option) => (
+        option.getAnimations({ subtree: true }).every((animation) => animation.playState !== "running")
+      ));
+    }, undefined, { timeout: 8_000 }).then(() => true).catch(() => false);
+    const gameSelectionBeforeTouch = gamesRootVisible ? await page.locator("[data-game-select]").evaluateAll((elements) => (
+      elements.map((element) => ({
+        game: element.getAttribute("data-game-select"),
+        selected: element.getAttribute("aria-pressed"),
+        rect: element.getBoundingClientRect().toJSON(),
+      }))
+    )) : [];
+    const gameOption = gamesRoot.locator('[data-game-select="memory"]');
+    const gameOptionBox = gameSelectionAnimationsSettled ? await gameOption.boundingBox() : null;
+    if (gamesRootVisible && !gameOptionBox) throw new Error("Memory game has no visible Android selection target.");
+    const memoryTouchHitsTarget = gameOptionBox && await gameOption.evaluate((element) => {
+      const rect = element.getBoundingClientRect();
+      const target = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+      return target === element || (target instanceof Node && element.contains(target));
+    });
+    let selectionPointerTrace = [];
+    const selectionTouchPoint = gameOptionBox
+      ? await gameOption.evaluate((element) => {
+        window.__foxiesDeckMemorySelectionTrace = [];
+        for (const type of ["pointerdown", "pointerup", "click"]) {
+          element.addEventListener(type, () => window.__foxiesDeckMemorySelectionTrace.push(type), { capture: true });
+        }
+      }).then(() => dispatchAndroidTouchTap(page, gameOptionBox.x + gameOptionBox.width / 2, gameOptionBox.y + gameOptionBox.height / 2))
+      : null;
+    selectionPointerTrace = await page.evaluate(() => window.__foxiesDeckMemorySelectionTrace ?? []);
+    const selectedGame = gameOptionBox && await page.waitForFunction(() => (
+      document.querySelector('[data-game-select="memory"]')?.getAttribute("aria-pressed") === "true"
+    ), undefined, { timeout: 10_000 }).then(() => true).catch(() => false);
+    const playButton = selectedGame ? gamesRoot.locator('[data-game-launch="memory"]') : null;
+    const playButtonBox = playButton ? await playButton.boundingBox() : null;
+    if (selectedGame && !playButtonBox) throw new Error("Memory game Play button has no visible Android touch bounds.");
+    const playTouchPoint = playButtonBox
+      ? await dispatchAndroidTouchTap(page, playButtonBox.x + playButtonBox.width / 2, playButtonBox.y + playButtonBox.height / 2)
+      : null;
+    const expectedGamePath = "/_vite-poc/games/memory";
+    const gameRouteReached = await page.waitForURL((url) => url.pathname === expectedGamePath, { timeout: 20_000 })
+      .then(() => true).catch(() => false);
+    const gameUiReady = gameRouteReached
+      && await page.locator("[data-game-ui-ready]").waitFor({ state: "visible", timeout: 20_000 }).then(() => true).catch(() => false);
+    const launchCoverClosed = gameUiReady
+      && await page.locator("[data-game-launch-cover]").waitFor({ state: "hidden", timeout: 12_000 }).then(() => true).catch(() => false);
+    const cardsRevealed = launchCoverClosed && await page.waitForFunction(() => {
+      const cards = Array.from(document.querySelectorAll("button[data-memory-card]"));
+      return cards.length === 8 && cards.every((card) => card.getAttribute("data-card-face") === "front");
+    }, undefined, { timeout: 12_000 }).then(() => true).catch(() => false);
+    const revealedCards = cardsRevealed ? await page.locator("button[data-memory-card]").evaluateAll((elements) => (
+      elements.map((element) => ({ id: element.getAttribute("data-memory-card"), label: element.getAttribute("aria-label") }))
+    )) : [];
+    const pairBuckets = new Map();
+    for (const card of revealedCards) {
+      if (typeof card.id !== "string" || typeof card.label !== "string" || card.label === "Reveal memory card") continue;
+      pairBuckets.set(card.label, [...(pairBuckets.get(card.label) ?? []), card.id]);
+    }
+    const memoryPairs = [...pairBuckets.entries()]
+      .filter(([, ids]) => ids.length === 2)
+      .map(([term, ids]) => ({ term, cardIds: ids }));
+    const revealMatchedTerms = memoryPairs.length === 4 && await page.waitForFunction(() => {
+      const cards = Array.from(document.querySelectorAll("button[data-memory-card]"));
+      return cards.length === 8 && cards.every((card) => card.getAttribute("data-card-face") === "back");
+    }, undefined, { timeout: 10_000 }).then(() => true).catch(() => false);
+    const cardLayoutScreenshotPath = screenshotPath.replace(/\.png$/u, "-card-layout.png");
+    const rawCardLayout = revealMatchedTerms ? await page.locator("button[data-memory-card]").evaluateAll((elements) => (
+      elements.map((element) => {
+        const rect = element.getBoundingClientRect();
+        return {
+          id: element.getAttribute("data-memory-card"),
+          x: rect.x,
+          y: rect.y,
+          width: rect.width,
+          height: rect.height,
+          centerX: rect.x + rect.width / 2,
+          centerY: rect.y + rect.height / 2,
+        };
+      })
+    )) : [];
+    const cardLayout = await page.evaluate(({ raw, touchPoint }) => raw.map((card) => {
+      const screenX = Math.round(touchPoint.usedOffset.x + card.centerX * touchPoint.devicePixelRatio);
+      const screenY = Math.round(touchPoint.usedOffset.y + card.centerY * touchPoint.devicePixelRatio);
+      return {
+        ...card,
+        screenX,
+        screenY,
+        withinDisplay: screenX >= 0 && screenX < touchPoint.displaySize.width
+          && screenY >= 0 && screenY < touchPoint.displaySize.height,
+      };
+    }), { raw: rawCardLayout, touchPoint: gamesNavigationTouchPoint });
+    const cardsWithinDisplay = cardLayout.length === 8 && cardLayout.every((card) => card.withinDisplay);
+    if (revealMatchedTerms) await page.screenshot({ path: cardLayoutScreenshotPath, fullPage: false });
+    const cardTouchPoints = [];
+    const cardTransitionSettled = [];
+    const progressTransitions = [];
+    if (revealMatchedTerms && cardsWithinDisplay) {
+      await page.evaluate(() => {
+        window.__foxiesDeckMemoryCardTrace = [];
+        for (const type of ["pointerdown", "pointerup", "click"]) {
+          document.addEventListener(type, (event) => {
+            const button = event.target instanceof Element ? event.target.closest("button[data-memory-card]") : null;
+            if (button) window.__foxiesDeckMemoryCardTrace.push({ type, id: button.getAttribute("data-memory-card") });
+          }, true);
+        }
+      });
+      for (const [pairIndex, pair] of memoryPairs.entries()) {
+        const previousProgress = await page.locator('[data-game-header-item="progress"]').textContent();
+        for (const cardId of pair.cardIds) {
+          const card = page.locator(`button[data-memory-card="${cardId}"]`);
+          const box = await card.boundingBox();
+          if (!box) throw new Error(`Memory card ${cardId} has no visible Android touch bounds.`);
+          cardTouchPoints.push({
+            cardId,
+            point: await dispatchAndroidTouchTap(page, box.x + box.width / 2, box.y + box.height / 2),
+          });
+          const cardFlipped = await page.waitForFunction((id) => (
+            document.querySelector(`button[data-memory-card="${id}"]`)?.getAttribute("data-card-face") === "front"
+          ), cardId, { timeout: 5_000 }).then(() => true).catch(() => false);
+          cardTransitionSettled.push(cardFlipped);
+          if (!cardFlipped) break;
+        }
+        if (cardTransitionSettled.slice(-2).some((settled) => !settled)) break;
+        const advanced = await page.waitForFunction(({ previous, finalPair }) => {
+          if (finalPair) return Boolean(document.querySelector('[data-game-result-action="play"]'))
+            || (document.querySelector('[data-game-header-item="progress"]')?.textContent?.trim() ?? null) !== previous;
+          return (document.querySelector('[data-game-header-item="progress"]')?.textContent?.trim() ?? null) !== previous;
+        }, { previous: previousProgress, finalPair: pairIndex === memoryPairs.length - 1 }, { timeout: 10_000 })
+          .then(() => true).catch(() => false);
+        const currentProgress = await page.locator('[data-game-header-item="progress"]').textContent().catch(() => null);
+        progressTransitions.push({ pairIndex: pairIndex + 1, previousProgress, currentProgress, advanced });
+        if (!advanced) break;
+      }
+    }
+    const levelComplete = await page.locator('[data-game-result-action="play"]')
+      .waitFor({ state: "visible", timeout: 10_000 }).then(() => true).catch(() => false);
+    const pointsRewardAnimationReachedTen = levelComplete
+      && await page.waitForFunction(() => {
+        const rewardDisplays = document.querySelector("[data-game-result-reward-displays]");
+        const score = rewardDisplays?.querySelector("[data-main-points-display]");
+        return Boolean(rewardDisplays && score
+          && Number.parseFloat(getComputedStyle(rewardDisplays).opacity) >= 0.95
+          && score.textContent?.trim() === "10");
+      }, undefined, { timeout: 10_000 }).then(() => true).catch(() => false);
+    const cardPointerTrace = await page.evaluate(() => window.__foxiesDeckMemoryCardTrace ?? []);
+    const localGameProgress = await page.evaluate(() => {
+      try {
+        return JSON.parse(localStorage.getItem("foxiesdeck:games:progress") ?? "null")?.state?.progress?.memory ?? null;
+      } catch {
+        return null;
+      }
+    });
+    const syntheticProfile = await page.evaluate((cacheKey) => {
+      try {
+        return JSON.parse(localStorage.getItem(cacheKey) ?? "null")?.profile ?? null;
+      } catch {
+        return null;
+      }
+    }, profileCacheKey);
+    await page.screenshot({ path: screenshotPath, fullPage: false });
+    report = {
+      mode: "android-webview-local-vite-with-synthetic-auth-and-mocked-backend",
+      focusedSurface: requestedSurfaceTest,
+      classification: "Memory game full level using eight card touches, local progress/reward reconciliation through mocked v1 API; no live reward write",
+      interactionMethod: "ADB InputManager taps for navigation, game selection, launch, and every card; DOM used only to identify visible matching terms, locate controls, and observe state",
+      route: await page.evaluate(() => `${location.pathname}${location.search}`),
+      gamesNavigationTouchPoint,
+      gamesRouteReached,
+      gamesRootVisible,
+      gameSelectionAnimationsSettled,
+      gameSelectionBeforeTouch,
+      memoryTouchHitsTarget,
+      selectionTouchPoint,
+      selectionPointerTrace,
+      selectedGame,
+      playTouchPoint,
+      gameRouteReached,
+      gameUiReady,
+      launchCoverClosed,
+      cardsRevealed,
+      revealedCardCount: revealedCards.length,
+      matchingTermPairCount: memoryPairs.length,
+      revealMatchedTerms,
+      memoryPairs,
+      cardLayout,
+      cardsWithinDisplay,
+      cardLayoutScreenshotPath: revealMatchedTerms ? path.relative(root, cardLayoutScreenshotPath) : null,
+      cardTouchPoints,
+      cardTransitionSettled,
+      cardPointerTrace,
+      progressTransitions,
+      levelComplete,
+      pointsRewardAnimationReachedTen,
+      gamePointsRequest,
+      gamePointsResult,
+      localGameProgress,
+      syntheticGamePoints: syntheticProfile?.gamePoints ?? null,
+      pageErrors,
+      apiPaths,
+      apiResponses,
+      failedRequests,
+      screenshotPath: path.relative(root, screenshotPath),
+      pass: gamesRouteReached && gamesRootVisible && selectedGame && Boolean(playTouchPoint)
+        && gameRouteReached && gameUiReady && launchCoverClosed && cardsRevealed
+        && revealedCards.length === 8 && memoryPairs.length === 4 && revealMatchedTerms && cardsWithinDisplay
+        && cardTouchPoints.length === 8 && cardTransitionSettled.length === 8
+        && cardTransitionSettled.every(Boolean)
+        && cardPointerTrace.filter((event) => event.type === "click").length === 8
+        && progressTransitions.length === 4 && progressTransitions.every((transition) => transition.advanced)
         && levelComplete && pointsRewardAnimationReachedTen
         && gamePointsRequest?.operation === "game_points" && gamePointsRequest?.level === 1
         && gamePointsResult?.status === "success"
