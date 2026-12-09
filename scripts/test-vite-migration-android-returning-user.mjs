@@ -44,6 +44,7 @@ const supportedFocusedSurfaceTests = new Set([
   "leaderboard-consent-touch",
   "learned-review-intro-touch",
   "ai-practice-chat-touch",
+  "free-card-limit-touch",
   "landing-card-sheets-touch",
   "image-translate-touch",
   "offline-note-close-protection-touch",
@@ -412,11 +413,13 @@ let landingReadinessMilestones = [];
 let slowConnectionPromptDiagnostics = null;
 let landingCpuProfileSummary = null;
 let landingProfilerSession = null;
+let focusedNetworkProbeSession = null;
 let pricingInteractionDiagnostics = null;
 let report;
 const pageErrors = [];
 const browserConsoleErrors = [];
 const failedRequests = [];
+const focusedRequestInitiators = [];
 const apiPaths = [];
 const apiResponses = [];
 const blockedUnmockedMutationPaths = [];
@@ -489,6 +492,30 @@ try {
   if (!context || !page) throw new Error("Could not attach to the requested Vite test page.");
   testContext = context;
   testPage = page;
+  if (requestedSurfaceTest === "free-card-limit-touch") {
+    focusedNetworkProbeSession = await context.newCDPSession(page);
+    await focusedNetworkProbeSession.send("Network.enable");
+    focusedNetworkProbeSession.on("Network.requestWillBeSent", (event) => {
+      try {
+        const url = new URL(event.request.url);
+        if (!/^\/pricing-subscription-menu-frames-v2\/-\d+\.webp$/u.test(url.pathname)) return;
+        focusedRequestInitiators.push({
+          requestId: event.requestId,
+          documentURL: event.documentURL,
+          url: url.pathname,
+          initiator: event.initiator,
+          redirectResponse: event.redirectResponse
+            ? { status: event.redirectResponse.status, url: new URL(event.redirectResponse.url).pathname }
+            : null,
+        });
+      } catch {}
+    });
+    focusedNetworkProbeSession.on("Network.loadingFailed", (event) => {
+      if (!focusedRequestInitiators.some((entry) => entry.requestId === event.requestId)) return;
+      const entry = focusedRequestInitiators.find((candidate) => candidate.requestId === event.requestId);
+      if (entry) Object.assign(entry, { loadingError: event.errorText, canceled: event.canceled ?? false });
+    });
+  }
 
   const cookies = await context.cookies(appUrl);
   previousAppCookies = cookies;
@@ -521,7 +548,14 @@ try {
     "de:A1:word:card:noun",
     "de:A1:word:carrot:noun",
   ];
-  let syntheticInventory = requestedSurfaceTest === "learned-review-intro-touch"
+  let syntheticInventory = requestedSurfaceTest === "free-card-limit-touch"
+    ? Array.from({ length: 50 }, (_, index) => ({
+      cardId: `de:A1:word:limit-fixture-${index}:noun`,
+      status: "active",
+      correctCount: 0,
+      addedAt: new Date(Date.now() - index * 1_000).toISOString(),
+    }))
+    : requestedSurfaceTest === "learned-review-intro-touch"
     ? [{ cardId: "de:A1:word:apple:noun", status: "learned", correctCount: 2, addedAt: new Date().toISOString(), learnedAt: new Date().toISOString() }]
     : requestedSurfaceTest === "mission-claim-touch"
     ? missionClaimSeedCardIds.map((cardId, index) => ({
@@ -654,7 +688,7 @@ try {
         body = null;
       } else if (url.pathname === "/api/mobile/v1/bootstrap"
         && route.request().method() === "GET"
-        && ["quiz-worker-timing", "mission-claim-touch", "word-challenge-complete-level-touch", "memory-game-complete-level-touch", "word-match-complete-level-touch", "daily-streak-calendar-touch", "leaderboard-consent-touch", "learned-review-intro-touch", "ai-practice-chat-touch"].includes(requestedSurfaceTest)) {
+        && ["quiz-worker-timing", "mission-claim-touch", "word-challenge-complete-level-touch", "memory-game-complete-level-touch", "word-match-complete-level-touch", "daily-streak-calendar-touch", "leaderboard-consent-touch", "learned-review-intro-touch", "ai-practice-chat-touch", "free-card-limit-touch"].includes(requestedSurfaceTest)) {
         // These focused probes use a synthetic authenticated account. The
         // dashboard's daily-streak client may request bootstrap in parallel;
         // return its real consumer contract instead of the generic 503 mock.
@@ -1347,7 +1381,7 @@ try {
     secure: new URL(appOrigin).protocol === "https:",
     sameSite: "Lax",
   }]);
-  const seedSyntheticStorage = ({ cacheKey, cacheValue, seedGameProgress, seedLearnedReviewIntro }) => {
+  const seedSyntheticStorage = ({ cacheKey, cacheValue, seedGameProgress, seedLearnedReviewIntro, seedCardDrawFilters }) => {
     localStorage.setItem(cacheKey, cacheValue);
     localStorage.setItem("foxiesdeck:locale", "en");
     // The emulator may retain a guest's previous landing-language selection.
@@ -1358,6 +1392,9 @@ try {
         state: { cards: {}, learnedReviewIntroSeen: false },
         version: 0,
       }));
+    }
+    if (seedCardDrawFilters) {
+      localStorage.setItem("foxiesdeck:card-draw-filters:v1", JSON.stringify({ language: "de", tier: "A1" }));
     }
     if (seedGameProgress) {
       const defaultProgress = { currentLevel: 1, bestLevel: 0, totalPoints: 0 };
@@ -1379,6 +1416,7 @@ try {
     cacheValue: profileCache,
     seedGameProgress: ["word-challenge-complete-level-touch", "memory-game-complete-level-touch", "word-match-complete-level-touch"].includes(requestedSurfaceTest),
     seedLearnedReviewIntro: requestedSurfaceTest === "learned-review-intro-touch",
+    seedCardDrawFilters: requestedSurfaceTest === "free-card-limit-touch",
   };
   if (launchIsolatedBrowser) await page.addInitScript(seedSyntheticStorage, syntheticStorage);
   else await page.evaluate(seedSyntheticStorage, syntheticStorage);
@@ -1905,6 +1943,7 @@ try {
     "games-launch-touch",
     "learned-review-intro-touch",
     "ai-practice-chat-touch",
+    "free-card-limit-touch",
   ].includes(requestedSurfaceTest ?? "");
   if (!skipAccountMenuSetup) {
     await accountButton.first().waitFor({ state: "visible", timeout: 5_000 });
@@ -1937,7 +1976,167 @@ try {
     await page.getByText(email, { exact: true }).waitFor({ state: "hidden", timeout: 5_000 }).catch(() => undefined);
   }
 
-  if (requestedSurfaceTest === "pricing-details-touch") {
+  if (requestedSurfaceTest === "free-card-limit-touch") {
+    const trace = [];
+    const armTouchTrace = async (locator, action) => locator.evaluate((element, actionName) => {
+      if (!Array.isArray(window.__foxiesDeckFreeLimitTouchTrace)) window.__foxiesDeckFreeLimitTouchTrace = [];
+      for (const type of ["pointerdown", "pointerup", "click"]) {
+        element.addEventListener(type, (event) => window.__foxiesDeckFreeLimitTouchTrace.push({
+          action: actionName,
+          type,
+          trusted: event.isTrusted,
+        }), { capture: true, once: true });
+      }
+    }, action);
+    const tap = async (locator, action) => {
+      await locator.waitFor({ state: "visible", timeout: 15_000 });
+      await waitForStableVisibleTouchTarget(locator);
+      const box = await locator.boundingBox();
+      if (!box) throw new Error(`${action} has no visible Android touch bounds.`);
+      await armTouchTrace(locator, action);
+      return dispatchAndroidTouchTap(page, box.x + box.width / 2, box.y + box.height / 2);
+    };
+    // Card Draw is the post-onboarding redirect route, not one of the five
+    // mobile bottom-nav destinations. Enter it as a route precondition, then
+    // use trusted ADB touches for the actual add/restriction interaction.
+    await page.goto(`${appOrigin}/_vite-poc/card-draw`, { waitUntil: "commit", timeout: 25_000 });
+    const routeReached = await page.waitForURL((url) => url.pathname === "/_vite-poc/card-draw", { timeout: 20_000 })
+      .then(() => true)
+      .catch(() => false);
+    const workbench = page.locator("[data-card-draw-workbench]");
+    const workbenchVisible = routeReached && await workbench.waitFor({ state: "visible", timeout: 20_000 })
+      .then(() => true)
+      .catch(() => false);
+    const drawButton = page.locator('[data-tutorial-target="draw-cards-action"]');
+    const activeCardsBefore = syntheticInventory.filter((card) => card.status === "active" && card.cardId.startsWith("de:")).length;
+    let drawTouch = null;
+    let drawnCardCount = 0;
+    let drawnCardTerm = null;
+    let flipTouch = null;
+    let cardFlipped = false;
+    let addTouch = null;
+    let restrictionOpened = false;
+    let restrictionTitle = null;
+    let restrictionDescription = null;
+    let restrictionCtaTouch = null;
+    let restrictionCtaPlan = null;
+    let detailsOpened = false;
+    let detailsTitle = null;
+    let detailsCloseTouch = null;
+    let detailsClosed = false;
+    let restrictionDismissTouch = null;
+    let restrictionDismissed = false;
+    let cardRemainedAvailable = false;
+    let localActiveCardsAfter = null;
+    if (workbenchVisible && activeCardsBefore === 50) {
+      drawTouch = await tap(drawButton, "draw-cards");
+      const firstDeal = page.locator('[data-card-deal-index="0"]');
+      await firstDeal.waitFor({ state: "visible", timeout: 15_000 });
+      drawnCardCount = await page.locator("[data-card-deal-index]").count().catch(() => 0);
+      const card = firstDeal.locator("article").first();
+      drawnCardTerm = await card.getAttribute("aria-label").catch(() => null);
+      flipTouch = await tap(card, "flip-drawn-card");
+      cardFlipped = await card.waitFor({ state: "visible", timeout: 5_000 })
+        .then(async () => await card.getAttribute("data-card-face") === "front")
+        .catch(() => false);
+      const addButton = card.locator('[data-card-actions] button[data-tutorial-target="card-add"]');
+      if (cardFlipped) addTouch = await tap(addButton, "attempt-add-at-free-limit");
+      const restriction = page.locator('section[role="dialog"][aria-labelledby="upgrade-dialog-title"]');
+      restrictionOpened = Boolean(addTouch) && await restriction.waitFor({ state: "visible", timeout: 10_000 })
+        .then(() => true)
+        .catch(() => false);
+      if (restrictionOpened) {
+        restrictionTitle = await restriction.locator("#upgrade-dialog-title").textContent().catch(() => null);
+        restrictionDescription = await restriction.locator("p").first().textContent().catch(() => null);
+        await page.screenshot({ path: screenshotPath.replace(/\.png$/iu, "-restriction-open.png"), fullPage: false });
+        const restrictionCta = restriction.locator("button[data-restriction-subscription-details]");
+        restrictionCtaPlan = await restrictionCta.getAttribute("data-restriction-subscription-details").catch(() => null);
+        restrictionCtaTouch = await tap(restrictionCta, "restriction-subscription-details");
+        const details = page.locator('[data-pricing-subscription-details][aria-hidden="false"]');
+        detailsOpened = Boolean(restrictionCtaTouch) && await details.waitFor({ state: "visible", timeout: 20_000 })
+          .then(() => true)
+          .catch(() => false);
+        if (detailsOpened) {
+          detailsTitle = await details.locator("#pricing-subscription-details-title").textContent().catch(() => null);
+          await page.screenshot({ path: screenshotPath.replace(/\.png$/iu, "-details-open.png"), fullPage: false });
+          const closeButton = details.locator("button[aria-label]").first();
+          detailsCloseTouch = await tap(closeButton, "subscription-details-close");
+          detailsClosed = await details.waitFor({ state: "hidden", timeout: 15_000 }).then(() => true).catch(() => false);
+        }
+        if (await restriction.isVisible().catch(() => false)) {
+          const maybeLater = restriction.locator("button[data-tutorial-restriction-later]");
+          restrictionDismissTouch = await tap(maybeLater, "restriction-dismiss");
+          restrictionDismissed = await restriction.waitFor({ state: "hidden", timeout: 10_000 }).then(() => true).catch(() => false);
+        }
+        cardRemainedAvailable = await card.getAttribute("data-card-face").then((face) => face === "front").catch(() => false)
+          && await addButton.isVisible().catch(() => false);
+      }
+    }
+    localActiveCardsAfter = await page.evaluate(() => {
+      try {
+        const persisted = JSON.parse(localStorage.getItem("foxiesdeck:v3") ?? "null");
+        return Array.isArray(persisted?.state?.cards)
+          ? persisted.state.cards.filter((card) => card.status === "active" && String(card.cardId).startsWith("de:")).length
+          : null;
+      } catch {
+        return null;
+      }
+    });
+    trace.push(...await page.evaluate(() => window.__foxiesDeckFreeLimitTouchTrace ?? []));
+    await page.screenshot({ path: screenshotPath, fullPage: false });
+    report = {
+      mode: "android-webview-local-vite-with-synthetic-auth-and-mocked-backend",
+      focusedSurface: requestedSurfaceTest,
+      classification: "free-plan active-card cap reached through Card Draw; restriction and subscription details only; no purchase",
+      interactionMethod: "ADB InputManager taps for route, draw, card flip/add, restriction CTA and dismiss; synthetic inventory and mocked APIs",
+      route: await page.evaluate(() => `${location.pathname}${location.search}`),
+      landingVisible,
+      routeEntry: "direct WebView navigation to the actual post-onboarding /card-draw route; interaction checks below use ADB touch",
+      routeReached,
+      workbenchVisible,
+      activeCardsBefore,
+      drawTouch,
+      drawnCardCount,
+      drawnCardTerm,
+      flipTouch,
+      cardFlipped,
+      addTouch,
+      restrictionOpened,
+      restrictionTitle,
+      restrictionDescription,
+      restrictionCtaPlan,
+      restrictionCtaTouch,
+      detailsOpened,
+      detailsTitle,
+      detailsCloseTouch,
+      detailsClosed,
+      restrictionDismissTouch,
+      restrictionDismissed,
+      cardRemainedAvailable,
+      localActiveCardsAfter,
+      syntheticInventoryCountAfter: syntheticInventory.length,
+      inventoryAddMutation,
+      touchTrace: trace,
+      pageErrors,
+      apiPaths,
+      apiResponses,
+      failedRequests,
+      focusedRequestInitiators,
+      blockedUnmockedMutationPaths,
+      screenshotPath: path.relative(root, screenshotPath),
+      pass: landingVisible && routeReached && workbenchVisible && activeCardsBefore === 50
+        && Boolean(drawTouch) && drawnCardCount > 0 && Boolean(drawnCardTerm) && Boolean(flipTouch) && cardFlipped
+        && Boolean(addTouch) && restrictionOpened && Boolean(restrictionTitle) && restrictionCtaPlan === "basic_monthly"
+        && Boolean(restrictionCtaTouch) && detailsOpened && Boolean(detailsTitle) && Boolean(detailsCloseTouch)
+        && detailsClosed && Boolean(restrictionDismissTouch) && restrictionDismissed && cardRemainedAvailable
+        && localActiveCardsAfter === 50 && syntheticInventory.length === 50 && inventoryAddMutation === null
+        && ["draw-cards", "flip-drawn-card", "attempt-add-at-free-limit", "restriction-subscription-details", "subscription-details-close", "restriction-dismiss"]
+          .every((action) => ["pointerdown", "pointerup", "click"].every((type) => trace.some((event) => (
+            event.action === action && event.type === type && event.trusted === true
+          ))))
+        && blockedUnmockedMutationPaths.length === 0 && failedRequests.length === 0 && pageErrors.length === 0,
+    };
+  } else if (requestedSurfaceTest === "pricing-details-touch") {
     const pricingLink = page.locator('[data-mobile-main-nav] a[href$="/pricing"]');
     await pricingLink.waitFor({ state: "visible", timeout: 10_000 });
     const pricingLinkBox = await pricingLink.boundingBox();
@@ -7064,6 +7263,7 @@ try {
   if (browser) {
     try {
       await landingProfilerSession?.detach().catch(() => undefined);
+      await focusedNetworkProbeSession?.detach().catch(() => undefined);
       const page = browser.contexts()[0]?.pages().find((item) => isViteAppUrl(item.url()));
       const context = testContext ?? browser.contexts()[0];
       let cleanupPage = testPage && !testPage.isClosed() ? testPage : page ?? context?.pages().find((item) => {
