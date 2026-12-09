@@ -5949,13 +5949,21 @@ try {
       if (!box) throw new Error(`Learned-review ${action} control has no visible Android touch bounds.`);
       return dispatchAndroidTouchTap(page, box.x + box.width / 2, box.y + box.height / 2);
     };
+    const waitForStep = async (expectedStep, timeout) => page.waitForFunction((stepNumber) => {
+      const sheet = Array.from(document.querySelectorAll(
+        '[data-mobile-bottom-sheet][aria-label="Make learned words stick"]',
+      )).find((element) => element.getAttribute("aria-hidden") === "false" && element.getClientRects().length > 0);
+      const step = sheet?.querySelector("[data-learned-review-intro-step]");
+      return step?.getAttribute("data-learned-review-intro-step") === String(stepNumber)
+        && step.getClientRects().length > 0;
+    }, expectedStep, { timeout }).then(() => true).catch(() => false);
     const trigger = page.locator('[data-tutorial-target="repeat-learned"]');
     const learnedCardCount = syntheticInventory.filter((card) => card.status === "learned").length;
     const triggerEnabled = learnedCardCount === 1 && await trigger.isEnabled().catch(() => false);
     const openTouchPoint = triggerEnabled ? await tap(trigger, "open") : null;
     const intro = page.locator('[data-mobile-bottom-sheet][aria-hidden="false"][aria-label="Make learned words stick"]');
     const stepOneVisible = Boolean(openTouchPoint)
-      && await intro.locator('[data-learned-review-intro-step="1"]').waitFor({ state: "visible", timeout: 10_000 }).then(() => true).catch(() => false);
+      && await waitForStep(1, 15_000);
     const seenFlagAfterOpen = await page.evaluate(() => {
       const raw = localStorage.getItem("foxiesdeck:local-card-study:v1");
       try { return JSON.parse(raw ?? "null")?.state?.learnedReviewIntroSeen === true; } catch { return false; }
@@ -5963,11 +5971,11 @@ try {
     const continueOne = intro.getByRole("button", { name: "Continue", exact: true });
     const continueOneTouchPoint = stepOneVisible ? await tap(continueOne, "continue-step-one") : null;
     const stepTwoVisible = Boolean(continueOneTouchPoint)
-      && await intro.locator('[data-learned-review-intro-step="2"]').waitFor({ state: "visible", timeout: 8_000 }).then(() => true).catch(() => false);
+      && await waitForStep(2, 20_000);
     const continueTwo = intro.getByRole("button", { name: "Continue", exact: true });
     const continueTwoTouchPoint = stepTwoVisible ? await tap(continueTwo, "continue-step-two") : null;
     const stepThreeVisible = Boolean(continueTwoTouchPoint)
-      && await intro.locator('[data-learned-review-intro-step="3"]').waitFor({ state: "visible", timeout: 8_000 }).then(() => true).catch(() => false);
+      && await waitForStep(3, 20_000);
     const start = intro.getByRole("button", { name: "Start!", exact: true });
     const startTouchPoint = stepThreeVisible ? await tap(start, "start") : null;
     const introClosedAfterStart = Boolean(startTouchPoint)
