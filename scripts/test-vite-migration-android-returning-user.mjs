@@ -1011,7 +1011,7 @@ try {
     if (url.origin !== appOrigin) return route.abort("blockedbyclient");
     return route.continue();
   });
-  await page.addInitScript(({ captureLandingReadiness, forceWordChallengeTrueItems }) => {
+  await page.addInitScript(({ captureLandingReadiness, captureQuizRouting, forceWordChallengeTrueItems }) => {
     if (forceWordChallengeTrueItems) Math.random = () => 0.999999;
     const records = [];
     Object.defineProperty(window, "__foxiesDeckAndroidQuizLongTasks", {
@@ -1025,6 +1025,121 @@ try {
         }
       }).observe({ type: "longtask", buffered: true });
     } catch {}
+
+    if (captureQuizRouting) {
+      const events = [];
+      let lastDomSignature = "";
+      const snapshot = (kind, details = {}) => {
+        const inventory = (() => {
+          try {
+            const persisted = JSON.parse(localStorage.getItem("foxiesdeck:v3") ?? "null");
+            const cards = Array.isArray(persisted?.state?.cards) ? persisted.state.cards : [];
+            return {
+              count: cards.length,
+              cards: cards.slice(0, 5).map(({ cardId, status, correctCount }) => ({ cardId, status, correctCount })),
+            };
+          } catch {
+            return { count: null, cards: [] };
+          }
+        })();
+        const reactComponents = (() => {
+          if (!location.pathname.endsWith("/learn")) return [];
+          const target = document.querySelector("[data-quiz-count-selection]")
+            ?? document.querySelector("[data-quiz-presentation-selection]")
+            ?? document.querySelector("[data-learn-phase]")
+            ?? document.querySelector("[data-learn-page]");
+          if (!target) return [];
+          const fiberKey = Object.keys(target).find((key) => key.startsWith("__reactFiber$"));
+          let fiber = fiberKey ? target[fiberKey] : null;
+          const summarize = (value) => {
+            if (value === null || ["string", "number", "boolean"].includes(typeof value)) return value;
+            if (Array.isArray(value)) return { arrayLength: value.length, first: value.slice(0, 3).map((item) =>
+              item && typeof item === "object"
+                ? { cardId: item.cardId ?? null, id: item.id ?? null, status: item.status ?? null }
+                : item,
+            ) };
+            if (typeof value === "function") return "[function]";
+            if (typeof value === "object") {
+              const keys = Object.keys(value).slice(0, 12);
+              const summary = { keys };
+              if (Array.isArray(value.cards)) summary.cards = summarize(value.cards);
+              if (typeof value.current === "string" || value.current === null) summary.current = value.current;
+              return summary;
+            }
+            return typeof value;
+          };
+          const components = [];
+          for (let depth = 0; fiber && depth < 24; depth += 1, fiber = fiber.return) {
+            const props = fiber.memoizedProps;
+            const type = fiber.elementType ?? fiber.type;
+            if (typeof type !== "function" || !props || typeof props !== "object") continue;
+            const propSummary = {};
+            for (const key of ["initialMode", "initialLanguage", "mode", "language", "selectedMode", "phase", "onPhaseChange"]) {
+              if (key in props) propSummary[key] = typeof props[key] === "function" ? "[function]" : props[key];
+            }
+            const hooks = [];
+            let hook = fiber.memoizedState;
+            for (let index = 0; hook && index < 28; index += 1, hook = hook.next) {
+              hooks.push(summarize(hook.memoizedState));
+            }
+            components.push({ name: type.displayName ?? type.name ?? "[anonymous]", props: propSummary, hooks });
+          }
+          return components;
+        })();
+        events.push({
+          kind,
+          elapsedMs: Math.round(performance.now()),
+          route: `${location.pathname}${location.search}`,
+          learnPhase: document.querySelector("[data-learn-phase]")?.getAttribute("data-learn-phase") ?? null,
+          quizSurface: [
+            "[data-quiz-presentation-selection]",
+            "[data-quiz-count-selection]",
+            "[data-quiz-question-content]",
+          ].filter((selector) => document.querySelector(selector) !== null),
+          landingVisible: Boolean(document.querySelector("[data-mobile-landing-dashboard]")),
+          inventory,
+          reactComponents,
+          ...details,
+        });
+      };
+      Object.defineProperty(window, "__foxiesDeckQuizRoutingDiagnostics", { configurable: false, value: events });
+      for (const method of ["pushState", "replaceState"]) {
+        const original = history[method].bind(history);
+        history[method] = function (...args) {
+          const result = original(...args);
+          snapshot(`history.${method}`, {
+            requestedUrl: args[2] == null ? null : String(args[2]),
+            stack: new Error().stack?.split("\n").slice(0, 9).join("\n") ?? null,
+          });
+          return result;
+        };
+      }
+      window.addEventListener("popstate", () => snapshot("popstate"));
+      const observeLearnDom = () => {
+        if (!document.documentElement) return;
+        const observer = new MutationObserver(() => {
+          const signature = JSON.stringify({
+            route: `${location.pathname}${location.search}`,
+            phase: document.querySelector("[data-learn-phase]")?.getAttribute("data-learn-phase") ?? null,
+            presentation: Boolean(document.querySelector("[data-quiz-presentation-selection]")),
+            count: Boolean(document.querySelector("[data-quiz-count-selection]")),
+            question: Boolean(document.querySelector("[data-quiz-question-content]")),
+            landing: Boolean(document.querySelector("[data-mobile-landing-dashboard]")),
+          });
+          if (signature === lastDomSignature) return;
+          lastDomSignature = signature;
+          snapshot("dom-state");
+        });
+        observer.observe(document.documentElement, {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          attributeFilter: ["data-learn-phase", "data-quiz-presentation-selection", "data-quiz-count-selection"],
+        });
+      };
+      if (document.documentElement) observeLearnDom();
+      else document.addEventListener("DOMContentLoaded", observeLearnDom, { once: true });
+    }
 
     if (captureLandingReadiness) {
       const readinessEvents = [];
@@ -1154,6 +1269,7 @@ try {
     }
   }, {
     captureLandingReadiness: requestedSurfaceTest === "landing-readiness-only",
+    captureQuizRouting: requestedSurfaceTest === "quiz-worker-timing",
     forceWordChallengeTrueItems: requestedSurfaceTest === "word-challenge-complete-level-touch",
   });
 
@@ -1542,6 +1658,7 @@ try {
           .filter((entry) => entry.startTime >= startedAt)
           .map((entry) => ({ startOffsetMs: Math.round(entry.startTime - startedAt), durationMs: Math.round(entry.duration) })),
         visibleQuestionType: visibleQuestion?.getAttribute("data-quiz-question-content") ?? null,
+        navigationDiagnostics: window.__foxiesDeckQuizRoutingDiagnostics ?? [],
       };
     }, quizStartedAt);
     const profiledWorker = quizTrace.workers.find((worker) =>
