@@ -40,6 +40,7 @@ const supportedFocusedSurfaceTests = new Set([
   "word-match-complete-level-touch",
   "games-launch-touch",
   "word-challenge-answer-touch",
+  "daily-streak-calendar-touch",
   "landing-card-sheets-touch",
   "image-translate-touch",
   "offline-note-close-protection-touch",
@@ -643,7 +644,7 @@ try {
         body = null;
       } else if (url.pathname === "/api/mobile/v1/bootstrap"
         && route.request().method() === "GET"
-        && ["quiz-worker-timing", "mission-claim-touch", "word-challenge-complete-level-touch", "memory-game-complete-level-touch", "word-match-complete-level-touch"].includes(requestedSurfaceTest)) {
+        && ["quiz-worker-timing", "mission-claim-touch", "word-challenge-complete-level-touch", "memory-game-complete-level-touch", "word-match-complete-level-touch", "daily-streak-calendar-touch"].includes(requestedSurfaceTest)) {
         // These focused probes use a synthetic authenticated account. The
         // dashboard's daily-streak client may request bootstrap in parallel;
         // return its real consumer contract instead of the generic 503 mock.
@@ -5039,6 +5040,144 @@ try {
         && selectionTouchTrace.includes("click") && selectedGame === targetGame
         && playButtonGame === targetGame && Boolean(playTouchPoint) && launchCoverOpened
         && gameRouteReached && gameUiReady && launchCoverClosed && pageErrors.length === 0,
+    };
+  } else if (requestedSurfaceTest === "daily-streak-calendar-touch") {
+    const trigger = page.locator("[data-mobile-day-streak-action]");
+    await trigger.waitFor({ state: "visible", timeout: 10_000 });
+    const triggerBox = await trigger.boundingBox();
+    if (!triggerBox) throw new Error("Daily streak action has no visible Android touch bounds.");
+    const openTouchPoint = await dispatchAndroidTouchTap(
+      page,
+      triggerBox.x + triggerBox.width / 2,
+      triggerBox.y + triggerBox.height / 2,
+    );
+    const overlay = page.locator("[data-mobile-day-streak-menu]");
+    const opened = await overlay.waitFor({ state: "visible", timeout: 15_000 }).then(() => true).catch(() => false);
+    const contentReady = opened && await page.waitForFunction(() => (
+      document.querySelector("[data-mobile-day-streak-menu]")?.getAttribute("data-day-streak-content-ready") === "true"
+    ), undefined, { timeout: 10_000 }).then(() => true).catch(() => false);
+    const weekView = overlay.locator("[data-day-streak-week-view]");
+    const weekViewVisible = contentReady && await weekView.waitFor({ state: "visible", timeout: 5_000 })
+      .then(() => true).catch(() => false);
+    const streakValue = weekViewVisible
+      ? await overlay.locator("[data-day-streak-current-streak]").textContent().catch(() => null)
+      : null;
+    await page.evaluate(() => {
+      window.__foxiesDeckDailyStreakCalendarTrace = [];
+      for (const type of ["pointerdown", "pointerup", "click"]) {
+        document.addEventListener(type, (event) => {
+          const element = event.target instanceof Element ? event.target.closest(
+            "[data-mobile-day-streak-menu] [data-day-streak-calendar], [data-day-streak-calendar-view] button, [data-day-streak-close]",
+          ) : null;
+          if (!element) return;
+          window.__foxiesDeckDailyStreakCalendarTrace.push({
+            type,
+            trusted: event.isTrusted,
+            action: element.hasAttribute("data-day-streak-calendar")
+              ? (element.textContent?.trim().toLowerCase().includes("back") ? "week" : "calendar")
+              : element.getAttribute("aria-label") || "close",
+          });
+        }, true);
+      }
+    });
+    const calendarButton = overlay.locator("[data-day-streak-calendar]");
+    const calendarButtonBox = weekViewVisible ? await calendarButton.boundingBox() : null;
+    if (weekViewVisible && !calendarButtonBox) throw new Error("Streak calendar button has no Android touch bounds.");
+    const calendarTouchPoint = calendarButtonBox
+      ? await dispatchAndroidTouchTap(page, calendarButtonBox.x + calendarButtonBox.width / 2, calendarButtonBox.y + calendarButtonBox.height / 2)
+      : null;
+    const calendarView = page.locator("[data-day-streak-calendar-view]");
+    const calendarOpened = Boolean(calendarTouchPoint)
+      && await calendarView.waitFor({ state: "visible", timeout: 8_000 }).then(() => true).catch(() => false);
+    const calendarAnimationsSettled = calendarOpened && await page.waitForFunction(() => {
+      const view = document.querySelector("[data-day-streak-calendar-view]");
+      return Boolean(view) && view.getAnimations({ subtree: true }).every((animation) => animation.playState !== "running");
+    }, undefined, { timeout: 8_000 }).then(() => true).catch(() => false);
+    const initialMonth = calendarAnimationsSettled
+      ? await calendarView.locator("h1").textContent().then((value) => value?.trim() ?? null)
+      : null;
+    const nextButton = calendarView.getByRole("button", { name: "Next month", exact: true });
+    const nextButtonBox = initialMonth ? await nextButton.boundingBox() : null;
+    if (initialMonth && !nextButtonBox) throw new Error("Next-month control has no Android touch bounds.");
+    const nextMonthTouchPoint = nextButtonBox
+      ? await dispatchAndroidTouchTap(page, nextButtonBox.x + nextButtonBox.width / 2, nextButtonBox.y + nextButtonBox.height / 2)
+      : null;
+    const nextMonth = nextMonthTouchPoint && await page.waitForFunction((previous) => {
+      const value = document.querySelector("[data-day-streak-calendar-view] h1")?.textContent?.trim() ?? null;
+      return value && value !== previous ? value : null;
+    }, initialMonth, { timeout: 5_000 }).then((handle) => handle.jsonValue()).catch(() => null);
+    const previousButton = calendarView.getByRole("button", { name: "Previous month", exact: true });
+    const previousButtonBox = nextMonth ? await previousButton.boundingBox() : null;
+    if (nextMonth && !previousButtonBox) throw new Error("Previous-month control has no Android touch bounds.");
+    const previousMonthTouchPoint = previousButtonBox
+      ? await dispatchAndroidTouchTap(page, previousButtonBox.x + previousButtonBox.width / 2, previousButtonBox.y + previousButtonBox.height / 2)
+      : null;
+    const returnedToInitialMonth = Boolean(previousMonthTouchPoint) && await page.waitForFunction((expected) => (
+      document.querySelector("[data-day-streak-calendar-view] h1")?.textContent?.trim() === expected
+    ), initialMonth, { timeout: 5_000 }).then(() => true).catch(() => false);
+    const calendarDayCount = calendarOpened ? await calendarView.locator("div.grid-cols-7 > div > span").count() : 0;
+    const calendarScreenshotPath = screenshotPath.replace(/\.png$/u, "-calendar.png");
+    if (calendarOpened) await page.screenshot({ path: calendarScreenshotPath, fullPage: false });
+    const weekViewButton = overlay.locator("[data-day-streak-calendar]");
+    const weekViewButtonBox = returnedToInitialMonth ? await weekViewButton.boundingBox() : null;
+    const weekViewTouchPoint = weekViewButtonBox
+      ? await dispatchAndroidTouchTap(page, weekViewButtonBox.x + weekViewButtonBox.width / 2, weekViewButtonBox.y + weekViewButtonBox.height / 2)
+      : null;
+    const returnedToWeekView = Boolean(weekViewTouchPoint)
+      && await page.locator("[data-day-streak-calendar-view]").waitFor({ state: "hidden", timeout: 8_000 }).then(() => true).catch(() => false)
+      && await weekView.waitFor({ state: "visible", timeout: 5_000 }).then(() => true).catch(() => false);
+    const closeButton = overlay.locator("[data-day-streak-close]");
+    const closeButtonBox = returnedToWeekView ? await closeButton.boundingBox() : null;
+    const closeTouchPoint = closeButtonBox
+      ? await dispatchAndroidTouchTap(page, closeButtonBox.x + closeButtonBox.width / 2, closeButtonBox.y + closeButtonBox.height / 2)
+      : null;
+    const closed = Boolean(closeTouchPoint)
+      && await overlay.waitFor({ state: "hidden", timeout: 8_000 }).then(() => true).catch(() => false);
+    const calendarTouchTrace = await page.evaluate(() => window.__foxiesDeckDailyStreakCalendarTrace ?? []);
+    await page.screenshot({ path: screenshotPath, fullPage: false });
+    report = {
+      mode: "android-webview-local-vite-with-synthetic-auth-and-mocked-backend",
+      focusedSurface: requestedSurfaceTest,
+      classification: "daily streak calendar month navigation and return-to-week flow; no streak mutation or live backend write",
+      interactionMethod: "ADB InputManager taps for opening, calendar/month/week controls and close; DOM only identifies visible controls and reads UI state",
+      route: await page.evaluate(() => `${location.pathname}${location.search}`),
+      landingVisible,
+      openTouchPoint,
+      opened,
+      contentReady,
+      weekViewVisible,
+      streakValue,
+      calendarTouchPoint,
+      calendarOpened,
+      calendarAnimationsSettled,
+      initialMonth,
+      nextMonthTouchPoint,
+      nextMonth,
+      previousMonthTouchPoint,
+      returnedToInitialMonth,
+      calendarDayCount,
+      calendarScreenshotPath: calendarOpened ? path.relative(root, calendarScreenshotPath) : null,
+      weekViewTouchPoint,
+      returnedToWeekView,
+      closeTouchPoint,
+      closed,
+      calendarTouchTrace,
+      pageErrors,
+      apiPaths,
+      apiResponses,
+      failedRequests,
+      blockedUnmockedMutationPaths,
+      screenshotPath: path.relative(root, screenshotPath),
+      pass: landingVisible && Boolean(openTouchPoint) && opened && contentReady && weekViewVisible
+        && Boolean(calendarTouchPoint) && calendarOpened && calendarAnimationsSettled
+        && Boolean(initialMonth) && Boolean(nextMonth) && nextMonth !== initialMonth
+        && Boolean(previousMonthTouchPoint) && returnedToInitialMonth
+        && calendarDayCount >= 28 && Boolean(weekViewTouchPoint) && returnedToWeekView
+        && Boolean(closeTouchPoint) && closed
+        && ["calendar", "Next month", "Previous month", "week", "close"].every((action) => (
+          calendarTouchTrace.some((event) => event.type === "click" && event.trusted === true && event.action === action)
+        ))
+        && blockedUnmockedMutationPaths.length === 0 && failedRequests.length === 0 && pageErrors.length === 0,
     };
   } else if (requestedSurfaceTest === "landing-card-sheets-touch" || requestedSurfaceTest === "image-translate-touch") {
     const cases = [
