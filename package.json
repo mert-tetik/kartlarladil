@@ -12,6 +12,7 @@
     "test:vite:quiz-catalog-dev": "node scripts/test-vite-quiz-catalog-dev.mjs",
     "build:android:vite-migration-debug": "node scripts/build-vite-migration-debug-apk.mjs",
     "test:android:vite-native-bridge": "node scripts/test-vite-native-capability-bridge.mjs",
+    "test:android:vite-oauth-deep-link": "node scripts/test-vite-native-oauth-deep-link.mjs",
     "check:android-route-coverage": "node scripts/check-android-route-coverage.mjs",
     "check:android-api-coverage": "node scripts/check-android-api-coverage.mjs",
     "check:android-surface-coverage": "node scripts/check-android-surface-coverage.mjs",
