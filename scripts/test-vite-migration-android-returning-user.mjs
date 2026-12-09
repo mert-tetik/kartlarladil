@@ -1489,6 +1489,58 @@ try {
     let diagnosticFailure = null;
     let countSelectionDiagnostics = null;
     let presentationSelectionDiagnostics = null;
+    let mainThreadCpuProfile = null;
+    let cpuProfileError = null;
+    let cpuProfileSession = null;
+    let cpuProfileStarted = false;
+
+    const summarizeCpuProfile = (profile) => {
+      const nodes = new Map((profile.nodes ?? []).map((node) => [node.id, node]));
+      const selfTimeByNode = new Map();
+      let sampledMicroseconds = 0;
+      for (let index = 0; index < (profile.samples?.length ?? 0); index += 1) {
+        const nodeId = profile.samples[index];
+        const delta = profile.timeDeltas?.[index] ?? 0;
+        sampledMicroseconds += delta;
+        selfTimeByNode.set(nodeId, (selfTimeByNode.get(nodeId) ?? 0) + delta);
+      }
+      const topSelfTime = [...selfTimeByNode.entries()]
+        .map(([nodeId, selfMicroseconds]) => {
+          const callFrame = nodes.get(nodeId)?.callFrame ?? {};
+          return {
+            functionName: callFrame.functionName || "(anonymous)",
+            url: callFrame.url || null,
+            lineNumber: Number.isSafeInteger(callFrame.lineNumber) ? callFrame.lineNumber + 1 : null,
+            columnNumber: Number.isSafeInteger(callFrame.columnNumber) ? callFrame.columnNumber + 1 : null,
+            selfMs: Math.round(selfMicroseconds / 100) / 10,
+          };
+        })
+        .sort((left, right) => right.selfMs - left.selfMs)
+        .slice(0, 30);
+      return {
+        durationMs: Math.round((profile.endTime - profile.startTime) / 100) / 10,
+        sampledMs: Math.round(sampledMicroseconds / 100) / 10,
+        sampleCount: profile.samples?.length ?? 0,
+        topSelfTime,
+      };
+    };
+
+    const stopCpuProfile = async () => {
+      if (!cpuProfileSession) return;
+      let profile = null;
+      if (cpuProfileStarted) {
+        try {
+          ({ profile } = await cpuProfileSession.send("Profiler.stop"));
+        } catch (error) {
+          cpuProfileError ??= error instanceof Error ? error.message : String(error);
+        }
+        cpuProfileStarted = false;
+      }
+      await cpuProfileSession.send("Profiler.disable").catch(() => undefined);
+      await cpuProfileSession.detach().catch(() => undefined);
+      cpuProfileSession = null;
+      if (profile) mainThreadCpuProfile = summarizeCpuProfile(profile);
+    };
 
     const tapControl = async (locator, label) => {
       await locator.waitFor({ state: "visible", timeout: 20_000 });
@@ -1510,6 +1562,16 @@ try {
         const button = document.querySelector('[data-tutorial-target="start-learning"]');
         return Boolean(button && !button.hasAttribute("disabled"));
       }, undefined, { timeout: 30_000 });
+      try {
+        cpuProfileSession = await page.context().newCDPSession(page);
+        await cpuProfileSession.send("Profiler.enable");
+        await cpuProfileSession.send("Profiler.start");
+        cpuProfileStarted = true;
+      } catch (error) {
+        cpuProfileError = error instanceof Error ? error.message : String(error);
+        await cpuProfileSession?.detach().catch(() => undefined);
+        cpuProfileSession = null;
+      }
       await tapControl(startLearning, "start-learning");
 
       presentationSelectionVisible = await page.locator("[data-quiz-presentation-selection]")
@@ -1662,6 +1724,7 @@ try {
         .then(() => true).catch(() => false);
       if (firstQuestionVisible) {
         questionVisibleAtMs = await page.evaluate((startedAt) => performance.now() - startedAt, quizStartedAt);
+        await stopCpuProfile();
         await page.screenshot({ path: screenshotPath, fullPage: false });
       }
       await page.waitForFunction(() => (window.__foxiesDeckAndroidQuizWorkers ?? [])
@@ -1670,6 +1733,7 @@ try {
     } catch (error) {
       diagnosticFailure = error instanceof Error ? error.message : String(error);
     }
+    await stopCpuProfile();
 
     const quizTrace = await page.evaluate((startedAt) => {
       const workers = window.__foxiesDeckAndroidQuizWorkers ?? [];
@@ -1724,6 +1788,8 @@ try {
       countOptionsReady,
       countSelectionDiagnostics,
       presentationSelectionDiagnostics,
+      mainThreadCpuProfile,
+      cpuProfileError,
       firstQuestionVisible,
       questionVisibleAtMs,
       touchTrace,
