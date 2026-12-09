@@ -34,6 +34,7 @@ const supportedFocusedSurfaceTests = new Set([
   "card-center-touch",
   "landing-overlays-touch",
   "mobile-main-nav-touch",
+  "android-back-to-landing",
   "mission-claim-touch",
   "ask-chat-touch",
   "word-challenge-complete-level-touch",
@@ -706,7 +707,7 @@ try {
         body = { accepted: false };
       } else if (url.pathname === "/api/mobile/v1/bootstrap"
         && route.request().method() === "GET"
-        && ["quiz-worker-timing", "quiz-first-answer-touch", "mission-claim-touch", "word-challenge-complete-level-touch", "memory-game-complete-level-touch", "word-match-incorrect-pair-touch", "word-match-complete-level-touch", "games-launch-touch", "word-challenge-answer-touch", "custom-card-create-touch", "missions-panel-touch", "daily-streak-calendar-touch", "leaderboard-consent-touch", "learned-review-intro-touch", "ai-practice-chat-touch", "free-card-limit-touch", "account-settings-touch", "profile-picture-picker-touch", "landing-language-selection-touch"].includes(requestedSurfaceTest)) {
+        && ["quiz-worker-timing", "quiz-first-answer-touch", "mission-claim-touch", "word-challenge-complete-level-touch", "memory-game-complete-level-touch", "word-match-incorrect-pair-touch", "word-match-complete-level-touch", "games-launch-touch", "word-challenge-answer-touch", "custom-card-create-touch", "missions-panel-touch", "daily-streak-calendar-touch", "leaderboard-consent-touch", "learned-review-intro-touch", "ai-practice-chat-touch", "free-card-limit-touch", "account-settings-touch", "profile-picture-picker-touch", "landing-language-selection-touch", "android-back-to-landing"].includes(requestedSurfaceTest)) {
         // These focused probes use a synthetic authenticated account. The
         // dashboard's daily-streak client may request bootstrap in parallel;
         // return its real consumer contract instead of the generic 503 mock.
@@ -4736,6 +4737,73 @@ try {
       pageErrors,
       screenshotPath: path.relative(root, screenshotPath),
       pass: landingVisible && surfaceResults.length === selectedCases.length && surfaceResults.every((surface) => surface.passed) && pageErrors.length === 0,
+    };
+  } else if (requestedSurfaceTest === "android-back-to-landing") {
+    // Pricing is only a deterministic route precondition here; the behavior
+    // under test is the actual Android KEYCODE_BACK delivered to the shell.
+    await navigateToReactRouterRoute(page, "/pricing");
+    const pricingRouteReached = await page.waitForFunction(
+      () => location.pathname === "/_vite-poc/pricing",
+      null,
+      { timeout: 20_000 },
+    ).then(() => true).catch(() => false);
+    const pricingContentVisible = pricingRouteReached && await page.waitForFunction(() => (
+      Array.from(document.querySelectorAll("[data-pricing-mobile-view]")).some((element) => {
+        const style = getComputedStyle(element);
+        const rect = element.getBoundingClientRect();
+        return style.display !== "none" && style.visibility !== "hidden" && Number(style.opacity) > 0
+          && rect.width > 0 && rect.height > 0;
+      })
+    ), null, { timeout: 20_000 }).then(() => true).catch(() => false);
+    let androidBackDispatched = false;
+    let returnedToLandingRoute = false;
+    let landingVisibleAfterBack = false;
+    let appRemainedForeground = false;
+    if (pricingContentVisible) {
+      const serial = process.env.FOXIESDECK_ANDROID_DEVICE_SERIAL ?? "emulator-5554";
+      execFileSync("adb", ["-s", serial, "shell", "input", "keyevent", "4"], {
+        windowsHide: true,
+        stdio: "pipe",
+      });
+      androidBackDispatched = true;
+      returnedToLandingRoute = await page.waitForFunction(
+        () => location.pathname === "/_vite-poc" || location.pathname === "/_vite-poc/",
+        null,
+        { timeout: 15_000 },
+      ).then(() => true).catch(() => false);
+      landingVisibleAfterBack = returnedToLandingRoute
+        && await page.locator("[data-mobile-landing-dashboard]").waitFor({ state: "visible", timeout: 15_000 })
+          .then(() => true).catch(() => false);
+      const activityDump = execFileSync("adb", ["-s", serial, "shell", "dumpsys", "activity", "activities"], {
+        windowsHide: true,
+        encoding: "utf8",
+        stdio: "pipe",
+      });
+      const expectedPackage = process.env.FOXIESDECK_ANDROID_PACKAGE_NAME ?? "com.LigidTools.Glidecore.vitefullqa2";
+      appRemainedForeground = activityDump.split(/\r?\n/u)
+        .some((line) => line.includes("topResumedActivity=") && line.includes(expectedPackage));
+    }
+    await page.screenshot({ path: screenshotPath, fullPage: false });
+    report = {
+      mode: "android-webview-local-vite-with-synthetic-auth-and-mocked-backend",
+      focusedSurface: requestedSurfaceTest,
+      classification: "Android KEYCODE_BACK from a deterministic pricing-route precondition returns to the local Vite landing; route setup is not counted as user navigation",
+      interactionMethod: "Playwright SPA route setup only for precondition; actual Android KEYCODE_BACK via adb; no DOM click/history fallback for the back action",
+      routeBeforeBack: pricingRouteReached ? "/_vite-poc/pricing" : null,
+      pricingRouteReached,
+      pricingContentVisible,
+      androidBackDispatched,
+      returnedToLandingRoute,
+      landingVisibleAfterBack,
+      appRemainedForeground,
+      pageErrors,
+      apiPaths,
+      apiResponses,
+      failedRequests,
+      screenshotPath: path.relative(root, screenshotPath),
+      pass: landingVisible && pricingRouteReached && pricingContentVisible && androidBackDispatched
+        && returnedToLandingRoute && landingVisibleAfterBack && appRemainedForeground
+        && pageErrors.length === 0 && failedRequests.length === 0,
     };
   } else if (requestedSurfaceTest === "ai-practice-chat-touch") {
     const touchTrace = [];

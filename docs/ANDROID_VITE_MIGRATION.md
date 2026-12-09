@@ -987,6 +987,12 @@ Both guest and synthetic-authenticated critical-resource budgets have passed in 
 - All app API traffic was synthetic/mocked; there were no blocked unmocked mutations, failed requests, or page errors, and all seven storage/session/cookie cleanup checks passed. Report/screenshot: `D:\FoxiesDeckMigrationSupport\artifacts\word-match-incorrect-pair-v11-20261209.json` and `.png`.
 - This verifies the incorrect-pair reset and successful-retry slice only—not the remaining pairs, level completion/reward, persistent game progress, Next.js visual parity, or physical-device behavior. No interaction surface is promoted; inventory remains `61 candidates / 51 pending / 10 excluded`.
 
+### Android system Back from a secondary route on QA v11 (2026-12-09)
+
+- Added the isolated `android-back-to-landing` driver mode. Pricing was entered programmatically only as a deterministic precondition; then the test sent a real ADB `KEYCODE_BACK`, with no DOM click or browser-history fallback for the action under test.
+- On the existing v11 APK, the pricing content rendered, system Back returned to `/_vite-poc/`, the local landing dashboard became visible, and the QA Activity remained top-resumed. All API traffic was mocked, with zero failed requests/page errors and all seven cleanup checks true. Report/screenshot: `D:\FoxiesDeckMigrationSupport\artifacts\android-back-to-landing-v11-20261209.json` and `.png`.
+- This verifies one system-Back route-return path, not Back behavior for every route/overlay, transition-animation parity, or physical-device behavior. No user-feature surface is promoted; inventory remains `61 candidates / 51 pending / 10 excluded`.
+
 ### Account-settings Android touch probe on QA v11 (2026-12-09)
 
 - A focused run used Android InputManager taps, keyboard text entry, Android Back, and a swipe to navigate from the account menu to `/_vite-poc/account/settings`, edit the synthetic display name, hide the keyboard without leaving the route, and submit the profile form. The versioned `update_profile` request returned mocked `200`; the success message appeared, and the run recorded no page errors or failed requests. All seven cookie/storage/session cleanup checks passed. Report/screenshot: `D:\FoxiesDeckMigrationSupport\artifacts\account-settings-v11-20261209.json` and `.png`.
