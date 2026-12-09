@@ -1589,6 +1589,7 @@ try {
     let countOptionsReady = false;
     let firstQuestionVisible = false;
     let questionVisibleAtMs = null;
+    let quizGuardDiagnostics = null;
     let diagnosticFailure = null;
     let countSelectionDiagnostics = null;
     let presentationSelectionDiagnostics = null;
@@ -1820,19 +1821,39 @@ try {
         await page.screenshot({ path: quizStateScreenshotPath, fullPage: false }).catch(() => undefined);
         throw new Error("quiz_count_options_not_ready_before_20s_diagnostic_deadline");
       }
-      await tapControl(firstCountOption, "one-question-session");
-
-      const question = page.locator("[data-quiz-question-content]:visible").first();
-      firstQuestionVisible = await question.waitFor({ state: "visible", timeout: 90_000 })
-        .then(() => true).catch(() => false);
-      if (firstQuestionVisible) {
-        questionVisibleAtMs = await page.evaluate((startedAt) => performance.now() - startedAt, quizStartedAt);
+      if (process.env.FOXIESDECK_ANDROID_QUIZ_GUARD_ONLY === "1") {
+        // Isolate the previously observed redirect window. Do not tap a count
+        // option or wait for catalog/pool completion or a quiz question here.
+        await page.waitForTimeout(1_500);
+        quizGuardDiagnostics = await page.evaluate((startedAt) => {
+          const guard = [...(window.__foxiesDeckQuizRoutingDiagnostics ?? [])]
+            .reverse()
+            .find((entry) => entry.layer === "learn-shell") ?? null;
+          const countSection = document.querySelector("[data-quiz-count-selection]");
+          return {
+            elapsedMs: Math.round(performance.now() - startedAt),
+            route: `${location.pathname}${location.search}`,
+            countSelectionVisible: Boolean(countSection?.getClientRects().length),
+            guard,
+          };
+        }, quizStartedAt);
         await stopCpuProfile();
         await page.screenshot({ path: screenshotPath, fullPage: false });
+      } else {
+        await tapControl(firstCountOption, "one-question-session");
+
+        const question = page.locator("[data-quiz-question-content]:visible").first();
+        firstQuestionVisible = await question.waitFor({ state: "visible", timeout: 90_000 })
+          .then(() => true).catch(() => false);
+        if (firstQuestionVisible) {
+          questionVisibleAtMs = await page.evaluate((startedAt) => performance.now() - startedAt, quizStartedAt);
+          await stopCpuProfile();
+          await page.screenshot({ path: screenshotPath, fullPage: false });
+        }
+        await page.waitForFunction(() => (window.__foxiesDeckAndroidQuizWorkers ?? [])
+          .some((worker) => worker.messages.some((message) => message.poolComplete || message.error)),
+        undefined, { timeout: 45_000 }).catch(() => undefined);
       }
-      await page.waitForFunction(() => (window.__foxiesDeckAndroidQuizWorkers ?? [])
-        .some((worker) => worker.messages.some((message) => message.poolComplete || message.error)),
-      undefined, { timeout: 45_000 }).catch(() => undefined);
     } catch (error) {
       diagnosticFailure = error instanceof Error ? error.message : String(error);
     }
@@ -1884,7 +1905,9 @@ try {
     report = {
       mode: "android-webview-local-vite-with-synthetic-auth-and-mocked-backend",
       focusedSurface: requestedSurfaceTest,
-      classification: "quiz-worker diagnostic only; does not count as full quiz acceptance or explain a separate Android ANR",
+      classification: process.env.FOXIESDECK_ANDROID_QUIZ_GUARD_ONLY === "1"
+        ? "quiz route-guard-only diagnostic; count option not selected and catalog/pool completion not awaited; does not explain a separate Android ANR"
+        : "quiz-worker diagnostic only; does not count as full quiz acceptance or explain a separate Android ANR",
       interactionMethod: "ADB InputManager taps; DOM used only to locate controls and read hit tests/telemetry",
       presentationSelectionVisible,
       countSelectionVisible,
@@ -1895,6 +1918,7 @@ try {
       cpuProfileError,
       firstQuestionVisible,
       questionVisibleAtMs,
+      quizGuardDiagnostics,
       touchTrace,
       diagnosticFailure,
       profileInstrumentationPresent: Boolean(catalogReady && poolComplete?.poolStages),
@@ -1919,12 +1943,24 @@ try {
       failedRequests,
         pageErrors,
       browserConsoleErrors,
-      screenshotPath: firstQuestionVisible ? path.relative(root, screenshotPath) : null,
+      screenshotPath: firstQuestionVisible || process.env.FOXIESDECK_ANDROID_QUIZ_GUARD_ONLY === "1"
+        ? path.relative(root, screenshotPath)
+        : null,
       stateScreenshotPath: countSelectionDiagnostics || presentationSelectionDiagnostics
         ? path.relative(root, quizStateScreenshotPath)
         : null,
-      pass: Boolean(presentationSelectionVisible && countSelectionVisible && countOptionsReady
-        && firstQuestionVisible && catalogReady && poolComplete?.poolStages && !pageErrors.length),
+      pass: process.env.FOXIESDECK_ANDROID_QUIZ_GUARD_ONLY === "1"
+        ? Boolean(presentationSelectionVisible && countSelectionVisible && countOptionsReady
+          && quizGuardDiagnostics?.route.startsWith("/_vite-poc/learn")
+          && quizGuardDiagnostics.countSelectionVisible
+          && quizGuardDiagnostics.guard?.phase === "count"
+          && quizGuardDiagnostics.guard?.activeCardCount > 0
+          && quizGuardDiagnostics.guard?.hasAnyUsablePracticeCards === true
+          && quizGuardDiagnostics.guard?.selectedModeIsUnavailable === false
+          && quizGuardDiagnostics.guard?.redirectStarted === false
+          && !pageErrors.length && !failedRequests.length)
+        : Boolean(presentationSelectionVisible && countSelectionVisible && countOptionsReady
+          && firstQuestionVisible && catalogReady && poolComplete?.poolStages && !pageErrors.length),
     };
   } else {
   const accountButton = page.locator('button[aria-haspopup="menu"]');
