@@ -11,6 +11,7 @@ import { NoCardsEmptyState } from "@/features/inventory/components/no-cards-empt
 import { filterInventoryCards } from "@/features/inventory/inventory-selectors";
 import { useInventoryStore } from "@/features/inventory/inventory-store";
 import { useQuizInventoryCards } from "@/features/quiz/use-quiz-inventory-cards";
+import { recordQuizRouteDiagnostic } from "@/features/quiz/quiz-route-diagnostics";
 import { isInventorySnapshotSafeForSession } from "@/features/inventory/inventory-session-cache";
 import type { NormalQuizItem, QuizPhase } from "@/features/quiz/components/quiz-station";
 import { cn } from "@/lib/utils";
@@ -254,6 +255,23 @@ export function LearnQuizShell({
     const hasAnyUsablePracticeCards =
       hasUsableCardsForMode("active") || hasUsableCardsForMode("learned");
     const selectedModeIsUnavailable = selectedMode !== null && !hasUsableCardsForMode(selectedMode);
+    recordQuizRouteDiagnostic({
+      layer: "learn-shell",
+      phase,
+      selectedMode,
+      locale,
+      userId: authSession?.user?.id ?? null,
+      ownerUserId,
+      hydrated,
+      cloudLoading,
+      cloudInventoryReady,
+      inventoryCardCount: cards.length,
+      activeCardCount: availablePracticeCards.active.length,
+      learnedCardCount: availablePracticeCards.learned.length,
+      hasAnyUsablePracticeCards,
+      selectedModeIsUnavailable,
+      redirectStarted: redirectStartedRef.current,
+    });
 
     if (!hasAnyUsablePracticeCards || selectedModeIsUnavailable) {
       redirectToLanding();

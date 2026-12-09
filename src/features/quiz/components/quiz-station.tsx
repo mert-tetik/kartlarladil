@@ -66,6 +66,7 @@ import {
 } from "@/features/inventory/local-card-study-scheduler";
 import { useLocalCardStudyStore } from "@/features/inventory/local-card-study";
 import { useQuizInventoryCards } from "@/features/quiz/use-quiz-inventory-cards";
+import { recordQuizRouteDiagnostic } from "@/features/quiz/quiz-route-diagnostics";
 import { customCardRegistry } from "@/features/cards/custom-card-registry";
 import {
   getTierRequirement,
@@ -1951,6 +1952,26 @@ export function QuizStation({
     const hasQuizCardsForCurrentSetup =
       practiceLanguageStats.length > 0 &&
       (!selectedLanguage || (selectedLanguage !== locale && availableCards.length > 0));
+    recordQuizRouteDiagnostic({
+      layer: "quiz-station",
+      mode,
+      phase,
+      selectedLanguage,
+      locale,
+      hydrated,
+      cloudEnabled,
+      cloudLoading,
+      cloudLoadComplete,
+      cloudInventoryReady,
+      rawInventoryCardCount: cards.length,
+      eligibleInventoryCardCount: eligibleInventoryCards.length,
+      languageStats: languageStats.map(({ code, count }) => ({ code, count })),
+      practiceLanguageStats: practiceLanguageStats.map(({ code, count }) => ({ code, count })),
+      availableCardCount: availableCards.length,
+      hasQuizCardsForCurrentSetup,
+      learnedReviewNotDue,
+      redirectStarted: redirectStartedRef.current,
+    });
 
     if (learnedReviewNotDue) return;
 
