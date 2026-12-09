@@ -41,6 +41,7 @@ const supportedFocusedSurfaceTests = new Set([
   "word-challenge-answer-touch",
   "landing-card-sheets-touch",
   "image-translate-touch",
+  "offline-note-close-protection-touch",
 ]);
 if (requestedSurfaceTest && !supportedFocusedSurfaceTests.has(requestedSurfaceTest)) {
   throw new Error(`Unknown focused Android surface test: ${requestedSurfaceTest}`);
@@ -57,8 +58,13 @@ const screenshotPath = path.resolve(process.env.FOXIESDECK_ANDROID_QUIZ_SCREENSH
 const quizStateScreenshotPath = path.resolve(process.env.FOXIESDECK_ANDROID_QUIZ_STATE_SCREENSHOT
   ?? path.join(root, ".android-migration-artifacts", "emulator-returning-user-quiz-state.png"));
 const appOrigin = new URL(process.env.FOXIESDECK_ANDROID_TEST_ORIGIN ?? "https://www.foxiesdeck.com").origin;
-const appHost = new URL(appOrigin).host;
-const appUrl = `${appOrigin}/_vite-poc/${requestedSurfaceTest === "landing-readiness-only" ? "?__poc_profile=1" : ""}`;
+const isAppApiPath = (url) => url.origin === appOrigin && /(?:^|\/)api\//u.test(url.pathname);
+const appQuery = requestedSurfaceTest === "landing-readiness-only"
+  ? "?__poc_profile=1"
+  : requestedSurfaceTest === "offline-note-close-protection-touch"
+    ? "?visualTest=offline-notes"
+    : "";
+const appUrl = `${appOrigin}/_vite-poc/${appQuery}`;
 const isViteAppUrl = (value) => {
   try {
     const url = new URL(value);
@@ -408,10 +414,12 @@ const browserConsoleErrors = [];
 const failedRequests = [];
 const apiPaths = [];
 const apiResponses = [];
+const blockedUnmockedMutationPaths = [];
 let profileRequestMocked = false;
 let profilePictureUpdateRequest = null;
 let profileUpdateRequest = null;
 let profileUpdateResult = null;
+let offlineNotesBatchRequest = null;
 const profilePreferenceUpdateRequests = [];
 const themeUpdateRequests = [];
 let missionClaimRequest = null;
@@ -535,7 +543,7 @@ try {
   page.on("response", (response) => {
     try {
       const url = new URL(response.url());
-      if (url.host !== appHost || !url.pathname.startsWith("/api/")) return;
+      if (!isAppApiPath(url)) return;
       apiResponses.push({
         method: response.request().method(),
         path: url.pathname,
@@ -618,7 +626,7 @@ try {
       return route.abort("blockedbyclient");
     }
 
-    if (url.host === appHost && url.pathname.startsWith("/api/")) {
+    if (isAppApiPath(url)) {
       apiPaths.push(url.pathname);
       let responseStatus = null;
       let body = { status: "error", message: "isolated_test_mock" };
@@ -650,6 +658,9 @@ try {
         body = { available: true };
       } else if (url.pathname.endsWith("/custom-card-limit") && route.request().method() === "POST") {
         body = { status: "success", message: "", data: null };
+      } else if (url.pathname.endsWith("/cards/generate-batch") && route.request().method() === "POST") {
+        offlineNotesBatchRequest = route.request().postDataJSON();
+        body = { status: "error", message: "synthetic_generation_unavailable" };
       } else if (url.pathname.endsWith("/mutate") && route.request().method() === "POST") {
         const mutation = route.request().postDataJSON();
         let batchResult = null;
@@ -1009,6 +1020,10 @@ try {
     }
 
     if (url.origin !== appOrigin) return route.abort("blockedbyclient");
+    if (["POST", "PUT", "PATCH", "DELETE"].includes(route.request().method().toUpperCase())) {
+      blockedUnmockedMutationPaths.push({ method: route.request().method(), path: url.pathname });
+      return route.abort("blockedbyclient");
+    }
     return route.continue();
   });
   await page.addInitScript(({ captureLandingReadiness, captureQuizRouting, forceWordChallengeTrueItems }) => {
@@ -1835,6 +1850,7 @@ try {
     "account-settings-touch",
     "landing-language-selection-touch",
     "mobile-main-nav-touch",
+    "offline-note-close-protection-touch",
     "mission-claim-touch",
     "games-launch-touch",
   ].includes(requestedSurfaceTest ?? "");
@@ -3879,6 +3895,118 @@ try {
       pageErrors,
       screenshotPath: path.relative(root, screenshotPath),
       pass: landingVisible && surfaceResults.every((surface) => surface.passed) && pageErrors.length === 0,
+    };
+  } else if (requestedSurfaceTest === "offline-note-close-protection-touch") {
+    const overlay = page.locator("[data-offline-note-conversion-overlay]");
+    const overlayReady = await page.waitForFunction(() => {
+      const element = document.querySelector("[data-offline-note-conversion-overlay]");
+      return element?.getAttribute("data-state") === "open"
+        && Number(element.getAttribute("data-offline-note-count")) > 0
+        && element.getAttribute("data-offline-conversion-state") !== "processing";
+    }, undefined, { timeout: 45_000 }).then(() => true).catch(() => false);
+    const noteCountBefore = Number(await overlay.getAttribute("data-offline-note-count").catch(() => "0"));
+    await page.evaluate(() => {
+      window.__foxiesDeckOfflineNoteTouchTrace = [];
+      for (const eventName of ["pointerdown", "pointerup", "click"]) {
+        window.addEventListener(eventName, (event) => {
+          const element = event.target instanceof Element ? event.target.closest("[data-offline-note-conversion-overlay] button") : null;
+          if (!element) return;
+          window.__foxiesDeckOfflineNoteTouchTrace.push({
+            type: eventName,
+            trusted: event.isTrusted,
+            label: element.getAttribute("aria-label") || element.innerText.trim(),
+          });
+        }, true);
+      }
+    });
+
+    let convertTouchPoint = null;
+    let conversionFailureVisible = false;
+    let closeConfirmationOpened = false;
+    let closeTouchPoint = null;
+    let keepNotesTouchPoint = null;
+    let closeConfirmationDismissed = false;
+    let noteCountAfterCancel = null;
+    const waitForGenerationFailure = async (timeoutMs) => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        if (apiResponses.some((response) => response.path.endsWith("/cards/generate-batch") && response.status === 503)) return true;
+        await page.waitForTimeout(100);
+      }
+      return false;
+    };
+    let generationFailureObserved = await waitForGenerationFailure(1_500);
+    if (overlayReady && !generationFailureObserved) {
+      const convertButton = overlay.getByRole("button", { name: /Convert all notes|Try again/u }).first();
+      const convertButtonReady = await convertButton.waitFor({ state: "visible", timeout: 5_000 }).then(() => true).catch(() => false);
+      if (convertButtonReady) {
+        const convertBox = await convertButton.boundingBox();
+        if (convertBox) {
+          convertTouchPoint = await dispatchAndroidTouchTap(page, convertBox.x + convertBox.width / 2, convertBox.y + convertBox.height / 2);
+          generationFailureObserved = await waitForGenerationFailure(20_000);
+        }
+      }
+    }
+    conversionFailureVisible = await page.waitForFunction(() => {
+      const element = document.querySelector("[data-offline-note-conversion-overlay]");
+      return element?.getAttribute("data-offline-conversion-state") === "conversion";
+    }, undefined, { timeout: 5_000 }).then(() => true).catch(() => false);
+    const closeButton = overlay.getByRole("button", { name: "Close", exact: true });
+    const closeButtonReady = overlayReady && await closeButton.waitFor({ state: "visible", timeout: 5_000 }).then(() => true).catch(() => false);
+    if (closeButtonReady) {
+      const closeBox = await closeButton.boundingBox();
+      if (closeBox) {
+        closeTouchPoint = await dispatchAndroidTouchTap(page, closeBox.x + closeBox.width / 2, closeBox.y + closeBox.height / 2);
+        const confirmation = page.getByRole("alertdialog");
+        closeConfirmationOpened = await confirmation.waitFor({ state: "visible", timeout: 10_000 }).then(() => true).catch(() => false);
+        if (closeConfirmationOpened) {
+          const keepNotesButton = confirmation.getByRole("button", { name: "Go back", exact: true });
+          const keepNotesBox = await keepNotesButton.boundingBox();
+          if (keepNotesBox) {
+            keepNotesTouchPoint = await dispatchAndroidTouchTap(page, keepNotesBox.x + keepNotesBox.width / 2, keepNotesBox.y + keepNotesBox.height / 2);
+            closeConfirmationDismissed = await confirmation.waitFor({ state: "hidden", timeout: 10_000 }).then(() => true).catch(() => false);
+            noteCountAfterCancel = Number(await overlay.getAttribute("data-offline-note-count").catch(() => "0"));
+          }
+        }
+      }
+    }
+    await page.screenshot({ path: screenshotPath, fullPage: false });
+    const touchTrace = await page.evaluate(() => window.__foxiesDeckOfflineNoteTouchTrace ?? []);
+    const closeTouchTrusted = touchTrace.some((event) => event.type === "click" && event.trusted && event.label === "Close");
+    const keepNotesTouchTrusted = touchTrace.some((event) => event.type === "click" && event.trusted && event.label === "Go back");
+    const convertAllTouchTrusted = touchTrace.some((event) => event.type === "click" && event.trusted && /Convert all notes|Try again/u.test(event.label));
+    report = {
+      mode: "android-webview-local-vite-with-synthetic-auth-and-mocked-backend",
+      focusedSurface: requestedSurfaceTest,
+      classification: "offline saved-note generation-failure, close-confirmation and keep-notes path; visual fixture with mocked API, not storage migration acceptance",
+      interactionMethod: "ADB touch through Android InputManager; DOM used only to locate controls and inspect state",
+      route: await page.evaluate(() => `${location.pathname}${location.search}`),
+      landingVisible,
+      overlayReady,
+      noteCountBefore,
+      generationRequestCount: apiPaths.filter((path) => path.endsWith("/cards/generate-batch")).length,
+      observedApiPaths: apiPaths.filter((path) => /(?:^|\/)api\//u.test(path)),
+      blockedUnmockedMutationPaths,
+      generationFailureObserved,
+      conversionFailureVisible,
+      convertTouchPoint,
+      closeTouchPoint,
+      closeConfirmationOpened,
+      keepNotesTouchPoint,
+      closeConfirmationDismissed,
+      noteCountAfterCancel,
+      touchTrace,
+      convertAllTouchTrusted,
+      closeTouchTrusted,
+      keepNotesTouchTrusted,
+      pageErrors,
+      failedRequests,
+      apiResponses: apiResponses.filter((response) => response.path.endsWith("/cards/generate-batch")),
+      screenshotPath: path.relative(root, screenshotPath),
+      pass: landingVisible && overlayReady && noteCountBefore > 0 && generationFailureObserved && conversionFailureVisible
+        && closeConfirmationOpened && closeTouchTrusted && closeConfirmationDismissed
+        && keepNotesTouchTrusted && noteCountAfterCancel === noteCountBefore
+        && pageErrors.length === 0 && failedRequests.length === 0,
     };
   } else if (requestedSurfaceTest === "mobile-main-nav-touch") {
     const surfaceResults = [];
@@ -6080,7 +6208,8 @@ try {
         if (cleanupPage) {
           await cleanupPage.route("**/*", (route) => {
             const url = new URL(route.request().url());
-            if (url.hostname === supabaseHost || (url.host === appHost && url.pathname.startsWith("/api/"))) {
+            if (url.hostname === supabaseHost || isAppApiPath(url)
+              || (url.origin === appOrigin && ["POST", "PUT", "PATCH", "DELETE"].includes(route.request().method().toUpperCase()))) {
               return route.abort("blockedbyclient");
             }
             return route.continue();
