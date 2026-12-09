@@ -1,9 +1,69 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { updateLanguagePreferenceAction, updateProfileAction } from "./auth-actions";
+import { loginAction, updateLanguagePreferenceAction, updateProfileAction } from "./auth-actions";
+import { registerLocalNavigator } from "./http";
 
 describe("Vite auth action adapters", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
+    registerLocalNavigator(null);
+  });
+
+  it("posts password login to the versioned API and navigates to its safe server destination", async () => {
+    const fetchMock = vi.fn(async () => new Response(
+      JSON.stringify({ nextPath: "/register/preferences?next=%2F" }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    ));
+    const navigate = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    registerLocalNavigator(navigate);
+
+    const formData = new FormData();
+    formData.set("email", "learner@example.test");
+    formData.set("password", "synthetic-password");
+    formData.set("next", "/");
+
+    await expect(loginAction({ status: "idle", message: "" }, formData)).resolves.toEqual({
+      status: "success",
+      message: "",
+    });
+
+    expect(fetchMock).toHaveBeenCalledWith("/api/mobile/v1/auth", expect.objectContaining({
+      method: "POST",
+      credentials: "same-origin",
+      cache: "no-store",
+      headers: expect.objectContaining({
+        "X-FoxiesDeck-Client": "android-vite",
+        "X-FoxiesDeck-API-Version": "1",
+      }),
+      body: JSON.stringify({
+        mode: "login",
+        email: "learner@example.test",
+        password: "synthetic-password",
+        displayName: "",
+        consent: "",
+        next: "/",
+      }),
+    }));
+    expect(navigate).toHaveBeenCalledWith("/register/preferences?next=%2F", undefined);
+  });
+
+  it("keeps the login form in place and exposes a server error without navigating", async () => {
+    const fetchMock = vi.fn(async () => new Response(
+      JSON.stringify({ message: "Invalid credentials." }),
+      { status: 401, headers: { "content-type": "application/json" } },
+    ));
+    const navigate = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    registerLocalNavigator(navigate);
+    const formData = new FormData();
+    formData.set("email", "learner@example.test");
+    formData.set("password", "wrong-synthetic-password");
+
+    await expect(loginAction({ status: "idle", message: "" }, formData)).resolves.toEqual({
+      status: "error",
+      message: "Invalid credentials.",
+    });
+    expect(navigate).not.toHaveBeenCalled();
   });
 
   it.each([

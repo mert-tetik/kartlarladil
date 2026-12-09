@@ -69,6 +69,29 @@ describe("mobile v1 API dispatcher", () => {
     expect(await response.json()).toEqual({ nextPath: "/" });
   });
 
+  it("preserves the auth session cookie when the password-auth response passes through the versioned API", async () => {
+    nativeAuthPost.mockImplementationOnce(async () => new Response(
+      JSON.stringify({ nextPath: "/card-draw" }),
+      {
+        headers: {
+          "Content-Type": "application/json",
+          "Set-Cookie": "sb-project-auth-token=synthetic-session; Path=/; HttpOnly; SameSite=Lax",
+        },
+      },
+    ));
+    const request = new NextRequest("https://www.foxiesdeck.com/api/mobile/v1/auth", {
+      method: "POST",
+      body: JSON.stringify({ mode: "login" }),
+    });
+
+    const response = await POST(request, { params: Promise.resolve({ path: ["auth"] }) });
+
+    expect(response.headers.get("set-cookie")).toContain("sb-project-auth-token=synthetic-session");
+    expect(response.headers.get("set-cookie")).toContain("HttpOnly");
+    expect(response.headers.get("X-FoxiesDeck-API-Version")).toBe("1");
+    expect(await response.json()).toEqual({ nextPath: "/card-draw" });
+  });
+
   it("routes profile preference updates through the versioned API without changing the shared handler contract", async () => {
     const request = new NextRequest("https://www.foxiesdeck.com/api/mobile/v1/profile", {
       method: "POST",
