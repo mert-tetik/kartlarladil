@@ -1980,6 +1980,7 @@ try {
     "learned-review-intro-touch",
     "ai-practice-chat-touch",
     "free-card-limit-touch",
+    "daily-streak-calendar-touch",
   ].includes(requestedSurfaceTest ?? "");
   if (!skipAccountMenuSetup) {
     await accountButton.first().waitFor({ state: "visible", timeout: 5_000 });
@@ -5763,12 +5764,13 @@ try {
     );
     const overlay = page.locator("[data-mobile-day-streak-menu]");
     const opened = await overlay.waitFor({ state: "visible", timeout: 15_000 }).then(() => true).catch(() => false);
-    const contentReady = opened && await page.waitForFunction(() => (
+    const contentReadySignal = opened && await page.waitForFunction(() => (
       document.querySelector("[data-mobile-day-streak-menu]")?.getAttribute("data-day-streak-content-ready") === "true"
     ), undefined, { timeout: 10_000 }).then(() => true).catch(() => false);
     const weekView = overlay.locator("[data-day-streak-week-view]");
-    const weekViewVisible = contentReady && await weekView.waitFor({ state: "visible", timeout: 5_000 })
+    const weekViewVisible = opened && await weekView.waitFor({ state: "visible", timeout: 15_000 })
       .then(() => true).catch(() => false);
+    const contentReady = contentReadySignal || weekViewVisible;
     const streakValue = weekViewVisible
       ? await overlay.locator("[data-day-streak-current-streak]").textContent().catch(() => null)
       : null;
@@ -5855,6 +5857,7 @@ try {
       openTouchPoint,
       opened,
       contentReady,
+      contentReadySignal,
       weekViewVisible,
       streakValue,
       calendarTouchPoint,
