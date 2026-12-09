@@ -37,6 +37,7 @@ const supportedFocusedSurfaceTests = new Set([
   "ask-chat-touch",
   "word-challenge-complete-level-touch",
   "memory-game-complete-level-touch",
+  "word-match-incorrect-pair-touch",
   "word-match-complete-level-touch",
   "games-launch-touch",
   "word-challenge-answer-touch",
@@ -700,7 +701,7 @@ try {
         body = null;
       } else if (url.pathname === "/api/mobile/v1/bootstrap"
         && route.request().method() === "GET"
-        && ["quiz-worker-timing", "mission-claim-touch", "word-challenge-complete-level-touch", "memory-game-complete-level-touch", "word-match-complete-level-touch", "games-launch-touch", "word-challenge-answer-touch", "custom-card-create-touch", "missions-panel-touch", "daily-streak-calendar-touch", "leaderboard-consent-touch", "learned-review-intro-touch", "ai-practice-chat-touch", "free-card-limit-touch", "account-settings-touch", "landing-language-selection-touch"].includes(requestedSurfaceTest)) {
+        && ["quiz-worker-timing", "mission-claim-touch", "word-challenge-complete-level-touch", "memory-game-complete-level-touch", "word-match-incorrect-pair-touch", "word-match-complete-level-touch", "games-launch-touch", "word-challenge-answer-touch", "custom-card-create-touch", "missions-panel-touch", "daily-streak-calendar-touch", "leaderboard-consent-touch", "learned-review-intro-touch", "ai-practice-chat-touch", "free-card-limit-touch", "account-settings-touch", "landing-language-selection-touch"].includes(requestedSurfaceTest)) {
         // These focused probes use a synthetic authenticated account. The
         // dashboard's daily-streak client may request bootstrap in parallel;
         // return its real consumer contract instead of the generic 503 mock.
@@ -1426,7 +1427,7 @@ try {
   const syntheticStorage = {
     cacheKey: profileCacheKey,
     cacheValue: profileCache,
-    seedGameProgress: ["word-challenge-complete-level-touch", "memory-game-complete-level-touch", "word-match-complete-level-touch"].includes(requestedSurfaceTest),
+    seedGameProgress: ["word-challenge-complete-level-touch", "memory-game-complete-level-touch", "word-match-incorrect-pair-touch", "word-match-complete-level-touch"].includes(requestedSurfaceTest),
     seedLearnedReviewIntro: requestedSurfaceTest === "learned-review-intro-touch",
     seedCardDrawFilters: requestedSurfaceTest === "free-card-limit-touch",
   };
@@ -5610,6 +5611,194 @@ try {
         && localGameProgress?.currentLevel === 2 && localGameProgress?.bestLevel === 1
         && localGameProgress?.totalPoints === 10 && syntheticProfile?.gamePoints === 10
         && pageErrors.length === 0,
+    };
+  } else if (requestedSurfaceTest === "word-match-incorrect-pair-touch") {
+    const tap = async (locator, label) => {
+      await locator.waitFor({ state: "visible", timeout: 10_000 });
+      const box = await locator.boundingBox();
+      if (!box || box.width <= 0 || box.height <= 0) {
+        throw new Error(`Word Match ${label} has no visible Android touch bounds.`);
+      }
+      return dispatchAndroidTouchTap(page, box.x + box.width / 2, box.y + box.height / 2);
+    };
+    const gamesLink = page.locator('[data-mobile-main-nav] a[href$="/games"]');
+    const gamesNavigationTouchPoint = await tap(gamesLink, "Games navigation");
+    const gamesRouteReached = await page.waitForURL((url) => url.pathname === "/_vite-poc/games", { timeout: 20_000 })
+      .then(() => true).catch(() => false);
+    const gamesRoot = page.locator("[data-games-active]");
+    const gamesRootVisible = gamesRouteReached
+      && await gamesRoot.waitFor({ state: "visible", timeout: 15_000 }).then(() => true).catch(() => false);
+    const selectionAnimationsSettled = gamesRootVisible && await page.waitForFunction(() => {
+      const options = Array.from(document.querySelectorAll("[data-game-select]"));
+      return options.length === 3 && options.every((option) => (
+        option.getAnimations({ subtree: true }).every((animation) => animation.playState !== "running")
+      ));
+    }, undefined, { timeout: 8_000 }).then(() => true).catch(() => false);
+    const gameOption = gamesRoot.locator('[data-game-select="wordMatch"]');
+    const gameSelectionTouchPoint = selectionAnimationsSettled ? await tap(gameOption, "Word Match selection") : null;
+    const selectedGame = Boolean(gameSelectionTouchPoint)
+      && await page.waitForFunction(() => (
+        document.querySelector('[data-game-select="wordMatch"]')?.getAttribute("aria-pressed") === "true"
+      ), undefined, { timeout: 10_000 }).then(() => true).catch(() => false);
+    const playButton = selectedGame ? gamesRoot.locator('[data-game-launch="wordMatch"]') : null;
+    const playTouchPoint = playButton ? await tap(playButton, "Play") : null;
+    const gameRouteReached = Boolean(playTouchPoint)
+      && await page.waitForURL((url) => url.pathname === "/_vite-poc/games/word-match", { timeout: 20_000 })
+        .then(() => true).catch(() => false);
+    const gameUiReady = gameRouteReached
+      && await page.locator("[data-game-ui-ready]").waitFor({ state: "visible", timeout: 20_000 }).then(() => true).catch(() => false);
+    const launchCoverClosed = gameUiReady
+      && await page.locator("[data-game-launch-cover]").waitFor({ state: "hidden", timeout: 12_000 }).then(() => true).catch(() => false);
+    const matchButtons = page.locator("button[data-word-match-source-key]");
+    const boardReady = launchCoverClosed
+      && await page.waitForFunction(() => document.querySelectorAll("button[data-word-match-source-key]").length === 8,
+        undefined, { timeout: 10_000 }).then(() => true).catch(() => false);
+    const boardItems = boardReady ? await matchButtons.evaluateAll((elements) => elements.map((element, index) => ({
+      index,
+      sourceKey: element.getAttribute("data-word-match-source-key"),
+      side: element.getAttribute("data-word-match-side"),
+      label: element.textContent?.trim() ?? "",
+    }))) : [];
+    const pairsBySource = new Map();
+    for (const item of boardItems) {
+      if (typeof item.sourceKey !== "string" || !["term", "meaning"].includes(item.side ?? "")) continue;
+      const pair = pairsBySource.get(item.sourceKey) ?? {};
+      pair[item.side] = item;
+      pairsBySource.set(item.sourceKey, pair);
+    }
+    const pairs = [...pairsBySource.entries()]
+      .map(([sourceKey, pair]) => ({ sourceKey, term: pair.term ?? null, meaning: pair.meaning ?? null }))
+      .filter((pair) => pair.term && pair.meaning);
+    const firstPair = pairs[0] ?? null;
+    const secondPair = pairs.find((pair) => pair.sourceKey !== firstPair?.sourceKey) ?? null;
+    const progressBefore = boardReady
+      ? await page.locator('[data-game-header-item="progress"]').textContent()
+      : null;
+    await page.evaluate(() => {
+      window.__foxiesDeckWordMatchWrongPairTrace = [];
+      for (const type of ["pointerdown", "pointerup", "click"]) {
+        document.addEventListener(type, (event) => {
+          const button = event.target instanceof Element
+            ? event.target.closest("button[data-word-match-source-key]")
+            : null;
+          if (!button) return;
+          window.__foxiesDeckWordMatchWrongPairTrace.push({
+            type,
+            trusted: event.isTrusted,
+            sourceKey: button.getAttribute("data-word-match-source-key"),
+            side: button.getAttribute("data-word-match-side"),
+          });
+        }, true);
+      }
+    });
+    const firstTermTouchPoint = firstPair ? await tap(matchButtons.nth(firstPair.term.index), "first term") : null;
+    const firstTermSelected = Boolean(firstTermTouchPoint) && await page.waitForFunction(({ key }) => (
+      Array.from(document.querySelectorAll("button[data-word-match-source-key]")).some((button) => (
+        button.getAttribute("data-word-match-source-key") === key
+          && button.getAttribute("data-word-match-side") === "term"
+          && button.getAttribute("data-word-match-selected") === "true"
+      ))
+    ), { key: firstPair?.sourceKey }, { timeout: 5_000 }).then(() => true).catch(() => false);
+    const wrongMeaningTouchPoint = firstTermSelected && secondPair
+      ? await tap(matchButtons.nth(secondPair.meaning.index), "incorrect meaning")
+      : null;
+    const wrongFeedbackVisible = Boolean(wrongMeaningTouchPoint) && await page.waitForFunction(({ firstKey, secondKey }) => {
+      const buttons = Array.from(document.querySelectorAll("button[data-word-match-source-key]"));
+      const first = buttons.find((button) => button.getAttribute("data-word-match-source-key") === firstKey
+        && button.getAttribute("data-word-match-side") === "term");
+      const second = buttons.find((button) => button.getAttribute("data-word-match-source-key") === secondKey
+        && button.getAttribute("data-word-match-side") === "meaning");
+      return Boolean(first && second)
+        && first.getAttribute("data-word-match-selected") === "true"
+        && second.getAttribute("data-word-match-selected") === "true"
+        && first.getAttribute("data-word-match-matched") !== "true"
+        && second.getAttribute("data-word-match-matched") !== "true"
+        && first.classList.contains("animate-word-match-shake")
+        && second.classList.contains("animate-word-match-shake");
+    }, { firstKey: firstPair?.sourceKey, secondKey: secondPair?.sourceKey }, { timeout: 5_000 }).then(() => true).catch(() => false);
+    const progressAfterWrongPair = boardReady
+      ? await page.locator('[data-game-header-item="progress"]').textContent()
+      : null;
+    const wrongPairReset = wrongFeedbackVisible && await page.waitForFunction(({ firstKey, secondKey }) => {
+      const buttons = Array.from(document.querySelectorAll("button[data-word-match-source-key]"));
+      const affected = buttons.filter((button) => [firstKey, secondKey].includes(button.getAttribute("data-word-match-source-key")));
+      return affected.length === 4 && affected.every((button) => (
+        button.getAttribute("data-word-match-selected") !== "true"
+          && button.getAttribute("data-word-match-matched") !== "true"
+          && !button.classList.contains("animate-word-match-shake")
+      ));
+    }, { firstKey: firstPair?.sourceKey, secondKey: secondPair?.sourceKey }, { timeout: 3_000 }).then(() => true).catch(() => false);
+    const retryTermTouchPoint = wrongPairReset && firstPair
+      ? await tap(matchButtons.nth(firstPair.term.index), "retry term")
+      : null;
+    const retryMeaningTouchPoint = retryTermTouchPoint && firstPair
+      ? await tap(matchButtons.nth(firstPair.meaning.index), "retry correct meaning")
+      : null;
+    const recoveryMatched = Boolean(retryMeaningTouchPoint) && await page.waitForFunction(({ key }) => {
+      const buttons = Array.from(document.querySelectorAll("button[data-word-match-source-key]")).filter((button) => (
+        button.getAttribute("data-word-match-source-key") === key
+      ));
+      return buttons.length === 2 && buttons.every((button) => button.getAttribute("data-word-match-matched") === "true");
+    }, { key: firstPair?.sourceKey }, { timeout: 5_000 }).then(() => true).catch(() => false);
+    const progressAfterRecovery = boardReady
+      ? await page.locator('[data-game-header-item="progress"]').textContent()
+      : null;
+    const wrongPairTrace = await page.evaluate(() => window.__foxiesDeckWordMatchWrongPairTrace ?? []);
+    const wrongPairClicks = wrongPairTrace.filter((event) => event.type === "click");
+    const expectedClicks = [
+      { sourceKey: firstPair?.sourceKey, side: "term" },
+      { sourceKey: secondPair?.sourceKey, side: "meaning" },
+      { sourceKey: firstPair?.sourceKey, side: "term" },
+      { sourceKey: firstPair?.sourceKey, side: "meaning" },
+    ];
+    const trustedTouchSequence = wrongPairClicks.length === expectedClicks.length
+      && wrongPairClicks.every((event, index) => event.trusted
+        && event.sourceKey === expectedClicks[index]?.sourceKey
+        && event.side === expectedClicks[index]?.side);
+    await page.screenshot({ path: screenshotPath, fullPage: false });
+    report = {
+      mode: "android-webview-local-vite-with-synthetic-auth-and-mocked-backend",
+      focusedSurface: requestedSurfaceTest,
+      classification: "wrong Word Match feedback, automatic reset, then successful retry; no level completion or live reward write",
+      interactionMethod: "ADB InputManager taps for game navigation, launch and all four pair-card presses; DOM only reads state and trusted-event trace",
+      route: await page.evaluate(() => `${location.pathname}${location.search}`),
+      gamesNavigationTouchPoint,
+      gamesRouteReached,
+      selectedGame,
+      gameSelectionTouchPoint,
+      playTouchPoint,
+      gameRouteReached,
+      gameUiReady,
+      launchCoverClosed,
+      boardItems,
+      pairCount: pairs.length,
+      firstTermTouchPoint,
+      firstTermSelected,
+      wrongMeaningTouchPoint,
+      wrongFeedbackVisible,
+      progressBefore,
+      progressAfterWrongPair,
+      progressUnchangedAfterWrongPair: progressBefore === progressAfterWrongPair,
+      wrongPairReset,
+      retryTermTouchPoint,
+      retryMeaningTouchPoint,
+      recoveryMatched,
+      progressAfterRecovery,
+      recoveryAdvancedProgress: progressAfterRecovery !== progressAfterWrongPair,
+      trustedTouchSequence,
+      wrongPairTrace,
+      gamePointsRequest,
+      apiPaths,
+      blockedUnmockedMutationPaths,
+      failedRequests,
+      pageErrors,
+      screenshotPath: path.relative(root, screenshotPath),
+      pass: gamesRouteReached && gamesRootVisible && selectedGame && gameRouteReached && gameUiReady && launchCoverClosed
+        && boardItems.length === 8 && pairs.length === 4 && Boolean(firstPair && secondPair)
+        && firstTermSelected && wrongFeedbackVisible && progressBefore === progressAfterWrongPair
+        && wrongPairReset && recoveryMatched && progressAfterRecovery !== progressAfterWrongPair
+        && trustedTouchSequence && gamePointsRequest === null
+        && blockedUnmockedMutationPaths.length === 0 && failedRequests.length === 0 && pageErrors.length === 0,
     };
   } else if (requestedSurfaceTest === "word-match-complete-level-touch") {
     const gamesLink = page.locator('[data-mobile-main-nav] a[href$="/games"]');
