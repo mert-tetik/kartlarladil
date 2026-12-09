@@ -1488,6 +1488,7 @@ try {
     let questionVisibleAtMs = null;
     let diagnosticFailure = null;
     let countSelectionDiagnostics = null;
+    let presentationSelectionDiagnostics = null;
 
     const tapControl = async (locator, label) => {
       await locator.waitFor({ state: "visible", timeout: 20_000 });
@@ -1513,7 +1514,53 @@ try {
 
       presentationSelectionVisible = await page.locator("[data-quiz-presentation-selection]")
         .waitFor({ state: "visible", timeout: 30_000 }).then(() => true).catch(() => false);
-      if (!presentationSelectionVisible) throw new Error("quiz_presentation_not_visible");
+      if (!presentationSelectionVisible) {
+        presentationSelectionDiagnostics = await page.evaluate(() => {
+          const target = document.querySelector("[data-quiz-presentation-selection]");
+          const describe = (element) => {
+            const rect = element.getBoundingClientRect();
+            const style = getComputedStyle(element);
+            return {
+              tag: element.tagName,
+              id: element.id || null,
+              className: typeof element.className === "string" ? element.className.slice(0, 180) : "",
+              display: style.display,
+              visibility: style.visibility,
+              opacity: style.opacity,
+              position: style.position,
+              transform: style.transform,
+              zIndex: style.zIndex,
+              overflow: style.overflow,
+              rect: {
+                x: Math.round(rect.x),
+                y: Math.round(rect.y),
+                width: Math.round(rect.width),
+                height: Math.round(rect.height),
+              },
+            };
+          };
+          const ancestors = [];
+          for (let element = target, depth = 0; element && depth < 8; element = element.parentElement, depth += 1) {
+            ancestors.push(describe(element));
+          }
+          return {
+            found: Boolean(target),
+            learnPhase: document.querySelector("[data-learn-phase]")?.getAttribute("data-learn-phase") ?? null,
+            text: target?.textContent?.trim().slice(0, 240) ?? null,
+            viewport: { width: innerWidth, height: innerHeight, devicePixelRatio },
+            centerHit: target ? (() => {
+              const rect = target.getBoundingClientRect();
+              const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+              return hit === target || Boolean(hit && target.contains(hit));
+            })() : false,
+            ancestors,
+            lastRoutingDiagnostic: window.__foxiesDeckQuizRoutingDiagnostics?.at(-1) ?? null,
+          };
+        });
+        await fs.mkdir(path.dirname(quizStateScreenshotPath), { recursive: true });
+        await page.screenshot({ path: quizStateScreenshotPath, fullPage: false }).catch(() => undefined);
+        throw new Error("quiz_presentation_not_visible");
+      }
       await tapControl(page.locator('[data-quiz-presentation="classic"]'), "classic-presentation");
 
       countSelectionVisible = await page.locator("[data-quiz-count-selection]")
@@ -1676,6 +1723,7 @@ try {
       countSelectionVisible,
       countOptionsReady,
       countSelectionDiagnostics,
+      presentationSelectionDiagnostics,
       firstQuestionVisible,
       questionVisibleAtMs,
       touchTrace,
@@ -1703,7 +1751,9 @@ try {
         pageErrors,
       browserConsoleErrors,
       screenshotPath: firstQuestionVisible ? path.relative(root, screenshotPath) : null,
-      stateScreenshotPath: countSelectionDiagnostics ? path.relative(root, quizStateScreenshotPath) : null,
+      stateScreenshotPath: countSelectionDiagnostics || presentationSelectionDiagnostics
+        ? path.relative(root, quizStateScreenshotPath)
+        : null,
       pass: Boolean(presentationSelectionVisible && countSelectionVisible && countOptionsReady
         && firstQuestionVisible && catalogReady && poolComplete?.poolStages && !pageErrors.length),
     };

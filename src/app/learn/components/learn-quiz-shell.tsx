@@ -12,6 +12,7 @@ import { filterInventoryCards } from "@/features/inventory/inventory-selectors";
 import { useInventoryStore } from "@/features/inventory/inventory-store";
 import { useQuizInventoryCards } from "@/features/quiz/use-quiz-inventory-cards";
 import { recordQuizRouteDiagnostic } from "@/features/quiz/quiz-route-diagnostics";
+import { useVocabularyCatalogVersion } from "@/features/cards/use-vocabulary-catalog";
 import { isInventorySnapshotSafeForSession } from "@/features/inventory/inventory-session-cache";
 import type { NormalQuizItem, QuizPhase } from "@/features/quiz/components/quiz-station";
 import { cn } from "@/lib/utils";
@@ -163,6 +164,7 @@ export function LearnQuizShell({
   const hydrated = useInventoryStore((state) => state.hydrated);
   const cloudLoading = useInventoryStore((state) => state.cloudLoading);
   const ownerUserId = useInventoryStore((state) => state.ownerUserId);
+  const vocabularyCatalogVersion = useVocabularyCatalogVersion();
   const router = useRouter();
   const authSession = useOptionalAuthSession();
   const { entitlements, isLoading: subscriptionLoading } = useSubscription();
@@ -195,7 +197,7 @@ export function LearnQuizShell({
   const availablePracticeCards = useMemo(() => ({
     active: filterInventoryCards({ cards, status: "active" }).filter(({ card }) => card.language !== locale),
     learned: filterInventoryCards({ cards, status: "learned" }).filter(({ card }) => card.language !== locale),
-  }), [cards, locale]);
+  }), [cards, locale, vocabularyCatalogVersion]);
 
   const hasUsableCardsForMode = useCallback(
     (mode: PracticeMode) => availablePracticeCards[mode].length > 0,
