@@ -4566,7 +4566,25 @@ try {
     const touchTrace = [];
     await page.evaluate(() => {
       window.__foxiesDeckAiPracticeTouchTrace = [];
+      window.__foxiesDeckAiPracticeRouteTrace = [];
       window.__foxiesDeckAiPracticeFocusTrace = [];
+      window.__foxiesDeckAiPracticeLongTasks = [];
+      window.__foxiesDeckAiPracticeFrameTicks = 0;
+      if (typeof PerformanceObserver === "function") {
+        const observer = new PerformanceObserver((list) => {
+          window.__foxiesDeckAiPracticeLongTasks.push(...list.getEntries().map((entry) => ({
+            startTime: Math.round(entry.startTime),
+            duration: Math.round(entry.duration),
+            name: entry.name,
+          })));
+        });
+        try { observer.observe({ type: "longtask", buffered: true }); } catch {}
+      }
+      const countFrame = () => {
+        window.__foxiesDeckAiPracticeFrameTicks += 1;
+        if (window.__foxiesDeckAiPracticeFrameTicks < 600) requestAnimationFrame(countFrame);
+      };
+      requestAnimationFrame(countFrame);
       const selector = [
         '[data-mobile-main-nav] a[href$="/ai-practice"]',
         '[data-ai-practice-character-list] a',
@@ -4598,10 +4616,36 @@ try {
             targetClass: event.target instanceof Element && typeof event.target.className === "string"
               ? event.target.className.slice(0, 160)
               : null,
+            anchorHref: element instanceof HTMLAnchorElement
+              ? element.href
+              : element.closest("a[href]")?.href ?? null,
+            routeAtEvent: `${location.pathname}${location.search}`,
             activeElementTag: document.activeElement?.tagName ?? null,
             defaultPreventedAtCapture: event.defaultPrevented,
           });
         }, true);
+      }
+      document.addEventListener("click", (event) => {
+        const element = event.target instanceof Element
+          ? event.target.closest('[data-mobile-main-nav] a[href$="/ai-practice"]')
+          : null;
+        if (!element) return;
+        window.__foxiesDeckAiPracticeRouteTrace.push({
+          type: "click-bubble",
+          trusted: event.isTrusted,
+          defaultPrevented: event.defaultPrevented,
+          route: `${location.pathname}${location.search}`,
+          href: element.href,
+        });
+      });
+      for (const type of ["foxiesdeck:route-transition", "foxiesdeck:route-transition-cancel", "popstate"]) {
+        window.addEventListener(type, () => {
+          window.__foxiesDeckAiPracticeRouteTrace.push({
+            type,
+            route: `${location.pathname}${location.search}`,
+            transitionPhase: document.documentElement.dataset.routeTransition ?? null,
+          });
+        });
       }
       for (const type of ["focusin", "focusout", "beforeinput", "input"]) {
         document.addEventListener(type, (event) => {
@@ -4646,6 +4690,45 @@ try {
     const characterList = page.locator("[data-ai-practice-character-list]");
     const characterListVisible = Boolean(practiceNavTouchPoint)
       && await characterList.waitFor({ state: "visible", timeout: 20_000 }).then(() => true).catch(() => false);
+    const routeContentDiagnostics = await page.evaluate(() => {
+      const describe = (element) => {
+        if (!(element instanceof HTMLElement)) return null;
+        const rect = element.getBoundingClientRect();
+        const style = getComputedStyle(element);
+        return {
+          present: true,
+          display: style.display,
+          visibility: style.visibility,
+          opacity: style.opacity,
+          rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
+        };
+      };
+      const characterList = document.querySelector("[data-ai-practice-character-list]");
+      const characterContainer = document.querySelector("[data-ai-practice-character-container]");
+      const main = document.querySelector("#main-content");
+      const localAssets = performance.getEntriesByType("resource")
+        .map((entry) => {
+          const url = new URL(entry.name, location.href);
+          return { path: url.pathname, durationMs: Math.round(entry.duration), transferSize: entry.transferSize };
+        })
+        .filter((entry) => entry.path.startsWith("/_vite-poc/assets/"))
+        .slice(-20);
+      const longTasks = window.__foxiesDeckAiPracticeLongTasks ?? [];
+      return {
+        route: `${location.pathname}${location.search}`,
+        documentReadyState: document.readyState,
+        visibilityState: document.visibilityState,
+        routeTransition: document.documentElement.dataset.routeTransition ?? null,
+        fontsStatus: document.fonts?.status ?? null,
+        characterList: describe(characterList),
+        characterContainer: describe(characterContainer),
+        mainText: main?.textContent?.replace(/\s+/g, " ").trim().slice(0, 220) ?? null,
+        frameTicks: window.__foxiesDeckAiPracticeFrameTicks ?? 0,
+        longTaskCount: longTasks.length,
+        longestTasks: [...longTasks].sort((left, right) => right.duration - left.duration).slice(0, 8),
+        localAssets,
+      };
+    });
     const characterLink = characterList.locator("a").first();
     const characterHref = characterListVisible ? await characterLink.getAttribute("href") : null;
     const characterId = characterHref ? new URL(characterHref, appOrigin).searchParams.get("character") : null;
@@ -4857,11 +4940,29 @@ try {
       && aiPracticeScoreRequest?.awardPoints === true;
     const route = await page.evaluate(() => `${location.pathname}${location.search}`);
     const trace = await page.evaluate(() => window.__foxiesDeckAiPracticeTouchTrace ?? []);
+    const navigationDiagnostics = await page.evaluate(() => ({
+      link: (() => {
+        const element = document.querySelector('[data-mobile-main-nav] a[href$="/ai-practice"]');
+        if (!(element instanceof HTMLAnchorElement)) return null;
+        const style = getComputedStyle(element);
+        const rect = element.getBoundingClientRect();
+        return {
+          href: element.href,
+          rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
+          pointerEvents: style.pointerEvents,
+          visibility: style.visibility,
+          display: style.display,
+        };
+      })(),
+      route: `${location.pathname}${location.search}`,
+      transitionPhase: document.documentElement.dataset.routeTransition ?? null,
+      trace: window.__foxiesDeckAiPracticeRouteTrace ?? [],
+    }));
     touchTrace.push(...trace);
     let screenshotCaptured = false;
     let screenshotError = null;
     try {
-      await page.screenshot({ path: screenshotPath, fullPage: false });
+      await page.screenshot({ path: screenshotPath, fullPage: false, timeout: 5_000 });
       screenshotCaptured = true;
     } catch (error) {
       screenshotError = error instanceof Error ? error.message : String(error);
@@ -4875,6 +4976,7 @@ try {
       landingVisible,
       practiceNavTouchPoint,
       characterListVisible,
+      routeContentDiagnostics,
       characterHref,
       characterId,
       characterTouchPoint,
@@ -4902,6 +5004,7 @@ try {
       scoreRequestMatched,
       scoreResponse: apiResponses.find((response) => response.path.endsWith("/ai-practice/score")) ?? null,
       touchTrace,
+      navigationDiagnostics,
       pageErrors,
       apiPaths,
       apiResponses,

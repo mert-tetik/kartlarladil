@@ -1,7 +1,11 @@
 import { fireEvent, render, screen } from "@testing-library/react";
-import { createMemoryRouter, Route, RouterProvider, useLocation } from "react-router";
-import { describe, expect, it } from "vitest";
+import { createMemoryRouter, Outlet, RouterProvider, useLocation } from "react-router";
+import { describe, expect, it, vi } from "vitest";
+import { RouteTransitionProvider } from "@/components/route-transition-provider";
+import Link from "./link";
 import { useRouter } from "./navigation";
+
+vi.mock("next/navigation", async () => import("./navigation"));
 
 function LoginRoute() {
   const router = useRouter();
@@ -11,6 +15,10 @@ function LoginRoute() {
 function CurrentRoute() {
   const location = useLocation();
   return <output data-testid="current-route">{`${location.pathname}${location.search}`}</output>;
+}
+
+function PracticeLinkRoute() {
+  return <Link href="/ai-practice">Open practice</Link>;
 }
 
 describe("Next navigation compatibility adapter", () => {
@@ -27,5 +35,25 @@ describe("Next navigation compatibility adapter", () => {
     fireEvent.click(screen.getByRole("button", { name: "Go to cards" }));
 
     expect(screen.getByTestId("current-route")).toHaveTextContent("/card-draw?language=tr");
+  });
+
+  it("routes a basename-prefixed app link through the global transition capture", async () => {
+    const router = createMemoryRouter([
+      {
+        element: <RouteTransitionProvider><Outlet /></RouteTransitionProvider>,
+        children: [
+          { path: "/", element: <PracticeLinkRoute /> },
+          { path: "/ai-practice", element: <CurrentRoute /> },
+        ],
+      },
+    ], { basename: "/_vite-poc", initialEntries: ["/_vite-poc/"] });
+
+    render(<RouterProvider router={router} />);
+
+    const link = screen.getByRole("link", { name: "Open practice" });
+    expect(link).toHaveAttribute("href", "/_vite-poc/ai-practice");
+    fireEvent.click(link);
+
+    expect(await screen.findByTestId("current-route")).toHaveTextContent("/ai-practice");
   });
 });
