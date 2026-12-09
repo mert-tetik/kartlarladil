@@ -3902,8 +3902,27 @@ try {
         readySelector: "[data-pricing-page]",
       },
     ];
-    for (const surface of cases) {
-      const result = { name: surface.name, touchDispatched: false, routeReached: false, contentVisible: false, error: null };
+    const navOnly = process.env.FOXIESDECK_ANDROID_TEST_NAV_ONLY ?? null;
+    const selectedCases = navOnly ? cases.filter((surface) => surface.name === navOnly) : cases;
+    if (selectedCases.length === 0) throw new Error(`Unknown mobile navigation target: ${navOnly}`);
+    await page.evaluate(() => {
+      const target = window;
+      target.__foxiesDeckMobileNavTrace = [];
+      for (const eventName of ["pointerdown", "pointerup", "click"]) {
+        window.addEventListener(eventName, (event) => {
+          const element = event.target instanceof Element ? event.target.closest("a[href]") : null;
+          if (!element?.closest("[data-mobile-main-nav]")) return;
+          target.__foxiesDeckMobileNavTrace?.push({
+            type: eventName,
+            trusted: event.isTrusted,
+            href: element.getAttribute("href"),
+            time: Math.round(performance.now()),
+          });
+        }, true);
+      }
+    });
+    for (const surface of selectedCases) {
+      const result = { name: surface.name, touchDispatched: false, routeReached: false, contentVisible: false, routeAfterAttempt: null, touchTrace: [], error: null };
       try {
         const trigger = page.locator(`[data-mobile-main-nav] a[href$="${surface.href}"]`);
         await trigger.waitFor({ state: "visible", timeout: 10_000 });
@@ -3915,7 +3934,7 @@ try {
           touchBox.y + touchBox.height / 2,
         );
         result.touchDispatched = true;
-        await page.waitForURL((url) => url.pathname === surface.expectedPath, { timeout: 20_000 });
+        await page.waitForFunction((expectedPath) => location.pathname === expectedPath, surface.expectedPath, { timeout: 20_000 });
         result.route = await page.evaluate(() => `${location.pathname}${location.search}`);
         result.routeReached = true;
         result.contentVisible = await page.locator(surface.readySelector).waitFor({ state: "visible", timeout: 20_000 })
@@ -3924,6 +3943,8 @@ try {
       } catch (error) {
         result.error = error instanceof Error ? error.message : String(error);
       }
+      result.routeAfterAttempt = await page.evaluate(() => `${location.pathname}${location.search}`).catch(() => null);
+      result.touchTrace = await page.evaluate(() => window.__foxiesDeckMobileNavTrace ?? []).catch(() => []);
       result.passed = result.touchDispatched && result.routeReached && result.contentVisible && !result.error;
       surfaceResults.push(result);
     }
@@ -3944,7 +3965,7 @@ try {
       surfaceResults,
       pageErrors,
       screenshotPath: path.relative(root, screenshotPath),
-      pass: landingVisible && surfaceResults.length === 3 && surfaceResults.every((surface) => surface.passed) && pageErrors.length === 0,
+      pass: landingVisible && surfaceResults.length === selectedCases.length && surfaceResults.every((surface) => surface.passed) && pageErrors.length === 0,
     };
   } else if (requestedSurfaceTest === "ask-chat-touch") {
     const askLink = page.locator('[data-mobile-main-nav] a[href$="/ask"]');
