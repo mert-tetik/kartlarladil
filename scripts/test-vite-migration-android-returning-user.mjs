@@ -42,6 +42,7 @@ const supportedFocusedSurfaceTests = new Set([
   "word-challenge-answer-touch",
   "daily-streak-calendar-touch",
   "leaderboard-consent-touch",
+  "learned-review-intro-touch",
   "landing-card-sheets-touch",
   "image-translate-touch",
   "offline-note-close-protection-touch",
@@ -517,7 +518,9 @@ try {
     "de:A1:word:card:noun",
     "de:A1:word:carrot:noun",
   ];
-  let syntheticInventory = requestedSurfaceTest === "mission-claim-touch"
+  let syntheticInventory = requestedSurfaceTest === "learned-review-intro-touch"
+    ? [{ cardId: "de:A1:word:apple:noun", status: "learned", correctCount: 2, addedAt: new Date().toISOString(), learnedAt: new Date().toISOString() }]
+    : requestedSurfaceTest === "mission-claim-touch"
     ? missionClaimSeedCardIds.map((cardId, index) => ({
       cardId,
       status: "active",
@@ -646,7 +649,7 @@ try {
         body = null;
       } else if (url.pathname === "/api/mobile/v1/bootstrap"
         && route.request().method() === "GET"
-        && ["quiz-worker-timing", "mission-claim-touch", "word-challenge-complete-level-touch", "memory-game-complete-level-touch", "word-match-complete-level-touch", "daily-streak-calendar-touch", "leaderboard-consent-touch"].includes(requestedSurfaceTest)) {
+        && ["quiz-worker-timing", "mission-claim-touch", "word-challenge-complete-level-touch", "memory-game-complete-level-touch", "word-match-complete-level-touch", "daily-streak-calendar-touch", "leaderboard-consent-touch", "learned-review-intro-touch"].includes(requestedSurfaceTest)) {
         // These focused probes use a synthetic authenticated account. The
         // dashboard's daily-streak client may request bootstrap in parallel;
         // return its real consumer contract instead of the generic 503 mock.
@@ -1330,12 +1333,18 @@ try {
     secure: new URL(appOrigin).protocol === "https:",
     sameSite: "Lax",
   }]);
-  const seedSyntheticStorage = ({ cacheKey, cacheValue, seedGameProgress }) => {
+  const seedSyntheticStorage = ({ cacheKey, cacheValue, seedGameProgress, seedLearnedReviewIntro }) => {
     localStorage.setItem(cacheKey, cacheValue);
     localStorage.setItem("foxiesdeck:locale", "en");
     // The emulator may retain a guest's previous landing-language selection.
     // This synthetic profile owns a German card, so align the test selection.
     localStorage.setItem("foxiesdeck:landing-card-language", "de");
+    if (seedLearnedReviewIntro) {
+      localStorage.setItem("foxiesdeck:local-card-study:v1", JSON.stringify({
+        state: { cards: {}, learnedReviewIntroSeen: false },
+        version: 0,
+      }));
+    }
     if (seedGameProgress) {
       const defaultProgress = { currentLevel: 1, bestLevel: 0, totalPoints: 0 };
       localStorage.setItem("foxiesdeck:games:progress", JSON.stringify({
@@ -1355,6 +1364,7 @@ try {
     cacheKey: profileCacheKey,
     cacheValue: profileCache,
     seedGameProgress: ["word-challenge-complete-level-touch", "memory-game-complete-level-touch", "word-match-complete-level-touch"].includes(requestedSurfaceTest),
+    seedLearnedReviewIntro: requestedSurfaceTest === "learned-review-intro-touch",
   };
   if (launchIsolatedBrowser) await page.addInitScript(seedSyntheticStorage, syntheticStorage);
   else await page.evaluate(seedSyntheticStorage, syntheticStorage);
@@ -1879,6 +1889,7 @@ try {
     "offline-note-close-protection-touch",
     "mission-claim-touch",
     "games-launch-touch",
+    "learned-review-intro-touch",
   ].includes(requestedSurfaceTest ?? "");
   if (!skipAccountMenuSetup) {
     await accountButton.first().waitFor({ state: "visible", timeout: 5_000 });
@@ -5369,6 +5380,105 @@ try {
         ))
         && leaderboardConsentRequest?.enabled === true
         && apiResponses.filter((item) => item.method === "POST" && item.path.endsWith("/leaderboard/consent") && item.status === 200).length === 1
+        && blockedUnmockedMutationPaths.length === 0 && failedRequests.length === 0 && pageErrors.length === 0,
+    };
+  } else if (requestedSurfaceTest === "learned-review-intro-touch") {
+    const touchTrace = [];
+    await page.evaluate(() => {
+      window.__foxiesDeckLearnedReviewIntroTrace = [];
+      const selector = [
+        '[data-tutorial-target="repeat-learned"]',
+        '[data-mobile-bottom-sheet][aria-label="Make learned words stick"] button',
+        '[role="dialog"][aria-labelledby="upgrade-dialog-title"] button',
+      ].join(",");
+      for (const type of ["pointerdown", "pointerup", "click"]) {
+        document.addEventListener(type, (event) => {
+          const element = event.target instanceof Element ? event.target.closest(selector) : null;
+          if (!element) return;
+          const action = element.matches('[data-tutorial-target="repeat-learned"]')
+            ? "open"
+            : element.textContent?.trim().replace(/\\s+/gu, " ") ?? "";
+          const step = document.querySelector("[data-learned-review-intro-step]")?.getAttribute("data-learned-review-intro-step") ?? null;
+          window.__foxiesDeckLearnedReviewIntroTrace.push({ type, trusted: event.isTrusted, action, step });
+        }, true);
+      }
+    });
+    const tap = async (locator, action) => {
+      await locator.waitFor({ state: "visible", timeout: 10_000 });
+      const box = await locator.boundingBox();
+      if (!box) throw new Error(`Learned-review ${action} control has no visible Android touch bounds.`);
+      return dispatchAndroidTouchTap(page, box.x + box.width / 2, box.y + box.height / 2);
+    };
+    const trigger = page.locator('[data-tutorial-target="repeat-learned"]');
+    const learnedCardCount = syntheticInventory.filter((card) => card.status === "learned").length;
+    const triggerEnabled = learnedCardCount === 1 && await trigger.isEnabled().catch(() => false);
+    const openTouchPoint = triggerEnabled ? await tap(trigger, "open") : null;
+    const intro = page.locator('[data-mobile-bottom-sheet][aria-hidden="false"][aria-label="Make learned words stick"]');
+    const stepOneVisible = Boolean(openTouchPoint)
+      && await intro.locator('[data-learned-review-intro-step="1"]').waitFor({ state: "visible", timeout: 10_000 }).then(() => true).catch(() => false);
+    const seenFlagAfterOpen = await page.evaluate(() => {
+      const raw = localStorage.getItem("foxiesdeck:local-card-study:v1");
+      try { return JSON.parse(raw ?? "null")?.state?.learnedReviewIntroSeen === true; } catch { return false; }
+    });
+    const continueOne = intro.getByRole("button", { name: "Continue", exact: true });
+    const continueOneTouchPoint = stepOneVisible ? await tap(continueOne, "continue-step-one") : null;
+    const stepTwoVisible = Boolean(continueOneTouchPoint)
+      && await intro.locator('[data-learned-review-intro-step="2"]').waitFor({ state: "visible", timeout: 8_000 }).then(() => true).catch(() => false);
+    const continueTwo = intro.getByRole("button", { name: "Continue", exact: true });
+    const continueTwoTouchPoint = stepTwoVisible ? await tap(continueTwo, "continue-step-two") : null;
+    const stepThreeVisible = Boolean(continueTwoTouchPoint)
+      && await intro.locator('[data-learned-review-intro-step="3"]').waitFor({ state: "visible", timeout: 8_000 }).then(() => true).catch(() => false);
+    const start = intro.getByRole("button", { name: "Start!", exact: true });
+    const startTouchPoint = stepThreeVisible ? await tap(start, "start") : null;
+    const introClosedAfterStart = Boolean(startTouchPoint)
+      && await intro.waitFor({ state: "hidden", timeout: 8_000 }).then(() => true).catch(() => false);
+    const restriction = page.getByRole("dialog", { name: "A subscription is required to review learned cards", exact: true });
+    const restrictionOpened = introClosedAfterStart
+      && await restriction.waitFor({ state: "visible", timeout: 8_000 }).then(() => true).catch(() => false);
+    const later = restriction.getByRole("button", { name: "Maybe later", exact: true });
+    const dismissRestrictionTouchPoint = restrictionOpened ? await tap(later, "dismiss-restriction") : null;
+    const restrictionDismissed = Boolean(dismissRestrictionTouchPoint)
+      && await restriction.waitFor({ state: "hidden", timeout: 8_000 }).then(() => true).catch(() => false);
+    const routeAfterFlow = await page.evaluate(() => `${location.pathname}${location.search}`);
+    const trace = await page.evaluate(() => window.__foxiesDeckLearnedReviewIntroTrace ?? []);
+    touchTrace.push(...trace);
+    await page.screenshot({ path: screenshotPath, fullPage: false });
+    report = {
+      mode: "android-webview-local-vite-with-synthetic-auth-and-mocked-backend",
+      focusedSurface: requestedSurfaceTest,
+      classification: "first-use learned-review intro three-step progression, local seen-state persistence, free-plan restriction and dismissal",
+      interactionMethod: "ADB InputManager taps for opening, both Continue steps, Start and restriction dismissal; DOM only identifies controls and reads state",
+      route: routeAfterFlow,
+      landingVisible,
+      learnedCardCount,
+      triggerEnabled,
+      openTouchPoint,
+      stepOneVisible,
+      seenFlagAfterOpen,
+      continueOneTouchPoint,
+      stepTwoVisible,
+      continueTwoTouchPoint,
+      stepThreeVisible,
+      startTouchPoint,
+      introClosedAfterStart,
+      restrictionOpened,
+      dismissRestrictionTouchPoint,
+      restrictionDismissed,
+      routeAfterFlow,
+      touchTrace,
+      apiResponses,
+      failedRequests,
+      blockedUnmockedMutationPaths,
+      pageErrors,
+      screenshotPath: path.relative(root, screenshotPath),
+      pass: landingVisible && learnedCardCount === 1 && triggerEnabled && Boolean(openTouchPoint)
+        && stepOneVisible && seenFlagAfterOpen && Boolean(continueOneTouchPoint) && stepTwoVisible
+        && Boolean(continueTwoTouchPoint) && stepThreeVisible && Boolean(startTouchPoint)
+        && introClosedAfterStart && restrictionOpened && Boolean(dismissRestrictionTouchPoint)
+        && restrictionDismissed && routeAfterFlow === "/_vite-poc/"
+        && ["open", "Continue", "Start!", "Maybe later"].every((action) => (
+          touchTrace.some((event) => event.type === "click" && event.trusted === true && event.action === action)
+        ))
         && blockedUnmockedMutationPaths.length === 0 && failedRequests.length === 0 && pageErrors.length === 0,
     };
   } else if (requestedSurfaceTest === "landing-card-sheets-touch" || requestedSurfaceTest === "image-translate-touch") {
