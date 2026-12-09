@@ -1,9 +1,11 @@
 import { act, render, waitFor } from "@testing-library/react";
+import { createBrowserClient } from "@supabase/ssr";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NativeGoogleAuthCallback } from "@/features/auth/components/native-google-auth-callback";
 
 const mocks = vi.hoisted(() => ({
   exchangeCodeForSession: vi.fn(),
+  createSupabaseClient: vi.fn(),
   replace: vi.fn(),
 }));
 
@@ -16,19 +18,26 @@ vi.mock("@/i18n/locale-provider", () => ({
 }));
 
 vi.mock("@/lib/supabase/client", () => ({
-  createSupabaseBrowserClient: () => ({
-    auth: { exchangeCodeForSession: mocks.exchangeCodeForSession },
-  }),
+  createSupabaseBrowserClient: () => mocks.createSupabaseClient(),
 }));
 
 describe("NativeGoogleAuthCallback", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.createSupabaseClient.mockReturnValue({
+      auth: { exchangeCodeForSession: mocks.exchangeCodeForSession },
+    });
     window.sessionStorage.clear();
     window.history.replaceState({}, "", "/?nativeAuthCode=oauth-code&nativeAuthNext=%2F%3FshowOffer%3D1");
   });
 
   afterEach(() => {
+    for (const cookie of document.cookie.split(";")) {
+      const name = cookie.trim().split("=", 1)[0];
+      if (name?.startsWith("foxiesdeck-oauth-pkce-test")) {
+        document.cookie = `${name}=; Max-Age=0; Path=/`;
+      }
+    }
     delete window.FoxiesDeckNativeApp;
     Reflect.deleteProperty(window, "FoxiesDeckNativeEntry");
   });
@@ -63,6 +72,87 @@ describe("NativeGoogleAuthCallback", () => {
 
     await waitFor(() => expect(mocks.replace).toHaveBeenCalledWith("/my-cards"));
     expect(mocks.exchangeCodeForSession).toHaveBeenCalledTimes(1);
+    expect(window.__foxiesdeckNativeGoogleAuthQueue).toEqual([]);
+  });
+
+  it("exchanges a native deep-link code with the real Supabase PKCE client and its stored verifier", async () => {
+    window.history.replaceState({}, "", "/");
+    const userId = "a0fcd4bd-95d2-48dd-a729-4a2d4a0d8c88";
+    const expiresIn = 3_600;
+    const nowSeconds = Math.floor(Date.now() / 1_000);
+    const accessToken = `eyJhbGciOiJub25lIn0.${btoa(JSON.stringify({
+      sub: userId,
+      aud: "authenticated",
+      role: "authenticated",
+      exp: nowSeconds + expiresIn,
+    })).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "")}.synthetic-signature`;
+    const user = {
+      id: userId,
+      aud: "authenticated",
+      role: "authenticated",
+      email: "vite-oauth-qa@example.invalid",
+      email_confirmed_at: new Date().toISOString(),
+      phone: "",
+      app_metadata: { provider: "google", providers: ["google"] },
+      user_metadata: { full_name: "Vite OAuth QA" },
+      identities: [{ identity_id: userId, provider: "google", user_id: userId }],
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    };
+    const tokenRequests: Array<{ url: string; method: string | undefined; body: Record<string, unknown> }> = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      tokenRequests.push({
+        url,
+        method: init?.method,
+        body: JSON.parse(String(init?.body)) as Record<string, unknown>,
+      });
+      return new Response(JSON.stringify({
+        access_token: accessToken,
+        token_type: "bearer",
+        expires_in: expiresIn,
+        expires_at: nowSeconds + expiresIn,
+        refresh_token: "synthetic-refresh-token",
+        user,
+      }), { status: 200, headers: { "content-type": "application/json" } });
+    });
+    const supabase = createBrowserClient("https://supabase.example.invalid", "sb_publishable_test_only", {
+      isSingleton: false,
+      cookieOptions: { name: "foxiesdeck-oauth-pkce-test", path: "/", sameSite: "lax" },
+      auth: { autoRefreshToken: false, detectSessionInUrl: false },
+      global: { fetch: fetchMock },
+    });
+
+    const oauthStart = await supabase.auth.signInWithOAuth({
+      provider: "google",
+      options: {
+        redirectTo: "https://www.foxiesdeck.com/auth/callback?native=1",
+        skipBrowserRedirect: true,
+      },
+    });
+    expect(oauthStart.error).toBeNull();
+    expect(oauthStart.data.url).toContain("code_challenge_method=s256");
+    expect(document.cookie.split(";").some((cookie) => (
+      cookie.trim().split("=", 1)[0]?.endsWith("-code-verifier")
+    ))).toBe(true);
+
+    mocks.createSupabaseClient.mockReturnValue(supabase);
+    window.__foxiesdeckNativeGoogleAuthQueue = [{ code: "synthetic-native-code", next: "/my-cards" }];
+    render(<NativeGoogleAuthCallback />);
+
+    await waitFor(() => expect(mocks.replace).toHaveBeenCalledWith("/my-cards"));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(tokenRequests).toHaveLength(1);
+    const tokenRequest = tokenRequests[0]!;
+    expect(tokenRequest.url).toContain("/auth/v1/token?grant_type=pkce");
+    expect(tokenRequest.method).toBe("POST");
+    expect(tokenRequest.body.auth_code).toBe("synthetic-native-code");
+    expect(typeof tokenRequest.body.code_verifier).toBe("string");
+    expect((tokenRequest.body.code_verifier as string).length).toBeGreaterThanOrEqual(43);
+    const cookieNames = document.cookie.split(";").map((cookie) => cookie.trim().split("=", 1)[0] ?? "");
+    expect(cookieNames.some((name) => name.startsWith("foxiesdeck-oauth-pkce-test")
+      && !name.endsWith("-code-verifier"))).toBe(true);
+    expect(cookieNames.some((name) => name.endsWith("-code-verifier"))).toBe(false);
     expect(window.__foxiesdeckNativeGoogleAuthQueue).toEqual([]);
   });
 
