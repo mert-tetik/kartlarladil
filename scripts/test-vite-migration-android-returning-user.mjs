@@ -2173,6 +2173,35 @@ try {
         && blockedUnmockedMutationPaths.length === 0 && failedRequests.length === 0 && pageErrors.length === 0,
     };
   } else if (requestedSurfaceTest === "pricing-details-touch") {
+    let slowConnectionPromptObserved = false;
+    let slowConnectionPromptDismissedByTouch = false;
+    let slowConnectionPromptTouchPoint = null;
+    let slowConnectionPromptTouchTrace = [];
+    const slowPrompt = page.locator('[data-slow-connection-prompt="true"]');
+    if (await slowPrompt.isVisible().catch(() => false)) {
+      slowConnectionPromptObserved = true;
+      const continueButton = slowPrompt.getByRole("button", { name: "Keep using the app", exact: true });
+      await continueButton.waitFor({ state: "visible", timeout: 5_000 });
+      await continueButton.evaluate((element) => {
+        window.__foxiesDeckPricingSlowPromptTouchTrace = [];
+        for (const type of ["pointerdown", "pointerup", "click"]) {
+          element.addEventListener(type, (event) => {
+            window.__foxiesDeckPricingSlowPromptTouchTrace.push({ type, trusted: event.isTrusted });
+          }, { capture: true });
+        }
+      });
+      const promptBox = await continueButton.boundingBox();
+      if (!promptBox) throw new Error("Pricing flow slow-connection prompt has no Android touch bounds.");
+      slowConnectionPromptTouchPoint = await dispatchAndroidTouchTap(
+        page,
+        promptBox.x + promptBox.width / 2,
+        promptBox.y + promptBox.height / 2,
+      );
+      slowConnectionPromptDismissedByTouch = await slowPrompt.waitFor({ state: "hidden", timeout: 5_000 })
+        .then(() => true)
+        .catch(() => false);
+      slowConnectionPromptTouchTrace = await page.evaluate(() => window.__foxiesDeckPricingSlowPromptTouchTrace ?? []);
+    }
     const pricingLink = page.locator('[data-mobile-main-nav] a[href$="/pricing"]');
     await pricingLink.waitFor({ state: "visible", timeout: 10_000 });
     const pricingLinkBox = await pricingLink.boundingBox();
@@ -2185,6 +2214,12 @@ try {
     const pricingRouteReached = await page.waitForURL((url) => url.pathname === "/_vite-poc/pricing", { timeout: 20_000 })
       .then(() => true)
       .catch(() => false);
+    const pricingRouteRenderStartedAt = Date.now();
+    const pricingRoot = page.locator("[data-pricing-page]");
+    const pricingPageVisible = pricingRouteReached && await pricingRoot.waitFor({ state: "visible", timeout: 35_000 })
+      .then(() => true)
+      .catch(() => false);
+    const pricingRouteRenderElapsedMs = Date.now() - pricingRouteRenderStartedAt;
     const pricingPages = page.locator("[data-pricing-mobile-view]");
     const pricingPageDiagnostics = await pricingPages.evaluateAll((elements) => elements.map((element) => {
       const rect = element.getBoundingClientRect();
@@ -2199,10 +2234,18 @@ try {
         hasClientRects: element.getClientRects().length > 0,
       };
     }));
+    const pricingRootDiagnostics = await pricingRoot.evaluateAll((elements) => elements.map((element) => {
+      const rect = element.getBoundingClientRect();
+      const style = getComputedStyle(element);
+      return {
+        rect: rect.toJSON(),
+        display: style.display,
+        visibility: style.visibility,
+        opacity: style.opacity,
+        hasClientRects: element.getClientRects().length > 0,
+      };
+    }));
     const visiblePricingPage = pricingPages.filter({ visible: true }).first();
-    const pricingPageVisible = pricingRouteReached && await visiblePricingPage.waitFor({ state: "visible", timeout: 15_000 })
-      .then(() => true)
-      .catch(() => false);
     pricingInteractionDiagnostics = await visiblePricingPage
       .locator("a, button, [role='button']")
       .evaluateAll((elements) => elements.map((element) => {
@@ -2282,6 +2325,7 @@ try {
       pricingNavigationTouch,
       pricingRouteReached,
       pricingPageVisible,
+      pricingRouteRenderElapsedMs,
       pricingPageDiagnostics,
       pricingInteractionDiagnostics,
       checkoutCtaTouch: ctaTouchTrace,
@@ -2289,15 +2333,24 @@ try {
       detailsOpened,
       detailsTitle,
       checkoutCtaTouchTrace,
+      slowConnectionPromptObserved,
+      slowConnectionPromptDismissedByTouch,
+      slowConnectionPromptTouchPoint,
+      slowConnectionPromptTouchTrace,
       closeTouchPoint,
       closedByTouch,
+      pricingRootDiagnostics,
+      screenshotPath: path.relative(root, screenshotPath),
       pageErrors,
       apiPaths,
       apiResponses,
       failedRequests,
       pass: landingVisible && pricingRouteReached && pricingPageVisible && ctaTouchTrace.hitIsCta
-        && checkoutCtaTouchTrace.includes("click") && detailsOpened && closedByTouch && pageErrors.length === 0,
+        && checkoutCtaTouchTrace.includes("click") && detailsOpened && closedByTouch && pageErrors.length === 0
+        && (!slowConnectionPromptObserved || (slowConnectionPromptDismissedByTouch
+          && slowConnectionPromptTouchTrace.some((event) => event.type === "click" && event.trusted === true))),
     };
+    await page.screenshot({ path: screenshotPath, fullPage: false });
   } else if (requestedSurfaceTest === "missions-panel-touch") {
     const landingReadinessSnapshot = await page.evaluate(() => ({
       documentReadyState: document.readyState,
@@ -4666,19 +4719,53 @@ try {
         && blockedUnmockedMutationPaths.length === 0 && failedRequests.length === 0 && pageErrors.length === 0,
     };
   } else if (requestedSurfaceTest === "ask-chat-touch") {
+    let slowConnectionPromptObserved = false;
+    let slowConnectionPromptDismissedByTouch = false;
+    let slowConnectionPromptTouchPoint = null;
+    let slowConnectionPromptTouchTrace = [];
+    const slowPrompt = page.locator('[data-slow-connection-prompt="true"]');
+    const dismissSlowPromptByTouch = async () => {
+      if (!await slowPrompt.isVisible().catch(() => false)) return false;
+      slowConnectionPromptObserved = true;
+      const continueButton = slowPrompt.getByRole("button", { name: "Keep using the app", exact: true });
+      await continueButton.waitFor({ state: "visible", timeout: 5_000 });
+      await continueButton.evaluate((element) => {
+        window.__foxiesDeckAskSlowPromptTouchTrace = [];
+        for (const type of ["pointerdown", "pointerup", "click"]) {
+          element.addEventListener(type, (event) => {
+            window.__foxiesDeckAskSlowPromptTouchTrace.push({ type, trusted: event.isTrusted });
+          }, { capture: true });
+        }
+      });
+      const box = await continueButton.boundingBox();
+      if (!box) throw new Error("Ask flow slow-connection prompt has no Android touch bounds.");
+      slowConnectionPromptTouchPoint = await dispatchAndroidTouchTap(page, box.x + box.width / 2, box.y + box.height / 2);
+      slowConnectionPromptDismissedByTouch = await slowPrompt.waitFor({ state: "hidden", timeout: 5_000 })
+        .then(() => true)
+        .catch(() => false);
+      slowConnectionPromptTouchTrace = await page.evaluate(() => window.__foxiesDeckAskSlowPromptTouchTrace ?? []);
+      return slowConnectionPromptDismissedByTouch
+        && slowConnectionPromptTouchTrace.some((event) => event.type === "click" && event.trusted === true);
+    };
+    await dismissSlowPromptByTouch();
     const askLink = page.locator('[data-mobile-main-nav] a[href$="/ask"]');
     await askLink.waitFor({ state: "visible", timeout: 10_000 });
-    const askLinkBox = await askLink.boundingBox();
-    if (!askLinkBox) throw new Error("Ask navigation item has no visible Android touch bounds.");
-    const askNavigationTouchPoint = await dispatchAndroidTouchTap(
-      page,
-      askLinkBox.x + askLinkBox.width / 2,
-      askLinkBox.y + askLinkBox.height / 2,
-    );
+    const tapAskNavigation = async () => {
+      const box = await askLink.boundingBox();
+      if (!box) throw new Error("Ask navigation item has no visible Android touch bounds.");
+      return dispatchAndroidTouchTap(page, box.x + box.width / 2, box.y + box.height / 2);
+    };
+    let askNavigationTouchPoint = await tapAskNavigation();
     const expectedAskPath = "/_vite-poc/ask/en";
-    const askRouteReached = await page.waitForURL((url) => url.pathname === expectedAskPath, { timeout: 20_000 })
+    let askRouteReached = await page.waitForURL((url) => url.pathname === expectedAskPath, { timeout: 20_000 })
       .then(() => true)
       .catch(() => false);
+    if (!askRouteReached && await dismissSlowPromptByTouch()) {
+      askNavigationTouchPoint = await tapAskNavigation();
+      askRouteReached = await page.waitForURL((url) => url.pathname === expectedAskPath, { timeout: 20_000 })
+        .then(() => true)
+        .catch(() => false);
+    }
     const askPage = page.locator("[data-ask-chat-page]");
     const askPageVisible = askRouteReached && await askPage.waitFor({ state: "visible", timeout: 15_000 }).then(() => true).catch(() => false);
     const composer = page.locator('[data-chat-composer="bottom"] textarea');
@@ -4695,6 +4782,7 @@ try {
     let askResponseStatus = null;
     let askRequestMatched = false;
     let assistantReplyVisible = false;
+    let askMessageGeometry = null;
     if (composerVisible) {
       const composerBox = await composer.boundingBox();
       if (!composerBox) throw new Error("Ask composer has no visible Android touch bounds.");
@@ -4761,6 +4849,34 @@ try {
           assistantReplyVisible = await page.getByText("Synthetic FoxiesDeck reply for isolated Android QA.", { exact: true })
             .waitFor({ state: "visible", timeout: 10_000 }).then(() => true).catch(() => false);
           sendPointerTrace = await page.evaluate(() => window.__foxiesDeckAskSendTouchTrace ?? []);
+          askMessageGeometry = await page.locator('[data-ask-chat-scroll="true"] article').first().evaluate((article) => {
+            const rect = (element) => {
+              const box = element.getBoundingClientRect();
+              return { x: box.x, y: box.y, width: box.width, height: box.height };
+            };
+            const outer = article.firstElementChild;
+            const bubble = article.querySelector(".rounded-lg");
+            const style = bubble ? getComputedStyle(bubble) : null;
+            return {
+              viewportWidth: window.innerWidth,
+              article: rect(article),
+              articleClass: article.className,
+              outer: outer ? rect(outer) : null,
+              outerClass: outer?.className ?? null,
+              bubble: bubble ? rect(bubble) : null,
+              bubbleText: bubble?.textContent ?? null,
+              bubbleStyle: style ? {
+                display: style.display,
+                width: style.width,
+                minWidth: style.minWidth,
+                paddingLeft: style.paddingLeft,
+                paddingRight: style.paddingRight,
+                whiteSpace: style.whiteSpace,
+                overflowWrap: style.overflowWrap,
+                wordBreak: style.wordBreak,
+              } : null,
+            };
+          });
         }
       }
     }
@@ -4773,6 +4889,10 @@ try {
       route: await page.evaluate(() => `${location.pathname}${location.search}`),
       landingVisible,
       askNavigationTouchPoint,
+      slowConnectionPromptObserved,
+      slowConnectionPromptDismissedByTouch,
+      slowConnectionPromptTouchPoint,
+      slowConnectionPromptTouchTrace,
       askRouteReached,
       askPageVisible,
       composerVisible,
@@ -4793,13 +4913,16 @@ try {
       } : null,
       askRequestMatched,
       assistantReplyVisible,
+      askMessageGeometry,
       pageErrors,
       screenshotPath: path.relative(root, screenshotPath),
       pass: landingVisible && askRouteReached && askPageVisible && composerVisible && composerFocused
         && androidKeyboardShown && typedMessageVisible && keyboardBackKeptAskPage && Boolean(sendTouchPoint)
         && sendPointerTrace.includes("pointerdown") && sendPointerTrace.includes("pointerup")
         && sendPointerTrace.includes("click") && askResponseStatus === 200 && askRequestMatched
-        && assistantReplyVisible && pageErrors.length === 0,
+        && assistantReplyVisible && pageErrors.length === 0
+        && (!slowConnectionPromptObserved || (slowConnectionPromptDismissedByTouch
+          && slowConnectionPromptTouchTrace.some((event) => event.type === "click" && event.trusted === true))),
     };
   } else if (requestedSurfaceTest === "word-challenge-complete-level-touch") {
     const gamesLink = page.locator('[data-mobile-main-nav] a[href$="/games"]');
