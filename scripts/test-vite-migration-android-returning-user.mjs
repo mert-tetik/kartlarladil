@@ -4416,6 +4416,7 @@ try {
         '[data-ai-practice-tier-list] a',
         '[data-chat-composer="bottom"] textarea',
         '[data-chat-composer="bottom"] button[type="submit"]',
+        '[data-slow-connection-prompt] button',
       ].join(",");
       for (const type of ["pointerdown", "pointerup", "click"]) {
         document.addEventListener(type, (event) => {
@@ -4429,7 +4430,9 @@ try {
                 ? new URL(element.href).searchParams.get("tier") ?? "tier"
                 : element.matches('[data-chat-composer="bottom"] textarea')
                   ? "composer"
-                  : "send";
+                  : element.matches('[data-slow-connection-prompt] button')
+                    ? "continue-online"
+                    : "send";
           window.__foxiesDeckAiPracticeTouchTrace.push({ type, trusted: event.isTrusted, action });
         }, true);
       }
@@ -4463,7 +4466,10 @@ try {
     const typedMessage = "hallo";
     let composerTouchPoint = null;
     let composerFocused = false;
+    let androidKeyboardShown = false;
     let typedMessageVisible = false;
+    let slowConnectionPromptObserved = false;
+    let slowConnectionPromptDismissedByTouch = false;
     let keyboardBackKeptChat = false;
     let sendTouchPoint = null;
     let responseStatus = null;
@@ -4482,12 +4488,74 @@ try {
       ), undefined, { timeout: 5_000 }).then(() => true).catch(() => false);
       if (composerFocused) {
         const serial = process.env.FOXIESDECK_ANDROID_DEVICE_SERIAL ?? "emulator-5554";
-        await page.waitForTimeout(300);
-        execFileSync("adb", ["-s", serial, "shell", "input", "text", typedMessage], { windowsHide: true, stdio: "pipe" });
-        typedMessageVisible = await page.waitForFunction((expected) => {
-          const input = document.querySelector('[data-chat-composer="bottom"] textarea');
-          return input instanceof HTMLTextAreaElement && input.value === expected;
-        }, typedMessage, { timeout: 8_000 }).then(() => true).catch(() => false);
+        const imeDeadline = Date.now() + 8_000;
+        while (Date.now() < imeDeadline) {
+          const inputMethodDump = execFileSync("adb", ["-s", serial, "shell", "dumpsys", "input_method"], {
+            encoding: "utf8",
+            windowsHide: true,
+            stdio: ["ignore", "pipe", "ignore"],
+          });
+          if (/\bmInputShown=true\b/u.test(inputMethodDump)) {
+            androidKeyboardShown = true;
+            break;
+          }
+          await page.waitForTimeout(200);
+        }
+        if (androidKeyboardShown) {
+          execFileSync("adb", ["-s", serial, "shell", "input", "text", typedMessage], { windowsHide: true, stdio: "pipe" });
+          typedMessageVisible = await page.waitForFunction((expected) => {
+            const input = document.querySelector('[data-chat-composer="bottom"] textarea');
+            return input instanceof HTMLTextAreaElement && input.value === expected;
+          }, typedMessage, { timeout: 8_000 }).then(() => true).catch(() => false);
+        }
+        const slowPrompt = page.locator('[data-slow-connection-prompt="true"]');
+        slowConnectionPromptObserved = await slowPrompt.isVisible().catch(() => false);
+        if (!typedMessageVisible && slowConnectionPromptObserved) {
+          const continueButton = slowPrompt.getByRole("button", { name: "Keep using the app", exact: true });
+          await tap(continueButton, "continue online after slow-connection prompt");
+          slowConnectionPromptDismissedByTouch = await slowPrompt.waitFor({ state: "hidden", timeout: 5_000 })
+            .then(() => true)
+            .catch(() => false);
+          if (slowConnectionPromptDismissedByTouch) {
+            const retryComposerBox = await composer.boundingBox();
+            if (!retryComposerBox) throw new Error("AI Practice composer lost its Android touch bounds after prompt dismissal.");
+            await dispatchAndroidTouchTap(
+              page,
+              retryComposerBox.x + Math.min(90, retryComposerBox.width / 2),
+              retryComposerBox.y + retryComposerBox.height / 2,
+            );
+            composerFocused = await page.waitForFunction(() => (
+              document.activeElement?.matches('[data-chat-composer="bottom"] textarea')
+            ), undefined, { timeout: 5_000 }).then(() => true).catch(() => false);
+            const imeDeadline = Date.now() + 8_000;
+            while (composerFocused && Date.now() < imeDeadline) {
+              const inputMethodDump = execFileSync("adb", ["-s", serial, "shell", "dumpsys", "input_method"], {
+                encoding: "utf8",
+                windowsHide: true,
+                stdio: ["ignore", "pipe", "ignore"],
+              });
+              if (/\bmInputShown=true\b/u.test(inputMethodDump)) break;
+              await page.waitForTimeout(200);
+            }
+            const keyboardVisibleAgain = /\bmInputShown=true\b/u.test(execFileSync(
+              "adb", ["-s", serial, "shell", "dumpsys", "input_method"],
+              { encoding: "utf8", windowsHide: true, stdio: ["ignore", "pipe", "ignore"] },
+            ));
+            androidKeyboardShown = androidKeyboardShown || keyboardVisibleAgain;
+            if (composerFocused && keyboardVisibleAgain) {
+              const existingText = await composer.inputValue().catch(() => "");
+              execFileSync("adb", ["-s", serial, "shell", "input", "keyevent", "123"], { windowsHide: true, stdio: "pipe" });
+              for (let index = 0; index < existingText.length; index += 1) {
+                execFileSync("adb", ["-s", serial, "shell", "input", "keyevent", "67"], { windowsHide: true, stdio: "pipe" });
+              }
+              execFileSync("adb", ["-s", serial, "shell", "input", "text", typedMessage], { windowsHide: true, stdio: "pipe" });
+              typedMessageVisible = await page.waitForFunction((expected) => {
+                const input = document.querySelector('[data-chat-composer="bottom"] textarea');
+                return input instanceof HTMLTextAreaElement && input.value === expected;
+              }, typedMessage, { timeout: 8_000 }).then(() => true).catch(() => false);
+            }
+          }
+        }
       }
       if (composerFocused && typedMessageVisible) {
         const serial = process.env.FOXIESDECK_ANDROID_DEVICE_SERIAL ?? "emulator-5554";
@@ -4552,8 +4620,11 @@ try {
       composerVisible,
       composerTouchPoint,
       composerFocused,
+      androidKeyboardShown,
       typedMessage,
       typedMessageVisible,
+      slowConnectionPromptObserved,
+      slowConnectionPromptDismissedByTouch,
       keyboardBackKeptChat,
       sendTouchPoint,
       responseStatus,
@@ -4573,11 +4644,13 @@ try {
       pass: landingVisible && Boolean(practiceNavTouchPoint) && characterListVisible && Boolean(characterId)
         && Boolean(characterTouchPoint) && tierSelectionVisible && Boolean(tierTouchPoint)
         && chatRouteVisible && composerVisible && Boolean(composerTouchPoint) && composerFocused
-        && typedMessageVisible && keyboardBackKeptChat && Boolean(sendTouchPoint)
+        && androidKeyboardShown && typedMessageVisible && keyboardBackKeptChat && Boolean(sendTouchPoint)
         && responseStatus === 200 && requestMatched && replyVisible && scoreResponseObserved && scoreRequestMatched
         && ["practice-nav", "character", "A1", "composer", "send"].every((action) => (
           touchTrace.some((event) => event.type === "click" && event.trusted === true && event.action === action)
         ))
+        && (!slowConnectionPromptObserved || (slowConnectionPromptDismissedByTouch
+          && touchTrace.some((event) => event.type === "click" && event.trusted === true && event.action === "continue-online")))
         && blockedUnmockedMutationPaths.length === 0 && failedRequests.length === 0 && pageErrors.length === 0,
     };
   } else if (requestedSurfaceTest === "ask-chat-touch") {
