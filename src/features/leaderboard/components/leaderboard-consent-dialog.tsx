@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { SuperWaterText } from "@/components/super-water-text";
 import { Button } from "@/components/ui/button";
@@ -27,6 +27,7 @@ export function LeaderboardConsentDialog({
   const { locale } = useLocale();
   const t = useT();
   const { showMessage } = useAppMessage();
+  const titleId = useId();
   const phase = open ? "open" : "closed";
   const [hasOpened, setHasOpened] = useState(open);
   const transformOrigin = sourceRect
@@ -64,11 +65,11 @@ export function LeaderboardConsentDialog({
         key={phase}
         role="dialog"
         aria-modal="true"
-        aria-labelledby="leaderboard-consent-title"
+        aria-labelledby={titleId}
         className="leaderboard-consent-overlay__item w-full max-w-md rounded-3xl border border-brand-foreground/25 bg-brand p-6 text-brand-foreground shadow-sm"
       >
         <h2
-          id="leaderboard-consent-title"
+          id={titleId}
           className={`text-xl font-semibold text-brand-foreground ${canUseSuperWater(locale) ? "font-super-water" : ""}`}
         >
           {formatSuperWaterText(locale, t("leaderboard.allowTitle"))}

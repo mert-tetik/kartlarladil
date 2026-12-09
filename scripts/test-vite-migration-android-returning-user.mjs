@@ -41,6 +41,7 @@ const supportedFocusedSurfaceTests = new Set([
   "games-launch-touch",
   "word-challenge-answer-touch",
   "daily-streak-calendar-touch",
+  "leaderboard-consent-touch",
   "landing-card-sheets-touch",
   "image-translate-touch",
   "offline-note-close-protection-touch",
@@ -421,6 +422,7 @@ let profileRequestMocked = false;
 let profilePictureUpdateRequest = null;
 let profileUpdateRequest = null;
 let profileUpdateResult = null;
+let leaderboardConsentRequest = null;
 let offlineNotesBatchRequest = null;
 const profilePreferenceUpdateRequests = [];
 const themeUpdateRequests = [];
@@ -644,7 +646,7 @@ try {
         body = null;
       } else if (url.pathname === "/api/mobile/v1/bootstrap"
         && route.request().method() === "GET"
-        && ["quiz-worker-timing", "mission-claim-touch", "word-challenge-complete-level-touch", "memory-game-complete-level-touch", "word-match-complete-level-touch", "daily-streak-calendar-touch"].includes(requestedSurfaceTest)) {
+        && ["quiz-worker-timing", "mission-claim-touch", "word-challenge-complete-level-touch", "memory-game-complete-level-touch", "word-match-complete-level-touch", "daily-streak-calendar-touch", "leaderboard-consent-touch"].includes(requestedSurfaceTest)) {
         // These focused probes use a synthetic authenticated account. The
         // dashboard's daily-streak client may request bootstrap in parallel;
         // return its real consumer contract instead of the generic 503 mock.
@@ -752,6 +754,17 @@ try {
             points: 0,
             balances: { blue: profile.blueGems, green: profile.greenGems, purple: profile.purpleGems },
           };
+        }
+      } else if (url.pathname.endsWith("/leaderboard/consent") && route.request().method() === "POST") {
+        const consent = route.request().postDataJSON();
+        leaderboardConsentRequest = consent;
+        if (consent.enabled === true) {
+          profile.leaderboardVisible = true;
+          profileRow.leaderboard_visible = true;
+          body = { ok: true, enabled: true };
+        } else {
+          responseStatus = 400;
+          body = { message: "synthetic_invalid_leaderboard_consent" };
         }
       } else if (url.pathname.endsWith("/cards/generate") && route.request().method() === "POST") {
         customCardGenerationRequest = route.request().postDataJSON();
@@ -994,6 +1007,7 @@ try {
           },
         };
       } else if (url.pathname.endsWith("/leaderboard")) {
+        const canViewLeaderboard = profile.leaderboardVisible === true;
         body = {
           mode: "points",
           viewer: {
@@ -1006,10 +1020,20 @@ try {
             totalPoints: 0,
             streak: 0,
             medals: 0,
-            leaderboardVisible: false,
+            leaderboardVisible: canViewLeaderboard,
           },
-          entries: [],
-          canViewLeaderboard: false,
+          entries: canViewLeaderboard ? [{
+            userId,
+            position: 1,
+            displayName: profile.displayName,
+            profilePictureIndex: profile.profilePictureIndex,
+            totalPoints: 0,
+            streak: 0,
+            medals: 0,
+            rankIcon: "trophy",
+            isViewer: true,
+          }] : [],
+          canViewLeaderboard,
         };
       }
       return route.fulfill({
@@ -5177,6 +5201,174 @@ try {
         && ["calendar", "Next month", "Previous month", "week", "close"].every((action) => (
           calendarTouchTrace.some((event) => event.type === "click" && event.trusted === true && event.action === action)
         ))
+        && blockedUnmockedMutationPaths.length === 0 && failedRequests.length === 0 && pageErrors.length === 0,
+    };
+  } else if (requestedSurfaceTest === "leaderboard-consent-touch") {
+    const touchTrace = [];
+    await page.evaluate(() => {
+      window.__foxiesDeckLeaderboardConsentTrace = [];
+      const selector = [
+        '[data-tutorial-target="leaderboard"]',
+        '[data-leaderboard-list] button',
+        '[role="dialog"][aria-labelledby] button',
+        '[data-route-transition-navigation] button[aria-label="Back"]',
+      ].join(",");
+      for (const type of ["pointerdown", "pointerup", "click"]) {
+        document.addEventListener(type, (event) => {
+          const element = event.target instanceof Element ? event.target.closest(selector) : null;
+          if (!element) return;
+          const action = element.matches('[data-tutorial-target="leaderboard"]')
+            ? "open"
+            : element.matches('[data-route-transition-navigation] button[aria-label="Back"]')
+              ? "back"
+              : element.textContent?.trim().replace(/\s+/gu, " ") ?? "";
+          window.__foxiesDeckLeaderboardConsentTrace.push({ type, trusted: event.isTrusted, action });
+        }, true);
+      }
+    });
+    const tap = async (locator, action) => {
+      await locator.waitFor({ state: "visible", timeout: 10_000 });
+      const box = await locator.boundingBox();
+      if (!box) throw new Error(`Leaderboard ${action} control has no visible Android touch bounds.`);
+      return dispatchAndroidTouchTap(page, box.x + box.width / 2, box.y + box.height / 2);
+    };
+    const trigger = page.locator('[data-tutorial-target="leaderboard"]');
+    const openTouchPoint = await tap(trigger, "open");
+    const overlay = page.locator("[data-leaderboard-overlay]");
+    const opened = await overlay.waitFor({ state: "visible", timeout: 10_000 }).then(() => true).catch(() => false);
+    const overlaySettled = opened && await page.waitForFunction(() => {
+      const element = document.querySelector("[data-leaderboard-overlay]");
+      return element?.getAttribute("data-state") === "open"
+        && element.getAnimations({ subtree: true }).every((animation) => animation.playState !== "running");
+    }, undefined, { timeout: 8_000 }).then(() => true).catch(() => false);
+    const list = overlay.locator("[data-leaderboard-list]");
+    const listLoaded = overlaySettled && await page.waitForFunction(() => (
+      document.querySelector("[data-leaderboard-overlay] [data-leaderboard-list]")?.getAttribute("data-state") === "loaded"
+    ), undefined, { timeout: 10_000 }).then(() => true).catch(() => false);
+    const lockedStateVisible = listLoaded
+      && await list.getByText("Leaderboard is off", { exact: true }).waitFor({ state: "visible", timeout: 5_000 }).then(() => true).catch(() => false);
+    const allowButton = list.getByRole("button", { name: "Allow", exact: true });
+    const consentOpenTouchPoint = lockedStateVisible ? await tap(allowButton, "open-consent") : null;
+    const readConsentDom = () => page.evaluate(() => {
+      const visibleConsentDialog = [...document.querySelectorAll('[role="dialog"][aria-labelledby]')]
+        .find((element) => {
+          const style = getComputedStyle(element);
+          const rect = element.getBoundingClientRect();
+          return style.visibility === "visible" && Number(style.opacity) > 0 && rect.width > 0 && rect.height > 0;
+        });
+      const headingId = visibleConsentDialog?.getAttribute("aria-labelledby");
+      const heading = headingId ? document.getElementById(headingId) : null;
+      const describe = (element) => {
+        if (!(element instanceof HTMLElement)) return null;
+        const style = getComputedStyle(element);
+        const rect = element.getBoundingClientRect();
+        return {
+          tagName: element.tagName,
+          id: element.id || null,
+          role: element.getAttribute("role"),
+          ariaHidden: element.getAttribute("aria-hidden"),
+          className: typeof element.className === "string" ? element.className : null,
+          text: element.innerText?.trim().slice(0, 180) ?? null,
+          display: style.display,
+          visibility: style.visibility,
+          opacity: style.opacity,
+          rect: { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) },
+        };
+      };
+      return {
+        heading: describe(heading),
+        roleDialogs: [...document.querySelectorAll('[role="dialog"]')].slice(-5).map(describe),
+        consentApiRequests: performance.getEntriesByType("resource")
+          .filter((entry) => entry.name.includes("/leaderboard/consent"))
+          .map((entry) => entry.name),
+      };
+    });
+    const consentDomImmediatelyAfterTap = consentOpenTouchPoint ? await readConsentDom() : null;
+    const consentDialog = page.getByRole("dialog", { name: "Join the leaderboard?", exact: true });
+    const consentHeading = consentDialog.locator("h2");
+    const consentDialogOpened = Boolean(consentOpenTouchPoint)
+      && await consentHeading.waitFor({ state: "visible", timeout: 8_000 }).then(() => true).catch(() => false);
+    const consentDomAfterWait = consentOpenTouchPoint ? await readConsentDom() : null;
+    const consentDescriptionVisible = consentDialogOpened && await consentDialog.getByText(
+      "If you join, your display name and score will appear publicly on the leaderboard.",
+      { exact: true },
+    ).isVisible().catch(() => false);
+    const consentScreenshotPath = screenshotPath.replace(/\.png$/u, "-consent.png");
+    if (consentDialogOpened) await page.screenshot({ path: consentScreenshotPath, fullPage: false });
+    const cancelButton = consentDialog.getByRole("button", { name: "Not now", exact: true });
+    const cancelTouchPoint = consentDialogOpened ? await tap(cancelButton, "cancel-consent") : null;
+    const consentCancelled = Boolean(cancelTouchPoint)
+      && await consentDialog.waitFor({ state: "hidden", timeout: 8_000 }).then(() => true).catch(() => false)
+      && leaderboardConsentRequest === null;
+    const reopenConsentTouchPoint = consentCancelled ? await tap(allowButton, "reopen-consent") : null;
+    const reopenedConsent = Boolean(reopenConsentTouchPoint)
+      && await consentDialog.waitFor({ state: "visible", timeout: 8_000 }).then(() => true).catch(() => false);
+    const confirmButton = consentDialog.getByRole("button", { name: "Join leaderboard", exact: true });
+    const confirmTouchPoint = reopenedConsent ? await tap(confirmButton, "confirm-consent") : null;
+    const consentSaved = Boolean(confirmTouchPoint)
+      && await page.waitForFunction((expectedUserId) => (
+        document.querySelector(`[data-leaderboard-entry-key="${expectedUserId}"]`) !== null
+        && document.querySelector('[data-leaderboard-list]')?.getAttribute("data-state") === "loaded"
+      ), userId, { timeout: 10_000 }).then(() => true).catch(() => false)
+      && leaderboardConsentRequest?.enabled === true
+      && profile.leaderboardVisible === true;
+    const visibleViewerName = consentSaved
+      ? await overlay.locator(`[data-leaderboard-entry-key="${userId}"]`).textContent().then((value) => value?.trim() ?? null)
+      : null;
+    const backButton = page.locator('[data-route-transition-navigation] button[aria-label="Back"]');
+    const backTouchPoint = consentSaved ? await tap(backButton, "back") : null;
+    const overlayClosedByBack = Boolean(backTouchPoint)
+      && await overlay.waitFor({ state: "hidden", timeout: 8_000 }).then(() => true).catch(() => false);
+    const leaderboardConsentTrace = await page.evaluate(() => window.__foxiesDeckLeaderboardConsentTrace ?? []);
+    touchTrace.push(...leaderboardConsentTrace);
+    await page.screenshot({ path: screenshotPath, fullPage: false });
+    report = {
+      mode: "android-webview-local-vite-with-synthetic-auth-and-mocked-backend",
+      focusedSurface: requestedSurfaceTest,
+      classification: "leaderboard overlay, public-display consent disclosure, cancel-without-write, synthetic consent save and viewer row refresh",
+      interactionMethod: "ADB InputManager taps for leaderboard entry, allow, cancel, reopen, confirm and navbar back; DOM only identifies visible controls and reads state",
+      route: await page.evaluate(() => `${location.pathname}${location.search}`),
+      landingVisible,
+      openTouchPoint,
+      opened,
+      overlaySettled,
+      listLoaded,
+      lockedStateVisible,
+      consentOpenTouchPoint,
+      consentDialogOpened,
+      consentDomImmediatelyAfterTap,
+      consentDomAfterWait,
+      consentDescriptionVisible,
+      consentScreenshotPath: consentDialogOpened ? path.relative(root, consentScreenshotPath) : null,
+      cancelTouchPoint,
+      consentCancelled,
+      reopenConsentTouchPoint,
+      reopenedConsent,
+      confirmTouchPoint,
+      consentSaved,
+      leaderboardConsentRequest,
+      syntheticLeaderboardVisible: profile.leaderboardVisible,
+      visibleViewerName,
+      backTouchPoint,
+      overlayClosedByBack,
+      leaderboardConsentTrace: touchTrace,
+      leaderboardApiResponses: apiResponses.filter((item) => item.path.endsWith("/leaderboard") || item.path.endsWith("/leaderboard/consent")),
+      pageErrors,
+      apiPaths,
+      apiResponses,
+      failedRequests,
+      blockedUnmockedMutationPaths,
+      screenshotPath: path.relative(root, screenshotPath),
+      pass: landingVisible && Boolean(openTouchPoint) && opened && overlaySettled && listLoaded
+        && lockedStateVisible && Boolean(consentOpenTouchPoint) && consentDialogOpened && consentDescriptionVisible
+        && Boolean(cancelTouchPoint) && consentCancelled && Boolean(reopenConsentTouchPoint) && reopenedConsent
+        && Boolean(confirmTouchPoint) && consentSaved && visibleViewerName?.includes(profile.displayName)
+        && Boolean(backTouchPoint) && overlayClosedByBack
+        && ["open", "Allow", "Not now", "Allow", "Join leaderboard", "back"].every((action) => (
+          touchTrace.some((event) => event.type === "click" && event.trusted === true && event.action === action)
+        ))
+        && leaderboardConsentRequest?.enabled === true
+        && apiResponses.filter((item) => item.method === "POST" && item.path.endsWith("/leaderboard/consent") && item.status === 200).length === 1
         && blockedUnmockedMutationPaths.length === 0 && failedRequests.length === 0 && pageErrors.length === 0,
     };
   } else if (requestedSurfaceTest === "landing-card-sheets-touch" || requestedSurfaceTest === "image-translate-touch") {
