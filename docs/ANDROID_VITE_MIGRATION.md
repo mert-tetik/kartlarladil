@@ -981,6 +981,12 @@ Both guest and synthetic-authenticated critical-resource budgets have passed in 
 - `npm run test:android:vite-oauth-deep-link` also passed with a synthetic `foxiesdeck://auth/callback?error=access_denied` delivered by an explicit ADB intent. The callback event reached the WebView, stayed on the packaged Vite route, carried no authorization code, and made zero token-exchange attempts. The script explicitly reports no live OAuth or Supabase account use.
 - These are narrow bridge-security and OAuth error-delivery checks only. They do not prove a successful real Google/provider round trip, production redirect association, Play Billing SKU loading/restore/purchase, or full feature acceptance. No APK/source code changed for these probes; no surface is promoted and inventory remains `61 candidates / 51 pending / 10 excluded`.
 
+### Word Match wrong-pair and retry Android probe on QA v11 (2026-12-09)
+
+- On the existing isolated v11 APK, the focused `word-match-incorrect-pair-touch` test used trusted Android taps to open Games, launch Word Match, choose a term, and deliberately choose a mismatched meaning. The UI showed wrong-pair feedback, left progress at `0/4`, and reset the pair; retrying the same term with its correct meaning advanced progress to `1/4`. No level completion or `game_points` request occurred.
+- All app API traffic was synthetic/mocked; there were no blocked unmocked mutations, failed requests, or page errors, and all seven storage/session/cookie cleanup checks passed. Report/screenshot: `D:\FoxiesDeckMigrationSupport\artifacts\word-match-incorrect-pair-v11-20261209.json` and `.png`.
+- This verifies the incorrect-pair reset and successful-retry slice only—not the remaining pairs, level completion/reward, persistent game progress, Next.js visual parity, or physical-device behavior. No interaction surface is promoted; inventory remains `61 candidates / 51 pending / 10 excluded`.
+
 ### Account-settings Android touch probe on QA v11 (2026-12-09)
 
 - A focused run used Android InputManager taps, keyboard text entry, Android Back, and a swipe to navigate from the account menu to `/_vite-poc/account/settings`, edit the synthetic display name, hide the keyboard without leaving the route, and submit the profile form. The versioned `update_profile` request returned mocked `200`; the success message appeared, and the run recorded no page errors or failed requests. All seven cookie/storage/session cleanup checks passed. Report/screenshot: `D:\FoxiesDeckMigrationSupport\artifacts\account-settings-v11-20261209.json` and `.png`.
