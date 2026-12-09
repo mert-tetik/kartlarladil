@@ -2990,6 +2990,9 @@ try {
     let saveFormScrollTouch = null;
     let saveTouchPoint = null;
     let saveButtonHitTest = null;
+    let saveButtonLayoutBeforeTap = null;
+    let saveButtonUncoverScrollTouch = null;
+    let saveButtonLayoutAfterUncoverScroll = null;
     let savePointerTrace = [];
     let saveRequestTimedOut = false;
     let saveResponseStatus = null;
@@ -3063,6 +3066,31 @@ try {
         await page.waitForTimeout(250);
         const saveBox = await saveButton.boundingBox();
         if (!saveBox) throw new Error("Account settings save button has no visible Android touch bounds.");
+        const readSaveButtonLayout = () => page.evaluate(() => {
+          const button = document.querySelector('form button[type="submit"]');
+          const nav = document.querySelector("[data-mobile-main-nav-frame]");
+          const scrollElement = document.scrollingElement;
+          if (!(button instanceof HTMLElement)) return null;
+          const buttonRect = button.getBoundingClientRect();
+          const navRect = nav?.getBoundingClientRect() ?? null;
+          const viewportBottom = window.visualViewport?.height ?? window.innerHeight;
+          const unobscuredBottom = Math.min(viewportBottom, navRect?.top ?? viewportBottom);
+          return {
+            viewport: { width: window.innerWidth, height: window.innerHeight, visualHeight: viewportBottom },
+            buttonRect: buttonRect.toJSON(),
+            navRect: navRect?.toJSON() ?? null,
+            unobscuredBottom,
+            bottomOcclusionPx: Math.max(0, buttonRect.bottom - unobscuredBottom),
+            unobscuredByBottomNav: buttonRect.top >= 0 && buttonRect.bottom <= unobscuredBottom,
+            documentScroll: scrollElement ? {
+              top: scrollElement.scrollTop,
+              height: scrollElement.scrollHeight,
+              clientHeight: scrollElement.clientHeight,
+              maxTop: Math.max(0, scrollElement.scrollHeight - scrollElement.clientHeight),
+            } : null,
+          };
+        });
+        saveButtonLayoutBeforeTap = await readSaveButtonLayout();
         saveButtonHitTest = await saveButton.evaluate((element) => {
           window.__foxiesDeckAccountSettingsSaveTrace = [];
           for (const type of ["pointerdown", "pointerup", "click"]) {
@@ -3113,6 +3141,17 @@ try {
         if (profileUpdateOutcome.response) {
           savedStatusVisible = await page.getByText("Profile settings saved.", { exact: true })
             .waitFor({ state: "visible", timeout: 10_000 }).then(() => true).catch(() => false);
+          const viewport = await page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight }));
+          saveButtonUncoverScrollTouch = await dispatchAndroidTouchSwipe(
+            page,
+            viewport.width * 0.62,
+            viewport.height * 0.72,
+            viewport.width * 0.62,
+            viewport.height * 0.4,
+            400,
+          );
+          await page.waitForTimeout(250);
+          saveButtonLayoutAfterUncoverScroll = await readSaveButtonLayout();
         }
       }
     }
@@ -3147,6 +3186,9 @@ try {
       saveFormScrollTouch,
       saveTouchPoint,
       saveButtonHitTest,
+      saveButtonLayoutBeforeTap,
+      saveButtonUncoverScrollTouch,
+      saveButtonLayoutAfterUncoverScroll,
       savePointerTrace,
       saveRequestTimedOut,
       saveFormStateAfterTouch,
@@ -3170,7 +3212,8 @@ try {
         && savePointerTrace.includes("pointerdown") && savePointerTrace.includes("pointerup")
         && savePointerTrace.includes("click") && profileUpdateRequest?.operation === "update_profile"
         && profileUpdateRequest.displayName === updatedDisplayName && saveResponseStatus === 200
-        && profileUpdateResult?.status === "success" && savedStatusVisible && pageErrors.length === 0,
+        && profileUpdateResult?.status === "success" && savedStatusVisible
+        && saveButtonLayoutAfterUncoverScroll?.unobscuredByBottomNav === true && pageErrors.length === 0,
     };
   } else if (requestedSurfaceTest === "theme-picker-touch") {
     const trigger = page.locator('button[aria-label="Themes"]');
