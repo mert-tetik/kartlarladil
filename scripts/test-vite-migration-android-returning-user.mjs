@@ -43,6 +43,7 @@ const supportedFocusedSurfaceTests = new Set([
   "daily-streak-calendar-touch",
   "leaderboard-consent-touch",
   "learned-review-intro-touch",
+  "ai-practice-chat-touch",
   "landing-card-sheets-touch",
   "image-translate-touch",
   "offline-note-close-protection-touch",
@@ -508,6 +509,8 @@ try {
   let customCardGenerationRequest = null;
   let customCardCreationRequest = null;
   let askChatRequest = null;
+  let aiPracticeChatRequest = null;
+  let aiPracticeScoreRequest = null;
   const offlineRetryRequestKeys = [];
   let offlineRetryResponseDropped = false;
   let offlineRetrySucceeded = false;
@@ -636,6 +639,8 @@ try {
     if (isAppApiPath(url)) {
       apiPaths.push(url.pathname);
       let responseStatus = null;
+      let responseContentType = "application/json";
+      let responseBodyOverride = null;
       let body = { status: "error", message: "isolated_test_mock" };
       if ((url.pathname.endsWith("/analytics/events") || url.pathname === "/api/analytics/events")
         && route.request().method() === "POST") {
@@ -649,7 +654,7 @@ try {
         body = null;
       } else if (url.pathname === "/api/mobile/v1/bootstrap"
         && route.request().method() === "GET"
-        && ["quiz-worker-timing", "mission-claim-touch", "word-challenge-complete-level-touch", "memory-game-complete-level-touch", "word-match-complete-level-touch", "daily-streak-calendar-touch", "leaderboard-consent-touch", "learned-review-intro-touch"].includes(requestedSurfaceTest)) {
+        && ["quiz-worker-timing", "mission-claim-touch", "word-challenge-complete-level-touch", "memory-game-complete-level-touch", "word-match-complete-level-touch", "daily-streak-calendar-touch", "leaderboard-consent-touch", "learned-review-intro-touch", "ai-practice-chat-touch"].includes(requestedSurfaceTest)) {
         // These focused probes use a synthetic authenticated account. The
         // dashboard's daily-streak client may request bootstrap in parallel;
         // return its real consumer contract instead of the generic 503 mock.
@@ -792,6 +797,15 @@ try {
           nativeLanguageCode: "tr",
           learningLanguageCode: "de",
         };
+      } else if (url.pathname.endsWith("/ai-practice/chat") && route.request().method() === "POST") {
+        aiPracticeChatRequest = route.request().postDataJSON();
+        responseStatus = 200;
+        responseContentType = "text/plain; charset=utf-8";
+        responseBodyOverride = "Synthetic AI Practice reply for isolated Android QA.";
+      } else if (url.pathname.endsWith("/ai-practice/score") && route.request().method() === "POST") {
+        aiPracticeScoreRequest = route.request().postDataJSON();
+        responseStatus = 200;
+        body = { points: 0 };
       } else if (url.pathname.endsWith("/custom-card") && route.request().method() === "POST") {
         customCardCreationRequest = route.request().postDataJSON();
         const sourceKey = `custom:${userId}:synthetic-vite-card`;
@@ -1042,8 +1056,8 @@ try {
       return route.fulfill({
         status: responseStatus ?? (body.status === "error" ? 503 : 200),
         ...(responseStatus === 204 ? {} : {
-          contentType: "application/json",
-          body: JSON.stringify(body),
+          contentType: responseContentType,
+          body: responseBodyOverride ?? JSON.stringify(body),
         }),
       });
     }
@@ -1890,6 +1904,7 @@ try {
     "mission-claim-touch",
     "games-launch-touch",
     "learned-review-intro-touch",
+    "ai-practice-chat-touch",
   ].includes(requestedSurfaceTest ?? "");
   if (!skipAccountMenuSetup) {
     await accountButton.first().waitFor({ state: "visible", timeout: 5_000 });
@@ -4131,6 +4146,180 @@ try {
       pageErrors,
       screenshotPath: path.relative(root, screenshotPath),
       pass: landingVisible && surfaceResults.length === selectedCases.length && surfaceResults.every((surface) => surface.passed) && pageErrors.length === 0,
+    };
+  } else if (requestedSurfaceTest === "ai-practice-chat-touch") {
+    const touchTrace = [];
+    await page.evaluate(() => {
+      window.__foxiesDeckAiPracticeTouchTrace = [];
+      const selector = [
+        '[data-mobile-main-nav] a[href$="/ai-practice"]',
+        '[data-ai-practice-character-list] a',
+        '[data-ai-practice-tier-list] a',
+        '[data-chat-composer="bottom"] textarea',
+        '[data-chat-composer="bottom"] button[type="submit"]',
+      ].join(",");
+      for (const type of ["pointerdown", "pointerup", "click"]) {
+        document.addEventListener(type, (event) => {
+          const element = event.target instanceof Element ? event.target.closest(selector) : null;
+          if (!element) return;
+          const action = element.matches('[data-mobile-main-nav] a[href$="/ai-practice"]')
+            ? "practice-nav"
+            : element.matches("[data-ai-practice-character-list] a")
+              ? "character"
+              : element.matches("[data-ai-practice-tier-list] a")
+                ? new URL(element.href).searchParams.get("tier") ?? "tier"
+                : element.matches('[data-chat-composer="bottom"] textarea')
+                  ? "composer"
+                  : "send";
+          window.__foxiesDeckAiPracticeTouchTrace.push({ type, trusted: event.isTrusted, action });
+        }, true);
+      }
+    });
+    const tap = async (locator, action) => {
+      await locator.waitFor({ state: "visible", timeout: 15_000 });
+      const box = await locator.boundingBox();
+      if (!box) throw new Error(`AI Practice ${action} control has no visible Android touch bounds.`);
+      return dispatchAndroidTouchTap(page, box.x + box.width / 2, box.y + box.height / 2);
+    };
+    const practiceLink = page.locator('[data-mobile-main-nav] a[href$="/ai-practice"]');
+    const practiceNavTouchPoint = await tap(practiceLink, "navigation");
+    const characterList = page.locator("[data-ai-practice-character-list]");
+    const characterListVisible = Boolean(practiceNavTouchPoint)
+      && await characterList.waitFor({ state: "visible", timeout: 20_000 }).then(() => true).catch(() => false);
+    const characterLink = characterList.locator("a").first();
+    const characterHref = characterListVisible ? await characterLink.getAttribute("href") : null;
+    const characterId = characterHref ? new URL(characterHref, appOrigin).searchParams.get("character") : null;
+    const characterTouchPoint = characterId ? await tap(characterLink, "character selection") : null;
+    const tierList = page.locator("[data-ai-practice-tier-list]");
+    const tierSelectionVisible = Boolean(characterTouchPoint)
+      && await tierList.waitFor({ state: "visible", timeout: 15_000 }).then(() => true).catch(() => false);
+    const a1Link = tierList.locator('a[href$="tier=A1"]').first();
+    const tierTouchPoint = tierSelectionVisible ? await tap(a1Link, "A1 tier") : null;
+    const chatPage = page.locator("[data-ai-practice-chat-page]");
+    const chatRouteVisible = Boolean(tierTouchPoint)
+      && await chatPage.waitFor({ state: "visible", timeout: 20_000 }).then(() => true).catch(() => false);
+    const composer = chatPage.locator('[data-chat-composer="bottom"] textarea');
+    const composerVisible = chatRouteVisible
+      && await composer.waitFor({ state: "visible", timeout: 10_000 }).then(() => true).catch(() => false);
+    const typedMessage = "hallo";
+    let composerTouchPoint = null;
+    let composerFocused = false;
+    let typedMessageVisible = false;
+    let keyboardBackKeptChat = false;
+    let sendTouchPoint = null;
+    let responseStatus = null;
+    let replyVisible = false;
+    let scoreResponseObserved = false;
+    if (composerVisible) {
+      const composerBox = await composer.boundingBox();
+      if (!composerBox) throw new Error("AI Practice composer has no visible Android touch bounds.");
+      composerTouchPoint = await dispatchAndroidTouchTap(
+        page,
+        composerBox.x + Math.min(90, composerBox.width / 2),
+        composerBox.y + composerBox.height / 2,
+      );
+      composerFocused = await page.waitForFunction(() => (
+        document.activeElement?.matches('[data-chat-composer="bottom"] textarea')
+      ), undefined, { timeout: 5_000 }).then(() => true).catch(() => false);
+      if (composerFocused) {
+        const serial = process.env.FOXIESDECK_ANDROID_DEVICE_SERIAL ?? "emulator-5554";
+        await page.waitForTimeout(300);
+        execFileSync("adb", ["-s", serial, "shell", "input", "text", typedMessage], { windowsHide: true, stdio: "pipe" });
+        typedMessageVisible = await page.waitForFunction((expected) => {
+          const input = document.querySelector('[data-chat-composer="bottom"] textarea');
+          return input instanceof HTMLTextAreaElement && input.value === expected;
+        }, typedMessage, { timeout: 8_000 }).then(() => true).catch(() => false);
+      }
+      if (composerFocused && typedMessageVisible) {
+        const serial = process.env.FOXIESDECK_ANDROID_DEVICE_SERIAL ?? "emulator-5554";
+        execFileSync("adb", ["-s", serial, "shell", "input", "keyevent", "4"], { windowsHide: true, stdio: "pipe" });
+        await page.waitForTimeout(400);
+        keyboardBackKeptChat = await chatPage.isVisible().catch(() => false)
+          && await composer.inputValue().catch(() => "") === typedMessage;
+        const sendButton = chatPage.locator('[data-chat-composer="bottom"] button[type="submit"]');
+        await sendButton.waitFor({ state: "visible", timeout: 10_000 });
+        if (keyboardBackKeptChat && await sendButton.isEnabled()) {
+          const chatResponsePromise = page.waitForResponse((response) => {
+            const url = new URL(response.url());
+            return url.origin === appOrigin && url.pathname.endsWith("/ai-practice/chat")
+              && response.request().method() === "POST";
+          }, { timeout: 15_000 });
+          const scoreResponsePromise = page.waitForResponse((response) => {
+            const url = new URL(response.url());
+            return url.origin === appOrigin && url.pathname.endsWith("/ai-practice/score")
+              && response.request().method() === "POST";
+          }, { timeout: 8_000 });
+          sendTouchPoint = await tap(sendButton, "send");
+          const [chatResponse, scoreResponse] = await Promise.all([
+            chatResponsePromise.catch(() => null),
+            scoreResponsePromise.catch(() => null),
+          ]);
+          responseStatus = chatResponse?.status() ?? null;
+          scoreResponseObserved = scoreResponse?.status() === 200;
+          replyVisible = await page.getByText("Synthetic AI Practice reply for isolated Android QA.", { exact: true })
+            .waitFor({ state: "visible", timeout: 10_000 }).then(() => true).catch(() => false);
+        }
+      }
+    }
+    const requestMatched = aiPracticeChatRequest?.language === "de"
+      && aiPracticeChatRequest?.characterId === characterId
+      && aiPracticeChatRequest?.mode === "character"
+      && aiPracticeChatRequest?.tier === "A1"
+      && aiPracticeChatRequest?.messages?.at(-1)?.role === "user"
+      && aiPracticeChatRequest?.messages?.at(-1)?.content === typedMessage;
+    const scoreRequestMatched = aiPracticeScoreRequest?.language === "de"
+      && aiPracticeScoreRequest?.characterId === characterId
+      && aiPracticeScoreRequest?.userMessage === typedMessage
+      && aiPracticeScoreRequest?.awardPoints === true;
+    const route = await page.evaluate(() => `${location.pathname}${location.search}`);
+    const trace = await page.evaluate(() => window.__foxiesDeckAiPracticeTouchTrace ?? []);
+    touchTrace.push(...trace);
+    await page.screenshot({ path: screenshotPath, fullPage: false });
+    report = {
+      mode: "android-webview-local-vite-with-synthetic-auth-and-mocked-backend",
+      focusedSurface: requestedSurfaceTest,
+      classification: "AI Practice navigation, character and A1 selection, Android keyboard composition, streamed mocked chat reply, and best-effort score request",
+      interactionMethod: "ADB InputManager taps for navigation/character/tier/composer/send, ADB text entry and Android Back; DOM only identifies controls and observes state",
+      route,
+      landingVisible,
+      practiceNavTouchPoint,
+      characterListVisible,
+      characterHref,
+      characterId,
+      characterTouchPoint,
+      tierSelectionVisible,
+      tierTouchPoint,
+      chatRouteVisible,
+      composerVisible,
+      composerTouchPoint,
+      composerFocused,
+      typedMessage,
+      typedMessageVisible,
+      keyboardBackKeptChat,
+      sendTouchPoint,
+      responseStatus,
+      requestMatched,
+      aiPracticeRequest: aiPracticeChatRequest,
+      replyVisible,
+      scoreResponseObserved,
+      scoreRequestMatched,
+      scoreResponse: apiResponses.find((response) => response.path.endsWith("/ai-practice/score")) ?? null,
+      touchTrace,
+      pageErrors,
+      apiPaths,
+      apiResponses,
+      failedRequests,
+      blockedUnmockedMutationPaths,
+      screenshotPath: path.relative(root, screenshotPath),
+      pass: landingVisible && Boolean(practiceNavTouchPoint) && characterListVisible && Boolean(characterId)
+        && Boolean(characterTouchPoint) && tierSelectionVisible && Boolean(tierTouchPoint)
+        && chatRouteVisible && composerVisible && Boolean(composerTouchPoint) && composerFocused
+        && typedMessageVisible && keyboardBackKeptChat && Boolean(sendTouchPoint)
+        && responseStatus === 200 && requestMatched && replyVisible && scoreResponseObserved && scoreRequestMatched
+        && ["practice-nav", "character", "A1", "composer", "send"].every((action) => (
+          touchTrace.some((event) => event.type === "click" && event.trusted === true && event.action === action)
+        ))
+        && blockedUnmockedMutationPaths.length === 0 && failedRequests.length === 0 && pageErrors.length === 0,
     };
   } else if (requestedSurfaceTest === "ask-chat-touch") {
     const askLink = page.locator('[data-mobile-main-nav] a[href$="/ask"]');
