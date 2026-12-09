@@ -688,7 +688,7 @@ try {
         body = null;
       } else if (url.pathname === "/api/mobile/v1/bootstrap"
         && route.request().method() === "GET"
-        && ["quiz-worker-timing", "mission-claim-touch", "word-challenge-complete-level-touch", "memory-game-complete-level-touch", "word-match-complete-level-touch", "daily-streak-calendar-touch", "leaderboard-consent-touch", "learned-review-intro-touch", "ai-practice-chat-touch", "free-card-limit-touch"].includes(requestedSurfaceTest)) {
+        && ["quiz-worker-timing", "mission-claim-touch", "word-challenge-complete-level-touch", "memory-game-complete-level-touch", "word-match-complete-level-touch", "daily-streak-calendar-touch", "leaderboard-consent-touch", "learned-review-intro-touch", "ai-practice-chat-touch", "free-card-limit-touch", "account-settings-touch"].includes(requestedSurfaceTest)) {
         // These focused probes use a synthetic authenticated account. The
         // dashboard's daily-streak client may request bootstrap in parallel;
         // return its real consumer contract instead of the generic 503 mock.
@@ -2745,8 +2745,10 @@ try {
     let displayNameTouchPoint = null;
     let displayNamePointerTrace = [];
     let displayNameFocused = false;
+    let androidKeyboardShown = false;
     const updatedDisplayName = "FoxyQAProfileUpdate";
     let displayNameEntryVerified = false;
+    let observedDisplayName = null;
     let keyboardBackKeptSettings = false;
     let saveFormScrollTouch = null;
     let saveTouchPoint = null;
@@ -2775,12 +2777,32 @@ try {
         undefined, { timeout: 5_000 }).then(() => true).catch(() => false);
       if (displayNameFocused) {
         const serial = process.env.FOXIESDECK_ANDROID_DEVICE_SERIAL ?? "emulator-5554";
-        await page.waitForTimeout(300);
-        await displayNameInput.fill("");
-        execFileSync("adb", ["-s", serial, "shell", "input", "text", updatedDisplayName], { windowsHide: true, stdio: "pipe" });
-        displayNameEntryVerified = await page.waitForFunction((expected) => (
-          document.querySelector('form input[name="displayName"]')?.value === expected
-        ), updatedDisplayName, { timeout: 8_000 }).then(() => true).catch(() => false);
+        const imeDeadline = Date.now() + 8_000;
+        while (Date.now() < imeDeadline) {
+          const inputMethodDump = execFileSync("adb", ["-s", serial, "shell", "dumpsys", "input_method"], {
+            encoding: "utf8",
+            windowsHide: true,
+            stdio: ["ignore", "pipe", "ignore"],
+          });
+          if (/\bmInputShown=true\b/u.test(inputMethodDump)) {
+            androidKeyboardShown = true;
+            break;
+          }
+          await page.waitForTimeout(250);
+        }
+        if (androidKeyboardShown) {
+          // Replace the synthetic name with Android key events rather than
+          // assigning a value through the browser automation API.
+          execFileSync("adb", ["-s", serial, "shell", "input", "keyevent", "123", ...Array(32).fill("67")], {
+            windowsHide: true,
+            stdio: "pipe",
+          });
+          execFileSync("adb", ["-s", serial, "shell", "input", "text", updatedDisplayName], { windowsHide: true, stdio: "pipe" });
+          displayNameEntryVerified = await page.waitForFunction((expected) => (
+            document.querySelector('form input[name="displayName"]')?.value === expected
+          ), updatedDisplayName, { timeout: 8_000 }).then(() => true).catch(() => false);
+          observedDisplayName = await displayNameInput.inputValue().catch(() => null);
+        }
       }
       displayNamePointerTrace = await page.evaluate(() => window.__foxiesDeckAccountSettingsInputTrace ?? []);
       if (displayNameEntryVerified) {
@@ -2865,7 +2887,7 @@ try {
       mode: "android-webview-local-vite-with-synthetic-auth-and-mocked-backend",
       focusedSurface: requestedSurfaceTest,
       classification: "isolated account-menu/settings touch navigation and synthetic profile update through the versioned auth endpoint; no live profile write or visual parity",
-      interactionMethod: "ADB InputManager taps, ADB text input, and Android Back; DOM used only to locate controls and observe state",
+      interactionMethod: "ADB InputManager taps/key events/text input and Android Back; DOM used only to locate controls and observe state",
       route: await page.evaluate(() => `${location.pathname}${location.search}`),
       landingVisible,
       accountMenuOpened,
@@ -2880,8 +2902,10 @@ try {
       displayNameTouchPoint,
       displayNamePointerTrace,
       displayNameFocused,
+      androidKeyboardShown,
       updatedDisplayName,
       displayNameEntryVerified,
+      observedDisplayName,
       keyboardBackKeptSettings,
       saveFormScrollTouch,
       saveTouchPoint,
@@ -2904,7 +2928,7 @@ try {
         && navigationTouchTrace.includes("click") && settingsRouteReached && settingsFormVisible
         && displayNameValue === "Foxy Android Test" && emailFieldReadOnly
         && displayNamePointerTrace.includes("pointerdown") && displayNamePointerTrace.includes("pointerup")
-        && displayNamePointerTrace.includes("click") && displayNameFocused && displayNameEntryVerified
+        && displayNamePointerTrace.includes("click") && displayNameFocused && androidKeyboardShown && displayNameEntryVerified
         && keyboardBackKeptSettings && saveTouchPoint !== null
         && savePointerTrace.includes("pointerdown") && savePointerTrace.includes("pointerup")
         && savePointerTrace.includes("click") && profileUpdateRequest?.operation === "update_profile"
