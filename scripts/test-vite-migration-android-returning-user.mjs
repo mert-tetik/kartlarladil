@@ -4541,7 +4541,9 @@ try {
     let composerTouchPoint = null;
     let typedMessage = "hallo";
     let composerFocused = false;
+    let androidKeyboardShown = false;
     let typedMessageVisible = false;
+    let observedComposerValue = null;
     let keyboardBackKeptAskPage = false;
     let sendTouchPoint = null;
     let sendPointerTrace = [];
@@ -4560,12 +4562,27 @@ try {
         undefined, { timeout: 5_000 }).then(() => true).catch(() => false);
       if (composerFocused) {
         const serial = process.env.FOXIESDECK_ANDROID_DEVICE_SERIAL ?? "emulator-5554";
-        await page.waitForTimeout(300);
-        execFileSync("adb", ["-s", serial, "shell", "input", "text", typedMessage], { windowsHide: true, stdio: "pipe" });
-        typedMessageVisible = await page.waitForFunction((expected) => {
-          const input = document.querySelector('[data-chat-composer="bottom"] textarea');
-          return input instanceof HTMLTextAreaElement && input.value === expected;
-        }, typedMessage, { timeout: 8_000 }).then(() => true).catch(() => false);
+        const imeDeadline = Date.now() + 8_000;
+        while (Date.now() < imeDeadline) {
+          const inputMethodDump = execFileSync("adb", ["-s", serial, "shell", "dumpsys", "input_method"], {
+            encoding: "utf8",
+            windowsHide: true,
+            stdio: ["ignore", "pipe", "ignore"],
+          });
+          if (/\bmInputShown=true\b/u.test(inputMethodDump)) {
+            androidKeyboardShown = true;
+            break;
+          }
+          await page.waitForTimeout(250);
+        }
+        if (androidKeyboardShown) {
+          execFileSync("adb", ["-s", serial, "shell", "input", "text", typedMessage], { windowsHide: true, stdio: "pipe" });
+          typedMessageVisible = await page.waitForFunction((expected) => {
+            const input = document.querySelector('[data-chat-composer="bottom"] textarea');
+            return input instanceof HTMLTextAreaElement && input.value === expected;
+          }, typedMessage, { timeout: 8_000 }).then(() => true).catch(() => false);
+          observedComposerValue = await composer.inputValue().catch(() => null);
+        }
       }
       if (composerFocused && typedMessageVisible) {
         const serial = process.env.FOXIESDECK_ANDROID_DEVICE_SERIAL ?? "emulator-5554";
@@ -4616,8 +4633,10 @@ try {
       composerVisible,
       composerTouchPoint,
       composerFocused,
+      androidKeyboardShown,
       typedMessage,
       typedMessageVisible,
+      observedComposerValue,
       keyboardBackKeptAskPage,
       sendTouchPoint,
       sendPointerTrace,
@@ -4632,7 +4651,7 @@ try {
       pageErrors,
       screenshotPath: path.relative(root, screenshotPath),
       pass: landingVisible && askRouteReached && askPageVisible && composerVisible && composerFocused
-        && typedMessageVisible && keyboardBackKeptAskPage && Boolean(sendTouchPoint)
+        && androidKeyboardShown && typedMessageVisible && keyboardBackKeptAskPage && Boolean(sendTouchPoint)
         && sendPointerTrace.includes("pointerdown") && sendPointerTrace.includes("pointerup")
         && sendPointerTrace.includes("click") && askResponseStatus === 200 && askRequestMatched
         && assistantReplyVisible && pageErrors.length === 0,
