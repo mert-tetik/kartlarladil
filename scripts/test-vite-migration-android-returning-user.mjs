@@ -50,6 +50,7 @@ const supportedFocusedSurfaceTests = new Set([
   "free-card-limit-touch",
   "landing-card-sheets-touch",
   "image-translate-touch",
+  "image-translate-gallery-submit-touch",
   "offline-note-close-protection-touch",
 ]);
 if (requestedSurfaceTest && !supportedFocusedSurfaceTests.has(requestedSurfaceTest)) {
@@ -74,6 +75,17 @@ const appQuery = requestedSurfaceTest === "landing-readiness-only"
     ? "?visualTest=offline-notes"
     : "";
 const appUrl = `${appOrigin}/_vite-poc/${appQuery}`;
+let imageTranslateNormalizedFixtureDataUrl = null;
+const imageTranslateFixtureName = "FoxiesDeckMigrationImageFixture-20261209.jpg";
+if (requestedSurfaceTest === "image-translate-gallery-submit-touch") {
+  const fixturePath = process.env.FOXIESDECK_ANDROID_IMAGE_NORMALIZED_FIXTURE;
+  if (!fixturePath) throw new Error("Set FOXIESDECK_ANDROID_IMAGE_NORMALIZED_FIXTURE to a synthetic JPEG fixture.");
+  const fixtureBytes = await fs.readFile(path.resolve(fixturePath));
+  if (fixtureBytes.length < 4 || fixtureBytes[0] !== 0xff || fixtureBytes[1] !== 0xd8) {
+    throw new Error("The image-translation normalization fixture must be a JPEG.");
+  }
+  imageTranslateNormalizedFixtureDataUrl = `data:image/jpeg;base64,${fixtureBytes.toString("base64")}`;
+}
 const isViteAppUrl = (value) => {
   try {
     const url = new URL(value);
@@ -584,6 +596,17 @@ try {
       ? [{ cardId: "de:A1:word:apple:noun", status: "active", correctCount: 0, addedAt: new Date().toISOString() }]
       : [];
   let syntheticAttempts = [];
+  let imageNormalizationRequest = null;
+  let imageTextTranslationRequest = null;
+  let imageTranslationSaveRequest = null;
+  const syntheticImageTranslations = [];
+  const imageTextTranslationFixture = {
+    sentences: [{
+      source: "Das ist ein synthetischer Test.",
+      translation: "This is a synthetic test.",
+      separators: ["text"],
+    }],
+  };
   let inventoryAddMutation = null;
   let inventoryBatchMutation = null;
   page.on("pageerror", (error) => pageErrors.push({ message: error.message, stack: error.stack ?? null }));
@@ -707,7 +730,7 @@ try {
         body = { accepted: false };
       } else if (url.pathname === "/api/mobile/v1/bootstrap"
         && route.request().method() === "GET"
-        && ["quiz-worker-timing", "quiz-first-answer-touch", "mission-claim-touch", "word-challenge-complete-level-touch", "memory-game-complete-level-touch", "word-match-incorrect-pair-touch", "word-match-complete-level-touch", "games-launch-touch", "word-challenge-answer-touch", "custom-card-create-touch", "missions-panel-touch", "daily-streak-calendar-touch", "leaderboard-consent-touch", "learned-review-intro-touch", "ai-practice-chat-touch", "free-card-limit-touch", "account-settings-touch", "profile-picture-picker-touch", "landing-language-selection-touch", "android-back-to-landing"].includes(requestedSurfaceTest)) {
+        && ["quiz-worker-timing", "quiz-first-answer-touch", "mission-claim-touch", "word-challenge-complete-level-touch", "memory-game-complete-level-touch", "word-match-incorrect-pair-touch", "word-match-complete-level-touch", "games-launch-touch", "word-challenge-answer-touch", "custom-card-create-touch", "missions-panel-touch", "daily-streak-calendar-touch", "leaderboard-consent-touch", "learned-review-intro-touch", "ai-practice-chat-touch", "free-card-limit-touch", "account-settings-touch", "profile-picture-picker-touch", "landing-language-selection-touch", "android-back-to-landing", "image-translate-gallery-submit-touch"].includes(requestedSurfaceTest)) {
         // These focused probes use a synthetic authenticated account. The
         // dashboard's daily-streak client may request bootstrap in parallel;
         // return its real consumer contract instead of the generic 503 mock.
@@ -723,6 +746,45 @@ try {
         body = { available: true };
       } else if (url.pathname.endsWith("/custom-card-limit") && route.request().method() === "POST") {
         body = { status: "success", message: "", data: null };
+      } else if (url.pathname.endsWith("/cards/normalize-image") && route.request().method() === "POST") {
+        const requestBytes = route.request().postDataBuffer() ?? Buffer.alloc(0);
+        const requestContentType = route.request().headers()["content-type"] ?? "";
+        imageNormalizationRequest = {
+          contentType: requestContentType,
+          byteLength: requestBytes.length,
+          fixtureFilenameObserved: requestBytes.includes(Buffer.from(imageTranslateFixtureName)),
+        };
+        body = {
+          dataUrl: imageTranslateNormalizedFixtureDataUrl,
+          name: imageTranslateFixtureName,
+        };
+      } else if (url.pathname.endsWith("/cards/image-text-translate") && route.request().method() === "POST") {
+        imageTextTranslationRequest = route.request().postDataJSON();
+        body = imageTextTranslationFixture;
+      } else if (url.pathname.endsWith("/image-translations") && route.request().method() === "POST") {
+        const imageTranslationAction = route.request().postDataJSON();
+        if (imageTranslationAction.action === "count") {
+          body = { success: true, data: { totalCount: syntheticImageTranslations.length } };
+        } else if (imageTranslationAction.action === "usage") {
+          body = { success: true, data: { plan: "basic", used: syntheticImageTranslations.length, limit: null, remaining: null, canUse: true } };
+        } else if (imageTranslationAction.action === "list") {
+          body = { success: true, data: { translations: [...syntheticImageTranslations], totalCount: syntheticImageTranslations.length } };
+        } else if (imageTranslationAction.action === "save") {
+          imageTranslationSaveRequest = imageTranslationAction;
+          const savedTranslation = {
+            id: "f1e7a0c2-9d8b-4a6f-8c31-5e2a7b9d4f60",
+            sourceLanguage: imageTranslationAction.sourceLanguage,
+            nativeLocale: imageTranslationAction.nativeLocale,
+            sentences: imageTranslationAction.sentences,
+            createdAt: new Date().toISOString(),
+          };
+          syntheticImageTranslations.unshift(savedTranslation);
+          body = { success: true, data: savedTranslation };
+        } else if (imageTranslationAction.action === "delete") {
+          const index = syntheticImageTranslations.findIndex((item) => item.id === imageTranslationAction.id);
+          if (index >= 0) syntheticImageTranslations.splice(index, 1);
+          body = { success: true, data: { id: imageTranslationAction.id } };
+        }
       } else if (url.pathname.endsWith("/cards/generate-batch") && route.request().method() === "POST") {
         offlineNotesBatchRequest = route.request().postDataJSON();
         body = { status: "error", message: "synthetic_generation_unavailable" };
@@ -2129,6 +2191,7 @@ try {
     "free-card-limit-touch",
     "daily-streak-calendar-touch",
     "leaderboard-consent-touch",
+    "image-translate-gallery-submit-touch",
   ].includes(requestedSurfaceTest ?? "");
   if (!skipAccountMenuSetup) {
     await accountButton.first().waitFor({ state: "visible", timeout: 5_000 });
@@ -6907,6 +6970,250 @@ try {
           touchTrace.some((event) => event.type === "click" && event.trusted === true && event.action === action)
         ))
         && blockedUnmockedMutationPaths.length === 0 && failedRequests.length === 0 && pageErrors.length === 0,
+    };
+  } else if (requestedSurfaceTest === "image-translate-gallery-submit-touch") {
+    const serial = process.env.FOXIESDECK_ANDROID_DEVICE_SERIAL ?? "emulator-5554";
+    const hostPackage = "com.LigidTools.Glidecore.vitefullqa2";
+    const uiDumpRemotePath = "/sdcard/foxiesdeck-migration-image-picker.xml";
+    const adb = (...args) => execFileSync("adb", ["-s", serial, ...args], {
+      encoding: "utf8",
+      windowsHide: true,
+      stdio: ["ignore", "pipe", "pipe"],
+      timeout: 30_000,
+    });
+    const topActivityPackage = () => {
+      const dump = adb("shell", "dumpsys", "activity", "activities");
+      return dump.match(/topResumedActivity=.*?\s([A-Za-z0-9._]+)\//)?.[1] ?? null;
+    };
+    const readPickerHierarchy = () => {
+      let dumpResult = "";
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        dumpResult = adb("shell", "uiautomator", "dump", uiDumpRemotePath);
+        if (dumpResult.includes("hierchary dumped")) return adb("shell", "cat", uiDumpRemotePath);
+      }
+      throw new Error(`Android picker UI hierarchy unavailable: ${dumpResult.slice(-500)}`);
+    };
+    const findNode = (hierarchy, pattern) => (hierarchy.match(/<node\b[^>]*>/gu) ?? [])
+      .find((node) => pattern.test(node));
+    const tapNode = (node) => {
+      const bounds = node?.match(/bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/u);
+      if (!bounds) return false;
+      const x = Math.round((Number(bounds[1]) + Number(bounds[3])) / 2);
+      const y = Math.round((Number(bounds[2]) + Number(bounds[4])) / 2);
+      adb("shell", "input", "tap", String(x), String(y));
+      return true;
+    };
+    const tap = async (locator, label) => {
+      await locator.waitFor({ state: "visible", timeout: 15_000 });
+      await waitForStableVisibleTouchTarget(locator);
+      const bounds = await locator.boundingBox();
+      if (!bounds) throw new Error(`${label} has no Android touch bounds.`);
+      return dispatchAndroidTouchTap(page, bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+    };
+    const result = {
+      opened: false,
+      tutorialDismissedByTouch: false,
+      galleryTouch: null,
+      nativePickerOpened: false,
+      pickerTopActivity: null,
+      foregroundPackagesAfterGallery: [],
+      galleryTouchTrace: [],
+      browseTapped: false,
+      downloadsTapped: false,
+      pickerFileNodeObserved: false,
+      fileSelectionReturnedToApp: false,
+      normalizationRequest: null,
+      cropConfirmedByTouch: false,
+      imagePreviewVisible: false,
+      translationRequest: null,
+      generatedTranslationVisible: false,
+      savedTranslationRequest: null,
+      savedTranslationOpened: false,
+      pageErrors,
+      failedRequests,
+      blockedUnmockedMutationPaths,
+      error: null,
+    };
+    let lastPickerHierarchy = "";
+    let selectedFixture = false;
+    try {
+      const trigger = page.locator('[data-tutorial-target="landing-image-translate"]');
+      await tap(trigger, "landing image-translate trigger");
+      const sheet = page.locator('[data-mobile-bottom-sheet][aria-hidden="false"][aria-label="Batch Text Translation"]');
+      result.opened = await sheet.waitFor({ state: "visible", timeout: 10_000 }).then(() => true).catch(() => false);
+      if (!result.opened) throw new Error("Image-translation sheet did not open from the landing touch.");
+
+      const tutorial = page.locator("[data-image-text-translate-tutorial]");
+      const tutorialVisible = await tutorial.waitFor({ state: "visible", timeout: 2_000 }).then(() => true).catch(() => false);
+      if (tutorialVisible) {
+        result.tutorialDismissedByTouch = Boolean(await tap(page.locator("[data-image-text-translate-tutorial-next]"), "image-translation first-open tutorial"));
+        await tutorial.waitFor({ state: "hidden", timeout: 5_000 });
+      } else {
+        result.tutorialDismissedByTouch = true;
+      }
+
+      const gallery = page.locator("[data-image-text-gallery-trigger]");
+      const galleryBounds = await gallery.boundingBox();
+      if (!galleryBounds) throw new Error("Gallery control has no Android touch bounds.");
+      await gallery.evaluate((element) => {
+        const trace = [];
+        for (const type of ["pointerdown", "pointerup", "click"]) {
+          element.addEventListener(type, (event) => trace.push({ type, trusted: event.isTrusted }), { capture: true });
+        }
+        (window).__foxiesDeckGalleryTouchTrace = trace;
+      });
+      result.galleryTouch = await dispatchAndroidTouchTap(page, galleryBounds.x + galleryBounds.width / 2, galleryBounds.y + galleryBounds.height / 2);
+      result.galleryTouchTrace = await page.evaluate(() => (window).__foxiesDeckGalleryTouchTrace ?? []).catch(() => []);
+      const pickerDeadline = Date.now() + 15_000;
+      while (Date.now() < pickerDeadline) {
+        const foregroundPackage = topActivityPackage();
+        if (foregroundPackage && !result.foregroundPackagesAfterGallery.includes(foregroundPackage)) {
+          result.foregroundPackagesAfterGallery.push(foregroundPackage);
+        }
+        if (["com.google.android.photopicker", "com.android.documentsui", "com.google.android.documentsui"]
+          .includes(foregroundPackage)) {
+          result.nativePickerOpened = true;
+          result.pickerTopActivity = foregroundPackage;
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 300));
+      }
+      if (!result.nativePickerOpened) throw new Error("Gallery tap did not launch a recognized Android photo/document picker Activity.");
+
+      const fileDeadline = Date.now() + 20_000;
+      let browseAttempted = false;
+      let photoPickerMoreOpened = false;
+      let downloadsAttempted = false;
+      while (Date.now() < fileDeadline && !selectedFixture) {
+        lastPickerHierarchy = readPickerHierarchy();
+        const fileNode = findNode(lastPickerHierarchy, new RegExp(imageTranslateFixtureName, "iu"));
+        if (fileNode) {
+          result.pickerFileNodeObserved = true;
+          selectedFixture = tapNode(fileNode);
+          break;
+        }
+        if (result.pickerTopActivity === "com.google.android.photopicker" && !photoPickerMoreOpened) {
+          const moreNode = findNode(lastPickerHierarchy, /(?:text="More"|content-desc="More")/iu);
+          if (moreNode && tapNode(moreNode)) {
+            photoPickerMoreOpened = true;
+            await new Promise((resolve) => setTimeout(resolve, 300));
+            continue;
+          }
+        }
+        if (!browseAttempted) {
+          const browseNode = findNode(lastPickerHierarchy, /(?:Browse|Browse other apps)/iu);
+          if (browseNode && tapNode(browseNode)) {
+            browseAttempted = true;
+            result.browseTapped = true;
+            await new Promise((resolve) => setTimeout(resolve, 500));
+            continue;
+          }
+        }
+        if (browseAttempted && !downloadsAttempted) {
+          const downloadsNode = findNode(lastPickerHierarchy, /Downloads?/iu);
+          if (downloadsNode && tapNode(downloadsNode)) {
+            downloadsAttempted = true;
+            result.downloadsTapped = true;
+            await new Promise((resolve) => setTimeout(resolve, 500));
+            continue;
+          }
+        }
+        await new Promise((resolve) => setTimeout(resolve, 500));
+      }
+      if (!selectedFixture) throw new Error("Android picker did not expose the synthetic image fixture.");
+
+      const normalizationResponsePromise = page.waitForResponse((response) => {
+        const url = new URL(response.url());
+        return url.origin === appOrigin && url.pathname.endsWith("/cards/normalize-image") && response.request().method() === "POST";
+      }, { timeout: 20_000 }).then((response) => ({ response }), (error) => ({ error }));
+      const cropDialog = page.locator("[data-image-crop-dialog]");
+      result.cropDialogOpened = await cropDialog.waitFor({ state: "visible", timeout: 25_000 }).then(() => true).catch(() => false);
+      const normalizationResult = await normalizationResponsePromise;
+      if ("error" in normalizationResult) throw normalizationResult.error;
+      result.normalizationRequest = {
+        status: normalizationResult.response.status(),
+        ...imageNormalizationRequest,
+      };
+      result.fileSelectionReturnedToApp = topActivityPackage() === hostPackage && result.cropDialogOpened;
+      if (!result.cropDialogOpened) throw new Error("The selected gallery image did not reach the in-app crop sheet.");
+
+      const cropConfirm = cropDialog.locator("footer button");
+      await cropConfirm.waitFor({ state: "visible", timeout: 10_000 });
+      await page.waitForFunction(() => {
+        const button = document.querySelector("[data-image-crop-dialog] footer button");
+        return Boolean(button && !button.disabled && document.querySelector("[data-crop-selection]"));
+      }, undefined, { timeout: 10_000 });
+      await tap(cropConfirm, "confirm image crop");
+      await cropDialog.waitFor({ state: "hidden", timeout: 10_000 });
+      result.cropConfirmedByTouch = true;
+      result.imagePreviewVisible = await page.locator("[data-image-text-image-preview]").waitFor({ state: "visible", timeout: 10_000 }).then(() => true).catch(() => false);
+      if (!result.imagePreviewVisible) throw new Error("Confirmed crop was not added to the image-translation input.");
+
+      const translationResponsePromise = page.waitForResponse((response) => {
+        const url = new URL(response.url());
+        return url.origin === appOrigin && url.pathname.endsWith("/cards/image-text-translate") && response.request().method() === "POST";
+      }, { timeout: 20_000 }).then((response) => ({ response }), (error) => ({ error }));
+      await tap(page.locator(".image-text-translate-primary-action"), "generate image translation");
+      const translationResult = await translationResponsePromise;
+      if ("error" in translationResult) throw translationResult.error;
+      result.translationRequest = {
+        status: translationResult.response.status(),
+        mode: imageTextTranslationRequest?.mode ?? null,
+        targetLanguage: imageTextTranslationRequest?.targetLanguage ?? null,
+        imageCount: imageTextTranslationRequest?.images?.length ?? 0,
+        imageMime: imageTextTranslationRequest?.images?.[0]?.slice(0, "data:image/jpeg;base64,".length) ?? null,
+        answerQuestions: imageTextTranslationRequest?.answerQuestions ?? null,
+      };
+      result.generatedTranslationVisible = await page.locator("[data-image-text-translation-detail]").getByText("This is a synthetic test.", { exact: true })
+        .waitFor({ state: "visible", timeout: 10_000 }).then(() => true).catch(() => false);
+      if (!result.generatedTranslationVisible) throw new Error("Synthetic OCR/translation response did not render in the details sheet.");
+
+      const saveDeadline = Date.now() + 10_000;
+      while (!imageTranslationSaveRequest && Date.now() < saveDeadline) await new Promise((resolve) => setTimeout(resolve, 100));
+      result.savedTranslationRequest = imageTranslationSaveRequest
+        ? { action: imageTranslationSaveRequest.action, sourceLanguage: imageTranslationSaveRequest.sourceLanguage, nativeLocale: imageTranslationSaveRequest.nativeLocale, sentenceCount: imageTranslationSaveRequest.sentences?.length ?? 0 }
+        : null;
+      if (!imageTranslationSaveRequest) throw new Error("Generated translation was not submitted to the isolated save action.");
+
+      await tap(page.locator("[data-image-text-translations-trigger]"), "open saved translations");
+      const savedRow = page.locator('[data-image-text-translation-id="f1e7a0c2-9d8b-4a6f-8c31-5e2a7b9d4f60"]');
+      result.savedTranslationOpened = await savedRow.waitFor({ state: "visible", timeout: 10_000 }).then(async () => {
+        await tap(savedRow, "open saved translation");
+        return page.locator("[data-image-text-translation-detail]").getByText("This is a synthetic test.", { exact: true })
+          .waitFor({ state: "visible", timeout: 10_000 }).then(() => true).catch(() => false);
+      }).catch(() => false);
+      if (!result.savedTranslationOpened) throw new Error("The saved synthetic translation could not be reopened from its history list.");
+    } catch (error) {
+      result.error = error instanceof Error ? error.message : String(error);
+      result.pickerHierarchyTail = lastPickerHierarchy.slice(-8_000);
+      result.pageErrors = [...pageErrors];
+      result.failedRequests = [...failedRequests];
+    }
+    await page.screenshot({ path: screenshotPath, fullPage: false }).catch(() => undefined);
+    report = {
+      mode: "android-webview-local-vite-with-synthetic-auth-and-mocked-backend",
+      focusedSurface: requestedSurfaceTest,
+      interactionMethod: "ADB InputManager touches for app UI; native Android gallery/document picker opened through WebChromeClient and host Activity result; DOM used only for target discovery and state observation",
+      route: await page.evaluate(() => `${location.pathname}${location.search}`).catch(() => null),
+      syntheticImageFile: imageTranslateFixtureName,
+      normalizationEndpointFixtureResponse: "valid JPEG derived from the synthetic dashboard screenshot; production normalizer and OCR provider were intercepted and not called",
+      result,
+      apiResponses,
+      failedRequests,
+      pageErrors,
+      browserConsoleErrors,
+      blockedUnmockedMutationPaths,
+      screenshotPath: path.relative(root, screenshotPath),
+      pass: result.opened && result.tutorialDismissedByTouch && result.nativePickerOpened
+        && result.pickerFileNodeObserved && result.fileSelectionReturnedToApp
+        && result.normalizationRequest?.status === 200 && result.normalizationRequest?.byteLength > 0
+        && result.normalizationRequest?.fixtureFilenameObserved === true
+        && result.cropConfirmedByTouch && result.imagePreviewVisible
+        && result.translationRequest?.status === 200 && result.translationRequest?.mode === "image"
+        && result.translationRequest?.imageCount === 1 && result.translationRequest?.imageMime === "data:image/jpeg;base64,"
+        && result.generatedTranslationVisible && result.savedTranslationRequest?.action === "save"
+        && result.savedTranslationOpened && blockedUnmockedMutationPaths.length === 0
+        && failedRequests.length === 0 && pageErrors.length === 0 && browserConsoleErrors.length === 0,
     };
   } else if (requestedSurfaceTest === "landing-card-sheets-touch" || requestedSurfaceTest === "image-translate-touch") {
     const cases = [

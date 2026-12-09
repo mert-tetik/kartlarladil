@@ -991,6 +991,14 @@ Both guest and synthetic-authenticated critical-resource budgets have passed in 
 
 - Added the isolated `android-back-to-landing` driver mode. Pricing was entered programmatically only as a deterministic precondition; then the test sent a real ADB `KEYCODE_BACK`, with no DOM click or browser-history fallback for the action under test.
 - On the existing v11 APK, the pricing content rendered, system Back returned to `/_vite-poc/`, the local landing dashboard became visible, and the QA Activity remained top-resumed. All API traffic was mocked, with zero failed requests/page errors and all seven cleanup checks true. Report/screenshot: `D:\FoxiesDeckMigrationSupport\artifacts\android-back-to-landing-v11-20261209.json` and `.png`.
+
+### Image-translation native gallery workflow probe (2026-12-09)
+
+- Added the focused `image-translate-gallery-submit-touch` diagnostic mode to the Android QA runner. It uses a synthetic screenshot-derived JPEG, intercepts the image-normalization/translation/history APIs, and never contacts the production normalizer, OpenAI, or Supabase.
+- On the existing v11 QA APK, a trusted ADB gallery-button touch did launch Android's `com.google.android.photopicker` once. The initial attempt then exceeded the runner's 10-second `uiautomator dump` timeout before any file was selected. A later manual, test-only inspection confirmed the photo picker's “More → Browse…” path reaches `com.android.documentsui`; it was backed out without selecting a file.
+- Subsequent focused retries recorded trusted `pointerdown`/`pointerup`/`click` on the gallery button but did not consistently observe a picker Activity. One retry also registered Playwright's `filechooser` listener; that can interfere with native chooser presentation, so that run is not valid evidence about the app. Removing the listener did not by itself make the next run deterministic. The exact automation/state cause remains unproven.
+- No image was selected; crop confirmation, translation request/rendering, and saved-history reopening therefore remain unverified. The mode reports `pass: false`, and image translation remains pending full acceptance. The other test runs had no JS/page errors, failed app requests, or unmocked mutation traffic, and their synthetic storage/cookie cleanup checks passed.
+- Reports: `D:\FoxiesDeckMigrationSupport\artifacts\image-translate-gallery-submit-touch-20261209*.json` and corresponding screenshots. Do not treat this as full feature acceptance or as evidence of a production image-translation defect. Inventory remains `61 candidates / 51 pending / 10 excluded`.
 - This verifies one system-Back route-return path, not Back behavior for every route/overlay, transition-animation parity, or physical-device behavior. No user-feature surface is promoted; inventory remains `61 candidates / 51 pending / 10 excluded`.
 
 ### Account-settings Android touch probe on QA v11 (2026-12-09)
