@@ -100,7 +100,19 @@ async function navigateToReactRouterRoute(page, routePath) {
   }, destination);
 }
 async function mapAndroidTouchPoints(page, cssPoints) {
-  const viewport = await page.evaluate(() => ({ dpr: window.devicePixelRatio }));
+  const viewport = await page.evaluate(() => ({
+    dpr: window.devicePixelRatio,
+    width: window.innerWidth,
+    height: window.innerHeight,
+    screenWidth: window.screen.width,
+    screenHeight: window.screen.height,
+    visualViewport: window.visualViewport ? {
+      width: window.visualViewport.width,
+      height: window.visualViewport.height,
+      scale: window.visualViewport.scale,
+      offsetTop: window.visualViewport.offsetTop,
+    } : null,
+  }));
   const targets = await fetch(`${cdpUrl}/json/list`).then((response) => response.json());
   const target = targets.find((item) => item.type === "page" && item.url === page.url());
   if (!target?.description) throw new Error("Could not resolve Android WebView screen offset for ADB touch injection.");
@@ -147,7 +159,7 @@ async function mapAndroidTouchPoints(page, cssPoints) {
     || screenY < 0
     || screenY >= displaySize.height);
   if (outsidePoint) {
-    throw new Error(`Refusing out-of-display ADB touch. ${JSON.stringify({ targetId: target.id, cssPoints, dpr: viewport.dpr, currentOffset, usedOffset, displaySize, screenPoint: outsidePoint })}`);
+    throw new Error(`Refusing out-of-display ADB touch. ${JSON.stringify({ targetId: target.id, cssPoints, viewport, currentOffset, usedOffset, displaySize, screenPoint: outsidePoint })}`);
   }
   return {
     targetId: target.id,
@@ -4554,6 +4566,7 @@ try {
     const touchTrace = [];
     await page.evaluate(() => {
       window.__foxiesDeckAiPracticeTouchTrace = [];
+      window.__foxiesDeckAiPracticeFocusTrace = [];
       const selector = [
         '[data-mobile-main-nav] a[href$="/ai-practice"]',
         '[data-ai-practice-character-list] a',
@@ -4577,15 +4590,56 @@ try {
                   : element.matches('[data-slow-connection-prompt] button')
                     ? "continue-online"
                     : "send";
-          window.__foxiesDeckAiPracticeTouchTrace.push({ type, trusted: event.isTrusted, action });
+          window.__foxiesDeckAiPracticeTouchTrace.push({
+            type,
+            trusted: event.isTrusted,
+            action,
+            targetTag: event.target instanceof Element ? event.target.tagName : null,
+            targetClass: event.target instanceof Element && typeof event.target.className === "string"
+              ? event.target.className.slice(0, 160)
+              : null,
+            activeElementTag: document.activeElement?.tagName ?? null,
+            defaultPreventedAtCapture: event.defaultPrevented,
+          });
+        }, true);
+      }
+      for (const type of ["focusin", "focusout", "beforeinput", "input"]) {
+        document.addEventListener(type, (event) => {
+          if (!(event.target instanceof HTMLTextAreaElement)
+            || !event.target.matches('[data-chat-composer="bottom"] textarea')) return;
+          window.__foxiesDeckAiPracticeFocusTrace.push({
+            type,
+            trusted: event.isTrusted,
+            defaultPreventedAtCapture: event.defaultPrevented,
+            activeElementTag: document.activeElement?.tagName ?? null,
+            valueLength: event.target.value.length,
+            disabled: event.target.disabled,
+            readOnly: event.target.readOnly,
+          });
         }, true);
       }
     });
     const tap = async (locator, action) => {
       await locator.waitFor({ state: "visible", timeout: 15_000 });
+      await waitForStableVisibleTouchTarget(locator);
       const box = await locator.boundingBox();
       if (!box) throw new Error(`AI Practice ${action} control has no visible Android touch bounds.`);
-      return dispatchAndroidTouchTap(page, box.x + box.width / 2, box.y + box.height / 2);
+      const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+      const viewport = await page.evaluate(() => ({
+        width: innerWidth,
+        height: innerHeight,
+        dpr: devicePixelRatio,
+        visualViewport: visualViewport ? {
+          width: visualViewport.width,
+          height: visualViewport.height,
+          scale: visualViewport.scale,
+          offsetTop: visualViewport.offsetTop,
+        } : null,
+      }));
+      if (point.x < 0 || point.y < 0 || point.x >= viewport.width || point.y >= viewport.height) {
+        throw new Error(`AI Practice ${action} target is outside the CSS viewport: ${JSON.stringify({ point, box, viewport })}`);
+      }
+      return dispatchAndroidTouchTap(page, point.x, point.y);
     };
     const practiceLink = page.locator('[data-mobile-main-nav] a[href$="/ai-practice"]');
     const practiceNavTouchPoint = await tap(practiceLink, "navigation");
@@ -4611,6 +4665,9 @@ try {
     let composerTouchPoint = null;
     let composerFocused = false;
     let androidKeyboardShown = false;
+    let composerHitTestBeforeTouch = null;
+    let composerStateAfterTouch = null;
+    let focusEventTrace = [];
     let typedMessageVisible = false;
     let slowConnectionPromptObserved = false;
     let slowConnectionPromptDismissedByTouch = false;
@@ -4622,6 +4679,42 @@ try {
     if (composerVisible) {
       const composerBox = await composer.boundingBox();
       if (!composerBox) throw new Error("AI Practice composer has no visible Android touch bounds.");
+      composerHitTestBeforeTouch = await page.evaluate(({ x, y }) => {
+        const textarea = document.querySelector('[data-chat-composer="bottom"] textarea');
+        const hit = document.elementFromPoint(x, y);
+        const describe = (element) => {
+          if (!(element instanceof Element)) return null;
+          const style = getComputedStyle(element);
+          const rect = element.getBoundingClientRect();
+          return {
+            tag: element.tagName,
+            id: element.id || null,
+            className: typeof element.className === "string" ? element.className.slice(0, 180) : "",
+            role: element.getAttribute("role"),
+            pointerEvents: style.pointerEvents,
+            visibility: style.visibility,
+            display: style.display,
+            rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
+          };
+        };
+        return {
+          tapCssPoint: { x, y },
+          hit: describe(hit),
+          hitAncestors: hit ? [hit, hit.parentElement, hit.parentElement?.parentElement].map(describe) : [],
+          textarea: textarea instanceof HTMLTextAreaElement ? {
+            ...describe(textarea),
+            disabled: textarea.disabled,
+            readOnly: textarea.readOnly,
+            valueLength: textarea.value.length,
+            focused: document.activeElement === textarea,
+          } : null,
+          activeElement: describe(document.activeElement),
+          visualViewport: window.visualViewport ? {
+            offsetTop: window.visualViewport.offsetTop,
+            height: window.visualViewport.height,
+          } : null,
+        };
+      }, { x: composerBox.x + Math.min(90, composerBox.width / 2), y: composerBox.y + composerBox.height / 2 });
       composerTouchPoint = await dispatchAndroidTouchTap(
         page,
         composerBox.x + Math.min(90, composerBox.width / 2),
@@ -4630,8 +4723,28 @@ try {
       composerFocused = await page.waitForFunction(() => (
         document.activeElement?.matches('[data-chat-composer="bottom"] textarea')
       ), undefined, { timeout: 5_000 }).then(() => true).catch(() => false);
+      await page.waitForTimeout(300);
+      composerStateAfterTouch = await page.evaluate(() => {
+        const textarea = document.querySelector('[data-chat-composer="bottom"] textarea');
+        return {
+          focused: textarea instanceof HTMLTextAreaElement && document.activeElement === textarea,
+          activeElementTag: document.activeElement?.tagName ?? null,
+          activeElementId: document.activeElement instanceof Element ? document.activeElement.id || null : null,
+          textareaDisabled: textarea instanceof HTMLTextAreaElement ? textarea.disabled : null,
+          textareaReadOnly: textarea instanceof HTMLTextAreaElement ? textarea.readOnly : null,
+          textareaValueLength: textarea instanceof HTMLTextAreaElement ? textarea.value.length : null,
+          focusTrace: window.__foxiesDeckAiPracticeFocusTrace ?? [],
+        };
+      });
+      focusEventTrace = composerStateAfterTouch?.focusTrace ?? [];
+      const serial = process.env.FOXIESDECK_ANDROID_DEVICE_SERIAL ?? "emulator-5554";
+      const inputMethodDump = execFileSync("adb", ["-s", serial, "shell", "dumpsys", "input_method"], {
+        encoding: "utf8",
+        windowsHide: true,
+        stdio: ["ignore", "pipe", "ignore"],
+      });
+      androidKeyboardShown = /\bmInputShown=true\b/u.test(inputMethodDump);
       if (composerFocused) {
-        const serial = process.env.FOXIESDECK_ANDROID_DEVICE_SERIAL ?? "emulator-5554";
         const imeDeadline = Date.now() + 8_000;
         while (Date.now() < imeDeadline) {
           const inputMethodDump = execFileSync("adb", ["-s", serial, "shell", "dumpsys", "input_method"], {
@@ -4745,7 +4858,14 @@ try {
     const route = await page.evaluate(() => `${location.pathname}${location.search}`);
     const trace = await page.evaluate(() => window.__foxiesDeckAiPracticeTouchTrace ?? []);
     touchTrace.push(...trace);
-    await page.screenshot({ path: screenshotPath, fullPage: false });
+    let screenshotCaptured = false;
+    let screenshotError = null;
+    try {
+      await page.screenshot({ path: screenshotPath, fullPage: false });
+      screenshotCaptured = true;
+    } catch (error) {
+      screenshotError = error instanceof Error ? error.message : String(error);
+    }
     report = {
       mode: "android-webview-local-vite-with-synthetic-auth-and-mocked-backend",
       focusedSurface: requestedSurfaceTest,
@@ -4763,8 +4883,11 @@ try {
       chatRouteVisible,
       composerVisible,
       composerTouchPoint,
+      composerHitTestBeforeTouch,
       composerFocused,
       androidKeyboardShown,
+      composerStateAfterTouch,
+      focusEventTrace,
       typedMessage,
       typedMessageVisible,
       slowConnectionPromptObserved,
@@ -4784,6 +4907,8 @@ try {
       apiResponses,
       failedRequests,
       blockedUnmockedMutationPaths,
+      screenshotCaptured,
+      screenshotError,
       screenshotPath: path.relative(root, screenshotPath),
       pass: landingVisible && Boolean(practiceNavTouchPoint) && characterListVisible && Boolean(characterId)
         && Boolean(characterTouchPoint) && tierSelectionVisible && Boolean(tierTouchPoint)
