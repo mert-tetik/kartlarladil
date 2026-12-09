@@ -449,6 +449,10 @@ const MatchButton = ({ item, onClick, ref }: MatchButtonProps & { ref?: React.Re
       ref={ref}
       type="button"
       disabled={item.matched}
+      data-word-match-source-key={item.card.sourceKey}
+      data-word-match-side={item.side}
+      data-word-match-selected={item.selected ? "true" : "false"}
+      data-word-match-matched={item.matched ? "true" : "false"}
       onClick={onClick}
       className={cn(
         "relative z-20 w-full rounded-lg px-3 py-4 text-center text-sm font-semibold text-white transition-[background-color,box-shadow,transform] duration-300 active:scale-95 max-sm:mx-auto max-sm:max-w-[90%]",
