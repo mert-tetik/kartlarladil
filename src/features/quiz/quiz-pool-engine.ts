@@ -1,4 +1,3 @@
-import { VOCABULARY_CARDS } from "@/data/cards";
 import { getStudyLocale } from "@/features/cards/card-localization";
 import {
   buildQuizQuestion,
@@ -141,13 +140,13 @@ function buildFallbackBonusQuestion(
   language: LanguageCode,
   locale: LocaleCode,
   seed: string,
+  catalogCards: readonly VocabularyCard[],
   learnedCards: VocabularyCard[] = [],
-  catalogCards: readonly VocabularyCard[] = VOCABULARY_CARDS,
 ): BonusQuestion | null {
   if (kind === "matching") return buildMatchingBonusQuestion(cards, locale, seed, learnedCards);
-  if (kind === "sentence-order") return buildFallbackSentenceOrderQuestion(cards, seed, locale, catalogCards);
-  if (kind === "category-sort") return buildFallbackCategoryBonusQuestion(language, seed, cards, catalogCards);
-  return buildImposterBonusQuestion(language, seed, cards, catalogCards);
+  if (kind === "sentence-order") return buildFallbackSentenceOrderQuestion(cards, seed, catalogCards, locale);
+  if (kind === "category-sort") return buildFallbackCategoryBonusQuestion(language, seed, catalogCards, cards);
+  return buildImposterBonusQuestion(language, seed, catalogCards, cards);
 }
 
 function getCardMap(customCards: VocabularyCard[], catalogCards: readonly VocabularyCard[]) {
@@ -178,10 +177,10 @@ const QUIZ_POOL_PROGRESS_BATCH_SIZE = 2;
 
 export async function buildQuizPool(
   input: QuizPoolInput,
+  catalogCards: VocabularyCard[],
   shouldCancel: () => boolean = () => false,
   onProgress?: (update: QuizPoolProgressUpdate) => void,
   onDiagnostics?: (diagnostics: QuizPoolCandidateDiagnostics) => void,
-  workerCatalog?: VocabularyCard[],
   onPerformanceDiagnostics?: (diagnostics: QuizPoolPerformanceDiagnostics) => void,
 ): Promise<PreparedQuizPool> {
   const profilingEnabled = Boolean(onPerformanceDiagnostics);
@@ -208,7 +207,6 @@ export async function buildQuizPool(
     studyByCardId = {},
     reviewNow = Date.now(),
   } = input;
-  const catalogCards = workerCatalog ?? VOCABULARY_CARDS;
   const cardById = getCardMap(customCards, catalogCards);
   const inventoryById = new Map(cards.map((item) => [item.cardId, item]));
   const joined = cards.flatMap((inventory) => {
@@ -345,7 +343,7 @@ export async function buildQuizPool(
           break;
         }
         case "group": {
-          const question = buildGroupQuestion(card, createSeededRandom(`${seed}-group-${card.id}`), catalogCards);
+          const question = buildGroupQuestion(card, catalogCards, createSeededRandom(`${seed}-group-${card.id}`));
           built = question ? { card, inventoryCard, questionType: "group", question, character: getRandomCharacter(), willLearn } : null;
           break;
         }
@@ -369,7 +367,7 @@ export async function buildQuizPool(
       }
       if (!built) {
         const groupRandom = createSeededRandom(`${seed}-group-${card.id}`);
-        const question = shouldUseGroupQuestion(groupRandom) ? buildGroupQuestion(card, groupRandom, catalogCards) : null;
+        const question = shouldUseGroupQuestion(groupRandom) ? buildGroupQuestion(card, catalogCards, groupRandom) : null;
         if (question) built = { card, inventoryCard, questionType: "group", question, character: getRandomCharacter(), willLearn: false };
       }
       if (!built && shouldUseTrueFalseQuestion(inventoryCard, mode)) {
@@ -409,8 +407,8 @@ export async function buildQuizPool(
           language,
           locale,
           `${seed}-bonus-${candidateKind}-${index}`,
-          bonusLearnedCards,
           catalogCards,
+          bonusLearnedCards,
         );
         if (fallback) {
           selectedKind = candidateKind;

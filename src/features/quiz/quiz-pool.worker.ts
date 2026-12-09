@@ -247,6 +247,7 @@ workerScope.onmessage = async (event: MessageEvent<QuizPoolWorkerRequest>) => {
     let totalCandidateCount: number | null = null;
     await buildQuizPool(
       { ...request.input, key: "worker-result" },
+      VOCABULARY_CARDS,
       undefined,
       (update) => {
         totalCandidateCount = update.totalCandidateCount;
@@ -262,7 +263,6 @@ workerScope.onmessage = async (event: MessageEvent<QuizPoolWorkerRequest>) => {
           workerScope.postMessage({ id: 0, candidateDiagnostics: diagnostics });
         }
       },
-      VOCABULARY_CARDS,
       isQuizWorkerProfilingEnabled ? (diagnostics) => {
         poolStages = diagnostics;
         firstQuestionBuildMs = diagnostics.firstQuestionBuildMs;

@@ -1,12 +1,11 @@
 import { z } from "zod";
-import { VOCABULARY_CARDS } from "@/data/cards";
 import {
   CARD_GROUPS,
   CARD_GROUP_IMAGE_PATHS,
   getCardGroupForCard,
-  getCardsForGroup,
   type CardGroupIcon,
-} from "@/features/cards/card-groups";
+} from "@/features/cards/card-group-definitions";
+import { getCardsForGroup } from "@/features/cards/card-group-queries";
 import { getPrimaryCardTranslation, getStudyLocale } from "@/features/cards/card-localization";
 import type { LanguageCode, LocaleCode, Tier, VocabularyCard } from "@/types/domain";
 export { BONUS_QUESTION_POINTS, getBonusQuestionPoints } from "@/features/quiz/bonus-question-constants";
@@ -325,8 +324,8 @@ function normalizeMatchingValue(value: string) {
 export function buildFallbackSentenceOrderQuestion(
   cards: VocabularyCard[],
   seed: string,
+  catalogCards: readonly VocabularyCard[],
   uiLocale: LocaleCode = "en",
-  catalogCards: readonly VocabularyCard[] = VOCABULARY_CARDS,
 ): SentenceOrderBonusQuestion | null {
   const candidates = shuffle(cards).flatMap((card) =>
     card.examples
@@ -383,8 +382,8 @@ function getFallbackNativeExampleSentence(
 export function buildFallbackCategoryBonusQuestion(
   language: LanguageCode,
   seed: string,
+  catalogCards: readonly VocabularyCard[],
   preferredCards: VocabularyCard[] = [],
-  catalogCards: readonly VocabularyCard[] = VOCABULARY_CARDS,
 ): CategorySortBonusQuestion | null {
   const usedCardIds = new Set<string>();
   const categories: BonusCategory[] = [];
@@ -443,8 +442,8 @@ export function buildFallbackCategoryBonusQuestion(
 export function buildImposterBonusQuestion(
   language: LanguageCode,
   seed: string,
+  catalogCards: readonly VocabularyCard[],
   preferredCards: VocabularyCard[] = [],
-  catalogCards: readonly VocabularyCard[] = VOCABULARY_CARDS,
 ): ImposterBonusQuestion | null {
   const preferredIds = new Set(
     preferredCards.filter((card) => card.language === language).map((card) => card.id),

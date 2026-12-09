@@ -84,7 +84,11 @@ describe("bonus quiz questions", () => {
   });
 
   it("keeps fallback sentence questions local and validates GPT token order", () => {
-    const fallback = buildFallbackSentenceOrderQuestion(ENGLISH_CARDS.slice(0, 12), "session-sentence");
+    const fallback = buildFallbackSentenceOrderQuestion(
+      ENGLISH_CARDS.slice(0, 12),
+      "session-sentence",
+      VOCABULARY_CARDS,
+    );
     expect(fallback).not.toBeNull();
     expect(fallback?.nativeSentence).toBeTruthy();
 
@@ -165,8 +169,8 @@ describe("bonus quiz questions", () => {
   });
 
   it("creates three balanced local categories and an independent imposter question", () => {
-    const category = buildFallbackCategoryBonusQuestion("en", "session-categories");
-    const imposter = buildImposterBonusQuestion("en", "session-imposter");
+    const category = buildFallbackCategoryBonusQuestion("en", "session-categories", VOCABULARY_CARDS);
+    const imposter = buildImposterBonusQuestion("en", "session-imposter", VOCABULARY_CARDS);
 
     expect(category).not.toBeNull();
     expect(category?.categories).toHaveLength(2);
@@ -195,8 +199,8 @@ describe("bonus quiz questions", () => {
       const group = getCardGroupForCard(card);
       return group != null && getCardsForGroup(group.id, "en").length >= 3;
     })!;
-    const category = buildFallbackCategoryBonusQuestion("en", "owned-category", [ownedCard]);
-    const imposter = buildImposterBonusQuestion("en", "owned-imposter", [ownedCard]);
+    const category = buildFallbackCategoryBonusQuestion("en", "owned-category", VOCABULARY_CARDS, [ownedCard]);
+    const imposter = buildImposterBonusQuestion("en", "owned-imposter", VOCABULARY_CARDS, [ownedCard]);
 
     expect(category?.words.some((word) => word.cardId === ownedCard.id)).toBe(true);
     expect(imposter?.options.some((option) => option.cardId === ownedCard.id)).toBe(true);

@@ -2407,6 +2407,7 @@ export function QuizStation({
         selectedLanguage ?? item.card.language,
         locale,
         `${bonusSeed}-${candidateKind}`,
+        VOCABULARY_CARDS,
         bonusLearnedCards,
       );
       if (bonusQuestion) break;
@@ -5507,6 +5508,7 @@ function buildFallbackBonusQuestion(
   language: LanguageCode,
   locale: LocaleCode,
   seed: string,
+  catalogCards: readonly VocabularyCard[],
   learnedCards: VocabularyCard[] = [],
 ): BonusQuestion | null {
   if (kind === "matching") {
@@ -5514,14 +5516,14 @@ function buildFallbackBonusQuestion(
   }
 
   if (kind === "sentence-order") {
-    return buildFallbackSentenceOrderQuestion(cards, seed, locale);
+    return buildFallbackSentenceOrderQuestion(cards, seed, catalogCards, locale);
   }
 
   if (kind === "category-sort") {
-    return buildFallbackCategoryBonusQuestion(language, seed, cards);
+    return buildFallbackCategoryBonusQuestion(language, seed, catalogCards, cards);
   }
 
-  return buildImposterBonusQuestion(language, seed, cards);
+  return buildImposterBonusQuestion(language, seed, catalogCards, cards);
 }
 
 function isBonusQuizItem(item: QuizItem): item is BonusQuizItem {

@@ -26,9 +26,9 @@ function buildBonusTestQuestions(
   const languageCards = VOCABULARY_CARDS.filter((card) => card.language === TEST_LANGUAGE);
   const questions = [
     buildMatchingBonusQuestion(languageCards, locale, "bonus-test-matching"),
-    buildFallbackSentenceOrderQuestion(languageCards, "bonus-test-sentence", locale),
-    buildFallbackCategoryBonusQuestion(TEST_LANGUAGE, "bonus-test-category"),
-    buildImposterBonusQuestion(TEST_LANGUAGE, "bonus-test-imposter"),
+    buildFallbackSentenceOrderQuestion(languageCards, "bonus-test-sentence", VOCABULARY_CARDS, locale),
+    buildFallbackCategoryBonusQuestion(TEST_LANGUAGE, "bonus-test-category", VOCABULARY_CARDS),
+    buildImposterBonusQuestion(TEST_LANGUAGE, "bonus-test-imposter", VOCABULARY_CARDS),
   ];
 
   return questions.filter(

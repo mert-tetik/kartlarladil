@@ -1,8 +1,26 @@
 import { describe, expect, it } from "vitest";
 import { VOCABULARY_CARDS } from "@/data/cards";
-import { buildQuizPool, type QuizPoolPerformanceDiagnostics } from "@/features/quiz/quiz-pool-engine";
+import { buildQuizPool as buildQuizPoolUsingCatalog, type QuizPoolPerformanceDiagnostics, type QuizPoolInput } from "@/features/quiz/quiz-pool-engine";
 import { buildPreparedQuizDeck } from "@/features/quiz/quiz-pool-deck";
 import type { QuizPoolProgressUpdate } from "@/features/quiz/quiz-pool-types";
+
+function buildQuizPool(
+  input: QuizPoolInput,
+  shouldCancel: () => boolean = () => false,
+  onProgress?: (update: QuizPoolProgressUpdate) => void,
+  onDiagnostics?: Parameters<typeof buildQuizPoolUsingCatalog>[4],
+  catalogCards: typeof VOCABULARY_CARDS = VOCABULARY_CARDS,
+  onPerformanceDiagnostics?: (diagnostics: QuizPoolPerformanceDiagnostics) => void,
+) {
+  return buildQuizPoolUsingCatalog(
+    input,
+    catalogCards,
+    shouldCancel,
+    onProgress,
+    onDiagnostics,
+    onPerformanceDiagnostics,
+  );
+}
 
 describe("buildQuizPool", () => {
   it("prepares a serializable question pool from the supplied inventory snapshot", async () => {

@@ -1,11 +1,9 @@
-import { VOCABULARY_CARDS } from "@/data/cards";
 import {
   CARD_GROUPS,
-  getCardGroupForCard,
-  getCardsForGroup,
-  type CardGroupIcon,
   type CardGroupDefinition,
-} from "@/features/cards/card-groups";
+} from "@/features/cards/card-group-definitions";
+import { getCardGroupForCard, type CardGroupIcon } from "@/features/cards/card-group-definitions";
+import { getCardsForGroup } from "@/features/cards/card-group-queries";
 import type { LanguageCode, VocabularyCard } from "@/types/domain";
 
 export const GROUP_QUESTION_CHANCE = 0.3;
@@ -35,8 +33,8 @@ export function shouldUseGroupQuestion(random: Random = Math.random) {
 
 export function buildGroupQuestion(
   sourceCard: VocabularyCard,
+  catalogCards: readonly VocabularyCard[],
   random: Random = Math.random,
-  catalogCards: readonly VocabularyCard[] = VOCABULARY_CARDS,
 ): GroupQuestion | null {
   const sourceGroup = getCardGroupForCard(sourceCard);
   if (!sourceGroup || GROUP_QUESTION_EXCLUDED_GROUPS.has(sourceGroup.id)) return null;
@@ -79,9 +77,10 @@ export function buildGroupQuestion(
 
 export function createGroupQuestion(
   language: LanguageCode,
+  catalogCards: readonly VocabularyCard[],
   random: Random = Math.random,
 ): GroupQuestion | null {
-  const groupedCards = VOCABULARY_CARDS.filter(
+  const groupedCards = catalogCards.filter(
     (card) => {
       const group = getCardGroupForCard(card);
       return card.language === language && group && !GROUP_QUESTION_EXCLUDED_GROUPS.has(group.id);
@@ -93,7 +92,7 @@ export function createGroupQuestion(
   }
 
   const sourceCard = groupedCards[Math.min(groupedCards.length - 1, Math.floor(random() * groupedCards.length))];
-  return sourceCard ? buildGroupQuestion(sourceCard, random) : null;
+  return sourceCard ? buildGroupQuestion(sourceCard, catalogCards, random) : null;
 }
 
 function takeRandomDistinct<T>(items: readonly T[], count: number, random: Random): T[] {

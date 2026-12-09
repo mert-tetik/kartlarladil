@@ -232,8 +232,11 @@ async function buildOnMainThread(
   shouldCancel: () => boolean,
   onProgress: (update: QuizPoolProgressUpdate) => void,
 ) {
-  const { buildQuizPool } = await import("@/features/quiz/quiz-pool-engine");
-  return buildQuizPool(input, shouldCancel, onProgress);
+  const [{ buildQuizPool }, { VOCABULARY_CARDS }] = await Promise.all([
+    import("@/features/quiz/quiz-pool-engine"),
+    import("@/data/cards"),
+  ]);
+  return buildQuizPool(input, VOCABULARY_CARDS, shouldCancel, onProgress);
 }
 
 export function getCachedQuizPool(key: string) {

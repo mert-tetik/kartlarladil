@@ -12,7 +12,7 @@ describe("group quiz question", () => {
     );
     expect(source).toBeDefined();
 
-    const question = buildGroupQuestion(source!, () => 0.1);
+    const question = buildGroupQuestion(source!, VOCABULARY_CARDS, () => 0.1);
     expect(question).not.toBeNull();
     expect(question!.options).toHaveLength(6);
     expect(new Set(question!.options.map((option) => option.group.id)).size).toBe(6);

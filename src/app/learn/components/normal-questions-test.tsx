@@ -91,7 +91,7 @@ function buildNormalTestQuestions(locale: LocaleCode): NormalQuizItem[] {
     buildDefinitionQuizQuestion(card, VOCABULARY_CARDS, answerLocale),
   );
   const group = selectRandomQuestion(cards, usedCardIds, (card) =>
-    buildGroupQuestion(card),
+    buildGroupQuestion(card, VOCABULARY_CARDS),
   );
   const trueFalse = selectRandomQuestion(cards, usedCardIds, (card) =>
     buildTrueFalseQuizQuestion(card, VOCABULARY_CARDS, answerLocale),
