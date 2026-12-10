@@ -47,16 +47,23 @@ function summarizeIndexedDbChanges(beforeDatabases, afterDatabases) {
       const afterRows = afterDatabase?.stores?.[storeName] ?? [];
       const rowMap = (rows) => new Map(rows.map((row, index) => {
         const key = row?.key ?? row?.id ?? row?.card_source_key ?? row?.sourceKey ?? row?.profileId ?? `index:${index}`;
-        return [sha256(JSON.stringify(key)), sha256(JSON.stringify(row))];
+        return [sha256(JSON.stringify(key)), row];
       }));
       const beforeMap = rowMap(Array.isArray(beforeRows) ? beforeRows : []);
       const afterMap = rowMap(Array.isArray(afterRows) ? afterRows : []);
       let unchangedRows = 0;
       let changedRows = 0;
       let removedRows = 0;
-      for (const [key, valueDigest] of beforeMap) {
+      const changedFieldNames = new Set();
+      for (const [key, beforeRow] of beforeMap) {
         if (!afterMap.has(key)) removedRows += 1;
-        else if (afterMap.get(key) !== valueDigest) changedRows += 1;
+        else if (sha256(JSON.stringify(afterMap.get(key))) !== sha256(JSON.stringify(beforeRow))) {
+          changedRows += 1;
+          const afterRow = afterMap.get(key);
+          for (const field of new Set([...Object.keys(beforeRow ?? {}), ...Object.keys(afterRow ?? {})])) {
+            if (JSON.stringify(beforeRow?.[field]) !== JSON.stringify(afterRow?.[field])) changedFieldNames.add(field);
+          }
+        }
         else unchangedRows += 1;
       }
       let addedRows = 0;
@@ -68,6 +75,7 @@ function summarizeIndexedDbChanges(beforeDatabases, afterDatabases) {
         afterRows: afterMap.size,
         unchangedRows,
         changedRows,
+        changedFieldNames: [...changedFieldNames].sort(),
         removedRows,
         addedRows,
       };
@@ -431,6 +439,101 @@ async function cleanupTestData(page) {
 }
 
 async function main() {
+  if (process.argv.includes("--cookie-restart-probe")) {
+    const jsCookieName = "fd_migration_js_cookie_restart_probe";
+    const httpOnlyName = "fd_migration_http_cookie_restart_probe";
+    let browser = null;
+    let page = null;
+    const result = {
+      test: "android-webview-persistent-cookie-process-restart",
+      packageName,
+      jsCookiePresentBeforeRestart: false,
+      httpOnlyCookiePresentBeforeRestart: false,
+      jsCookiePersistentBeforeRestart: false,
+      httpOnlyCookiePersistentBeforeRestart: false,
+      jsCookiePresentAfterRestart: false,
+      httpOnlyCookiePresentAfterRestart: false,
+      cleanup: { attempted: false, jsCookieAbsent: false, httpOnlyCookieAbsent: false },
+      errors: [],
+    };
+    const cleanupSentinels = async (targetPage, targetBrowser) => {
+      if (targetPage) {
+        await targetPage.evaluate((name) => {
+          document.cookie = `${name}=; Path=/; Max-Age=0; Secure; SameSite=Lax`;
+        }, jsCookieName).catch(() => undefined);
+        await targetPage.context().clearCookies({ name: httpOnlyName }).catch(() => undefined);
+        const remaining = await targetPage.context().cookies(appOrigin).catch(() => []);
+        const jsAbsent = await targetPage.evaluate((name) => !document.cookie.split(";")
+          .some((part) => part.trim().startsWith(`${name}=`)), jsCookieName).catch(() => false);
+        result.cleanup = {
+          attempted: true,
+          jsCookieAbsent: jsAbsent,
+          httpOnlyCookieAbsent: !remaining.some((cookie) => cookie.name === httpOnlyName),
+        };
+      }
+      if (targetBrowser) await targetBrowser.close().catch(() => undefined);
+    };
+    try {
+      ({ browser, page } = await connectToAppPage());
+      await page.evaluate(({ name, value }) => {
+        document.cookie = `${name}=${value}; Path=/; Max-Age=3600; Secure; SameSite=Lax`;
+      }, { name: jsCookieName, value: runId });
+      await page.context().addCookies([{
+        name: httpOnlyName,
+        value: runId,
+        url: appOrigin,
+        httpOnly: true,
+        secure: true,
+        sameSite: "Lax",
+        expires: Math.floor(Date.now() / 1000) + 3600,
+      }]);
+      const before = await page.context().cookies(appOrigin);
+      result.jsCookiePresentBeforeRestart = await page.evaluate((name) => document.cookie.split(";")
+        .some((part) => part.trim().startsWith(`${name}=`)), jsCookieName);
+      result.httpOnlyCookiePresentBeforeRestart = before.some((cookie) => cookie.name === httpOnlyName
+        && cookie.httpOnly);
+      result.jsCookiePersistentBeforeRestart = before.some((cookie) => cookie.name === jsCookieName
+        && cookie.expires > 0);
+      result.httpOnlyCookiePersistentBeforeRestart = before.some((cookie) => cookie.name === httpOnlyName
+        && cookie.expires > 0);
+      result.beforeRestartFlushWaitMs = 5_000;
+      await new Promise((resolve) => setTimeout(resolve, result.beforeRestartFlushWaitMs));
+      const browserBeforeRestart = browser;
+      adb(["shell", "am", "force-stop", packageName]);
+      browser = null;
+      page = null;
+      await new Promise((resolve) => setTimeout(resolve, 750));
+      await browserBeforeRestart.close().catch(() => undefined);
+      lastForwardedPid = null;
+      adb(["shell", "am", "start", "-n", `${packageName}/.LauncherActivity`, "--ez", "vite-poc-enable-cdp", "true"]);
+      ({ browser, page } = await connectToAppPage());
+      await page.waitForFunction(() => (window.__foxiesDeckVitePocMilestones ?? [])
+        .some(({ name }) => name === "screen_interactive"), undefined, { timeout: 30_000 });
+      const after = await page.context().cookies(appOrigin);
+      result.jsCookiePresentAfterRestart = await page.evaluate((name) => document.cookie.split(";")
+        .some((part) => part.trim().startsWith(`${name}=`)), jsCookieName);
+      result.httpOnlyCookiePresentAfterRestart = after.some((cookie) => cookie.name === httpOnlyName
+        && cookie.httpOnly);
+    } catch (error) {
+      result.errors.push(error instanceof Error ? error.message : String(error));
+    } finally {
+      if (!browser || !page) {
+        try {
+          ({ browser, page } = await connectToAppPage(15_000));
+        } catch {
+          // Preserve the probe error; cleanup will be reported as unavailable.
+        }
+      }
+      await cleanupSentinels(page, browser);
+      browser = null;
+      page = null;
+    }
+    console.log(JSON.stringify(result, null, 2));
+    if (result.errors.length || !result.cleanup.jsCookieAbsent || !result.cleanup.httpOnlyCookieAbsent) {
+      throw new Error("Cookie restart probe did not complete cleanly; inspect the emitted synthetic-only report.");
+    }
+    return;
+  }
   if (process.argv.includes("--cookie-probe")) {
     const { browser, page } = await connectToAppPage();
     const jsCookieName = "fd_migration_js_cookie_probe";
@@ -488,6 +591,11 @@ async function main() {
         databaseNames: (typeof indexedDB.databases === "function" ? await indexedDB.databases() : [])
           .map((database) => database.name),
         localStorageKeyCount: localStorage.length,
+      }));
+      state.browserCookieMetadata = (await page.context().cookies(appOrigin)).map(({
+        name, domain, path: cookiePath, httpOnly, secure, sameSite, expires,
+      }) => ({
+        name, domain, path: cookiePath, httpOnly, secure, sameSite, persistent: expires > 0,
       }));
       console.log(JSON.stringify(state, null, 2));
     } finally {
@@ -724,6 +832,9 @@ async function main() {
       databases: originalStorage.indexedDb.length,
       offlineDatabasePresent: originalStorage.indexedDb.some((database) => database.name === databaseName),
     };
+    report.preUpgradeBrowserCookieMetadata = before.browserCookies.map(({ name, domain, path: cookiePath, httpOnly, secure, sameSite, persistent }) => ({
+      name, domain, path: cookiePath, httpOnly, secure, sameSite, persistent,
+    }));
 
     const seedResult = await seedQaStorageAndRootWorker(page);
     report.prepared = true;
@@ -787,6 +898,14 @@ async function main() {
     const afterLocalEntryDigests = Object.fromEntries(Object.entries(storageAfterUpgrade.localEntries)
       .map(([key, value]) => [key, sha256(String(value))]));
     const afterBrowserCookies = new Map(storageAfterUpgrade.browserCookies.map((cookie) => [cookieIdentity(cookie), cookie.valueDigest]));
+    const afterLocalKeyNames = Object.keys(storageAfterUpgrade.localEntries).sort();
+    const beforeLocalKeyNames = originalStorage.localKeyNames;
+    const localStorageChangedKeys = beforeLocalKeyNames.filter((key) => (
+      afterLocalEntryDigests[key] !== undefined
+      && afterLocalEntryDigests[key] !== originalStorage.localEntryDigests[key]
+    ));
+    const localStorageRemovedKeys = beforeLocalKeyNames.filter((key) => !(key in storageAfterUpgrade.localEntries));
+    const localStorageAddedKeys = afterLocalKeyNames.filter((key) => !beforeLocalKeyNames.includes(key));
     const afterIndexedDb = storageAfterUpgrade.indexedDb.map((database) => ({
       name: database.name,
       version: database.version,
@@ -814,10 +933,15 @@ async function main() {
       syntheticHttpOnlyCookie: observed.httpOnlyCookieSentinelPresent,
       offlineDatabase: observed.databaseStillExists,
       syntheticIndexedDbDraft: observed.indexedDbSentinelPresent,
-      preUpgradeLocalKeysStillPresent: originalStorage.localKeyNames.every((key) => observed.localStorageKeyNames.includes(key)),
+      preUpgradeLocalKeysStillPresent: localStorageRemovedKeys.length === 0,
       preUpgradeLocalEntriesUnchanged: originalStorage.localKeyNames.every((key) => (
         afterLocalEntryDigests[key] === originalStorage.localEntryDigests[key]
       )),
+      localStorageKeyDiff: {
+        removed: localStorageRemovedKeys,
+        changed: localStorageChangedKeys,
+        added: localStorageAddedKeys,
+      },
       preUpgradeCookiesUnchanged: originalStorage.cookieDigests.every((digest) => storageAfterUpgrade.cookies
         .filter((cookie) => !cookie.startsWith(`${cookieSentinelName}=`))
         .map(sha256)
@@ -825,6 +949,9 @@ async function main() {
       preUpgradeBrowserCookiesUnchanged: originalStorage.browserCookies.every((cookie) => (
         afterBrowserCookies.get(cookie.identity) === cookie.valueDigest
       )),
+      postUpgradeBrowserCookieMetadata: storageAfterUpgrade.browserCookies.map(({ name, domain, path: cookiePath, httpOnly, secure, sameSite, persistent }) => ({
+        name, domain, path: cookiePath, httpOnly, secure, sameSite, persistent,
+      })),
       preUpgradeIndexedDbRowsUnchanged: existingIndexedDbUnchanged,
       indexedDbStoreDiffs: summarizeIndexedDbChanges(before.indexedDb, storageAfterUpgrade.indexedDb),
     };
