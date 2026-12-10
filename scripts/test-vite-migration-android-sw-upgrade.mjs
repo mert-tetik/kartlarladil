@@ -371,7 +371,8 @@ async function inspectPage(page) {
       expectedViteChunkLoaded: scripts.some((src) => new URL(src, location.href).pathname.endsWith(expectedChunk)),
       viteScripts: scripts.map((src) => new URL(src, location.href).pathname).filter((pathname) => pathname.includes("/_vite-poc/assets/")),
       nativeLandingReady: window.__foxiesDeckNativeLandingReady === true,
-      screenInteractive: window.__foxiesDeckVitePocMilestones?.some(({ name }) => name === "react_interactive") === true,
+      reactInteractive: window.__foxiesDeckVitePocMilestones?.some(({ name }) => name === "react_interactive") === true,
+      screenInteractive: window.__foxiesDeckVitePocMilestones?.some(({ name }) => name === "screen_interactive") === true,
       landingMilestones: window.__foxiesDeckVitePocMilestones ?? [],
       workerRegistrations: registrations.map((registration) => ({
         scope: registration.scope,
@@ -412,12 +413,14 @@ async function waitForInteractiveVitePage(report) {
         const milestones = window.__foxiesDeckVitePocMilestones ?? [];
         const hasExpectedBundle = Array.from(document.scripts, (script) => script.src)
           .some((src) => src && new URL(src, location.href).pathname.endsWith(chunkName));
-        const interactive = milestones.some(({ name }) => name === "react_interactive");
+        const reactInteractive = milestones.some(({ name }) => name === "react_interactive");
+        const screenInteractive = milestones.some(({ name }) => name === "screen_interactive");
         return location.pathname.startsWith("/_vite-poc/")
           && !location.pathname.includes("__native_preflight__")
           && hasExpectedBundle
           && Boolean(document.querySelector("#root")?.childNodes.length)
-          && interactive;
+          && reactInteractive
+          && screenInteractive;
       }, expectedChunk, { timeout: Math.max(1, Math.min(recoveryReadinessGraceMs, readinessDeadline - Date.now())) })
         .catch((error) => { readinessWaitError = error instanceof Error ? error.message : String(error); });
       const observed = await inspectPage(attached.page).catch(() => null);
@@ -429,6 +432,7 @@ async function waitForInteractiveVitePage(report) {
           staleWorkerBody: observed.staleWorkerBody,
           viteRootMounted: observed.viteRootMounted,
           expectedViteChunkLoaded: observed.expectedViteChunkLoaded,
+          reactInteractive: observed.reactInteractive,
           screenInteractive: observed.screenInteractive,
           workerRegistrations: observed.workerRegistrations,
           landingMilestones: observed.landingMilestones.map(({ name, documentElapsedMs, javascriptElapsedMs }) => ({
@@ -440,7 +444,7 @@ async function waitForInteractiveVitePage(report) {
         readinessWaitError,
       };
       report.recoveryAttemptDiagnostics.push(attempt);
-      if (observed?.viteRootMounted && observed.expectedViteChunkLoaded && observed.screenInteractive
+      if (observed?.viteRootMounted && observed.expectedViteChunkLoaded && observed.reactInteractive && observed.screenInteractive
         && !observed.staleWorkerBody) {
         report.recoveryTarget = {
           url: observed.url,
