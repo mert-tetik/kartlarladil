@@ -2799,6 +2799,7 @@ try {
     let claimedStateVisible = false;
     let rewardFlightMounted = false;
     let chestRewardVisible = false;
+    let rewardScreenshotCaptured = null;
     let displayedChestPoints = null;
     let displayedBlueGemReward = null;
     let rewardOverlayCompleted = false;
@@ -2819,6 +2820,12 @@ try {
             overlayPresent: Boolean(overlay),
             overlayState: overlay?.getAttribute("data-state") ?? null,
             chestPresent: Boolean(chest),
+            rewardSourcesPresent: Boolean(chest?.querySelector("[data-chest-reward-sources]")),
+            rewardPointsText: chest?.querySelector("[data-chest-reward-points]")?.textContent?.trim() ?? null,
+            rewardGems: Array.from(chest?.querySelectorAll("[data-chest-reward-gem]") ?? [], (element) => ({
+              type: element.getAttribute("data-chest-reward-gem"),
+              amount: element.getAttribute("aria-label"),
+            })),
           };
           const signature = JSON.stringify(state);
           if (signature !== previous) window.__foxiesDeckMissionRewardOverlayTrace.push(state);
@@ -2856,8 +2863,22 @@ try {
         chestRewardVisible = await page.locator("[data-chest-reward-sources]")
           .waitFor({ state: "visible", timeout: 15_000 }).then(() => true).catch(() => false);
         if (chestRewardVisible) {
-          displayedChestPoints = (await page.locator("[data-chest-reward-points]").textContent())?.trim() ?? null;
-          displayedBlueGemReward = (await page.locator('[data-chest-reward-gem="blue"]').textContent())?.trim() ?? null;
+          const rewardScreenshotPath = process.env.FOXIESDECK_ANDROID_REWARD_SCREENSHOT;
+          if (rewardScreenshotPath) {
+            const resolvedRewardScreenshotPath = path.resolve(rewardScreenshotPath);
+            await fs.mkdir(path.dirname(resolvedRewardScreenshotPath), { recursive: true });
+            rewardScreenshotCaptured = await page.screenshot({
+              path: resolvedRewardScreenshotPath,
+              fullPage: false,
+              timeout: 15_000,
+            }).then(() => true).catch(() => false);
+          }
+          displayedChestPoints = await page.locator("[data-chest-reward-points]").textContent()
+            .then((text) => text?.trim() ?? null)
+            .catch(() => null);
+          displayedBlueGemReward = await page.locator('[data-chest-reward-gem="blue"]').textContent()
+            .then((text) => text?.trim() ?? null)
+            .catch(() => null);
         }
         rewardOverlayCompleted = await page.waitForFunction(() => (
           document.querySelector("[data-mission-reward-overlay]") === null
@@ -2906,6 +2927,7 @@ try {
       claimedStateVisible,
       rewardFlightMounted,
       chestRewardVisible,
+      rewardScreenshotCaptured,
       displayedChestPoints,
       displayedBlueGemReward,
       rewardOverlayCompleted,
@@ -8524,7 +8546,7 @@ try {
     pageCount: testContext?.pages().length ?? null,
     browserConnected: browser?.isConnected() ?? null,
   };
-  const failureDiagnostics = await testPage?.evaluate(() => {
+  const failureDiagnostics = await testPage?.evaluate((requestedSurfaceTest) => {
     const profileCaches = Object.keys(localStorage)
       .filter((key) => key.startsWith("foxiesdeck:auth-profile:v1:"))
       .map((key) => {
@@ -8680,7 +8702,7 @@ try {
         .sort((left, right) => (left.throughputMbps ?? Infinity) - (right.throughputMbps ?? Infinity))
         .slice(0, 40),
     };
-  }).catch((diagnosticError) => ({
+  }, requestedSurfaceTest).catch((diagnosticError) => ({
     diagnosticCaptureError: diagnosticError instanceof Error ? diagnosticError.message : String(diagnosticError),
   }));
   if (failureDiagnostics) {
