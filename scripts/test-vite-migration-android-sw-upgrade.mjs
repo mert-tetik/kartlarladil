@@ -1022,13 +1022,37 @@ async function main() {
     report.staleRootWorkerReproduced = report.staleWorkerBeforeUpgrade.bodyMarker
       && report.staleWorkerBeforeUpgrade.controllerScriptPath === workerPath;
     report.preUpgradeStaleNavigationObserved = report.staleWorkerBeforeUpgrade.bodyMarker;
-    if (browser) await browser.close();
-    browser = null;
-
     report.preUpgradeBackgroundWaitMs = 1_000;
     adb(["shell", "input", "keyevent", "KEYCODE_HOME"]);
     await new Promise((resolve) => setTimeout(resolve, report.preUpgradeBackgroundWaitMs));
+    let topResumedActivity = adb(["shell", "dumpsys", "activity", "activities"])
+      .split(/\r?\n/u)
+      .map((line) => line.trim())
+      .find((line) => /(?:topResumedActivity=|ResumedActivity:)/u.test(line)) ?? null;
+    if (topResumedActivity?.includes(packageName)) {
+      // Some emulator launcher states do not process the injected HOME key.
+      // Explicitly bring the system Home activity forward and verify that the
+      // app actually receives onPause before its WebView process is stopped.
+      adb(["shell", "am", "start", "-a", "android.intent.action.MAIN", "-c", "android.intent.category.HOME"]);
+      await new Promise((resolve) => setTimeout(resolve, 1_000));
+      topResumedActivity = adb(["shell", "dumpsys", "activity", "activities"])
+        .split(/\r?\n/u)
+        .map((line) => line.trim())
+        .find((line) => /(?:topResumedActivity=|ResumedActivity:)/u.test(line)) ?? null;
+    }
+    report.preUpgradeTopResumedActivity = topResumedActivity;
+    report.preUpgradeAppWasBackgrounded = !topResumedActivity?.includes(packageName);
+    if (!report.preUpgradeAppWasBackgrounded) {
+      throw new Error(`Could not background the isolated app before force-stop; top resumed activity: ${topResumedActivity ?? "unknown"}`);
+    }
+    const previousBrowser = browser;
+    browser = null;
+    page = null;
     adb(["shell", "am", "force-stop", packageName]);
+    // Disconnect CDP only after Android has backgrounded and stopped the app.
+    // Closing a Playwright CDP browser while its WebView is still active can
+    // discard cookie state in the test harness and create a false upgrade loss.
+    if (previousBrowser) await previousBrowser.close().catch(() => undefined);
     lastForwardedPid = null;
     const installResult = adb(["install", "-r", apk]);
     report.installResult = installResult;
