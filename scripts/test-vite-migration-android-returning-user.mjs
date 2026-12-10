@@ -3116,9 +3116,12 @@ try {
       && await page.locator('form input[readonly][disabled]').count() === 1;
     let displayNameTouchPoint = null;
     let displayNamePointerTrace = [];
+    let displayNameInputHitTest = null;
+    let displayNameFocusDiagnostics = null;
     let displayNameFocused = false;
     let androidKeyboardShown = false;
-    const updatedDisplayName = "FoxyQAProfileUpdate";
+    const updatedDisplayName = "foxyaqaprofileupdate";
+    let displayNameSelectionVerified = false;
     let displayNameEntryVerified = false;
     let observedDisplayName = null;
     let keyboardBackKeptSettings = false;
@@ -3137,11 +3140,38 @@ try {
       await displayNameInput.scrollIntoViewIfNeeded();
       const displayNameBox = await displayNameInput.boundingBox();
       if (!displayNameBox) throw new Error("Account display-name field has no visible Android touch bounds.");
-      await displayNameInput.evaluate((element) => {
+      displayNameInputHitTest = await displayNameInput.evaluate((element) => {
         window.__foxiesDeckAccountSettingsInputTrace = [];
+        window.__foxiesDeckAccountSettingsFocusTrace = [];
         for (const type of ["pointerdown", "pointerup", "click"]) {
           element.addEventListener(type, () => window.__foxiesDeckAccountSettingsInputTrace.push(type), { capture: true });
         }
+        for (const type of ["focus", "blur", "focusin", "focusout"]) {
+          document.addEventListener(type, (event) => {
+            if (event.target !== element) return;
+            window.__foxiesDeckAccountSettingsFocusTrace.push({
+              type,
+              trusted: event.isTrusted,
+              defaultPrevented: event.defaultPrevented,
+            });
+          }, { capture: true });
+        }
+        const rect = element.getBoundingClientRect();
+        const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+        const style = getComputedStyle(element);
+        return {
+          type: element.type,
+          disabled: element.disabled,
+          readOnly: element.readOnly,
+          rect: rect.toJSON(),
+          pointerEvents: style.pointerEvents,
+          visibility: style.visibility,
+          opacity: style.opacity,
+          centerHitTag: hit?.tagName ?? null,
+          centerHitId: hit instanceof HTMLElement ? hit.id : null,
+          centerHitsInput: hit === element,
+          focusedBeforeTouch: document.activeElement === element,
+        };
       });
       displayNameTouchPoint = await dispatchAndroidTouchTap(
         page,
@@ -3150,6 +3180,12 @@ try {
       );
       displayNameFocused = await page.waitForFunction(() => document.activeElement?.matches('form input[name="displayName"]'),
         undefined, { timeout: 5_000 }).then(() => true).catch(() => false);
+      displayNameFocusDiagnostics = await displayNameInput.evaluate((element) => ({
+        focusedAfterTouch: document.activeElement === element,
+        activeElementTag: document.activeElement?.tagName ?? null,
+        activeElementName: document.activeElement instanceof HTMLInputElement ? document.activeElement.name : null,
+        focusTrace: window.__foxiesDeckAccountSettingsFocusTrace ?? [],
+      })).catch(() => null);
       if (displayNameFocused) {
         const serial = process.env.FOXIESDECK_ANDROID_DEVICE_SERIAL ?? "emulator-5554";
         const imeDeadline = Date.now() + 8_000;
@@ -3167,15 +3203,36 @@ try {
         }
         if (androidKeyboardShown) {
           // Replace the synthetic name with Android key events rather than
-          // assigning a value through the browser automation API.
-          execFileSync("adb", ["-s", serial, "shell", "input", "keyevent", "123", ...Array(32).fill("67")], {
+          // assigning a value through the browser automation API. Use the
+          // platform key-combination command to select all, then pace each
+          // typed character against the resulting DOM value.
+          execFileSync("adb", ["-s", serial, "shell", "input", "keycombination", "113", "29"], {
             windowsHide: true,
             stdio: "pipe",
           });
-          execFileSync("adb", ["-s", serial, "shell", "input", "text", updatedDisplayName], { windowsHide: true, stdio: "pipe" });
-          displayNameEntryVerified = await page.waitForFunction((expected) => (
-            document.querySelector('form input[name="displayName"]')?.value === expected
-          ), updatedDisplayName, { timeout: 8_000 }).then(() => true).catch(() => false);
+          displayNameSelectionVerified = await page.waitForFunction(() => {
+            const input = document.querySelector('form input[name="displayName"]');
+            return input instanceof HTMLInputElement && input.value.length > 0
+              && input.selectionStart === 0 && input.selectionEnd === input.value.length;
+          }, undefined, { timeout: 2_000 }).then(() => true).catch(() => false);
+          let typedPrefix = "";
+          if (displayNameSelectionVerified) {
+            for (const character of updatedDisplayName) {
+              execFileSync("adb", ["-s", serial, "shell", "input", "text", character], {
+                windowsHide: true,
+                stdio: "pipe",
+              });
+              typedPrefix += character;
+              const prefixAccepted = await page.waitForFunction((expected) => (
+                document.querySelector('form input[name="displayName"]')?.value === expected
+              ), typedPrefix, { timeout: 2_000 }).then(() => true).catch(() => false);
+              if (!prefixAccepted) break;
+            }
+          }
+          displayNameEntryVerified = displayNameSelectionVerified && typedPrefix === updatedDisplayName
+            && await page.waitForFunction((expected) => (
+              document.querySelector('form input[name="displayName"]')?.value === expected
+            ), updatedDisplayName, { timeout: 2_000 }).then(() => true).catch(() => false);
           observedDisplayName = await displayNameInput.inputValue().catch(() => null);
         }
       }
@@ -3312,9 +3369,12 @@ try {
       emailFieldReadOnly,
       displayNameTouchPoint,
       displayNamePointerTrace,
+      displayNameInputHitTest,
+      displayNameFocusDiagnostics,
       displayNameFocused,
       androidKeyboardShown,
       updatedDisplayName,
+      displayNameSelectionVerified,
       displayNameEntryVerified,
       observedDisplayName,
       keyboardBackKeptSettings,
