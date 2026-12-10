@@ -294,7 +294,7 @@ describe("LearnQuizShell", () => {
     expect(screen.getByTestId("quiz-station")).toBeInTheDocument();
   });
 
-  it("rechecks usable inventory when the deferred vocabulary catalog registers", async () => {
+  it("keeps quiz setup available while the full vocabulary catalog is deferred", async () => {
     registerVocabularyCatalog([]);
     useInventoryStore.setState({
       cards: [createInventoryCard(germanCard.id)],
@@ -315,6 +315,9 @@ describe("LearnQuizShell", () => {
         />
       </LocaleProvider>,
     );
+
+    expect(screen.getByTestId("quiz-station")).toBeInTheDocument();
+    expect(routerReplaceMock).not.toHaveBeenCalled();
 
     act(() => registerVocabularyCatalog(VOCABULARY_CARDS));
     fireEvent.click(await screen.findByRole("button", { name: "Enter quiz count" }));

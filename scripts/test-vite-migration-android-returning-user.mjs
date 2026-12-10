@@ -1466,12 +1466,22 @@ try {
     secure: new URL(appOrigin).protocol === "https:",
     sameSite: "Lax",
   }]);
-  const seedSyntheticStorage = ({ cacheKey, cacheValue, seedGameProgress, seedLearnedReviewIntro, seedCardDrawFilters }) => {
+  const seedSyntheticStorage = ({ cacheKey, cacheValue, seedGameProgress, seedLearnedReviewIntro, seedCardDrawFilters, seedQuizInventory, quizInventory, quizOwnerUserId }) => {
     localStorage.setItem(cacheKey, cacheValue);
     localStorage.setItem("foxiesdeck:locale", "en");
     // The emulator may retain a guest's previous landing-language selection.
     // This synthetic profile owns a German card, so align the test selection.
     localStorage.setItem("foxiesdeck:landing-card-language", "de");
+    if (seedQuizInventory) {
+      localStorage.setItem("foxiesdeck:v3", JSON.stringify({
+        state: {
+          cards: quizInventory,
+          attempts: [],
+          ownerUserId: quizOwnerUserId,
+        },
+        version: 0,
+      }));
+    }
     if (seedLearnedReviewIntro) {
       localStorage.setItem("foxiesdeck:local-card-study:v1", JSON.stringify({
         state: { cards: {}, learnedReviewIntroSeen: false },
@@ -1502,6 +1512,9 @@ try {
     seedGameProgress: ["word-challenge-complete-level-touch", "memory-game-complete-level-touch", "word-match-incorrect-pair-touch", "word-match-complete-level-touch"].includes(requestedSurfaceTest),
     seedLearnedReviewIntro: requestedSurfaceTest === "learned-review-intro-touch",
     seedCardDrawFilters: requestedSurfaceTest === "free-card-limit-touch",
+    seedQuizInventory: requestedSurfaceTest === "quiz-worker-timing" || requestedSurfaceTest === "quiz-first-answer-touch",
+    quizInventory: syntheticInventory,
+    quizOwnerUserId: userId,
   };
   if (launchIsolatedBrowser) await page.addInitScript(seedSyntheticStorage, syntheticStorage);
   else await page.evaluate(seedSyntheticStorage, syntheticStorage);

@@ -8,11 +8,10 @@ import { useRouter } from "next/navigation";
 import { PageHeader } from "@/components/page-header";
 import { RouteLoadingState } from "@/components/route-loading-state";
 import { NoCardsEmptyState } from "@/features/inventory/components/no-cards-empty-state";
-import { filterInventoryCards } from "@/features/inventory/inventory-selectors";
+import { filterInventoryCardMetadata } from "@/features/inventory/inventory-selectors";
 import { useInventoryStore } from "@/features/inventory/inventory-store";
 import { useQuizInventoryCards } from "@/features/quiz/use-quiz-inventory-cards";
 import { recordQuizRouteDiagnostic } from "@/features/quiz/quiz-route-diagnostics";
-import { useVocabularyCatalogVersion } from "@/features/cards/use-vocabulary-catalog";
 import { isInventorySnapshotSafeForSession } from "@/features/inventory/inventory-session-cache";
 import type { NormalQuizItem, QuizPhase } from "@/features/quiz/components/quiz-station";
 import { cn } from "@/lib/utils";
@@ -164,7 +163,6 @@ export function LearnQuizShell({
   const hydrated = useInventoryStore((state) => state.hydrated);
   const cloudLoading = useInventoryStore((state) => state.cloudLoading);
   const ownerUserId = useInventoryStore((state) => state.ownerUserId);
-  const vocabularyCatalogVersion = useVocabularyCatalogVersion();
   const router = useRouter();
   const authSession = useOptionalAuthSession();
   const { entitlements, isLoading: subscriptionLoading } = useSubscription();
@@ -194,10 +192,14 @@ export function LearnQuizShell({
     && !learnedReviewEntitlementsPending
     && !hasLearnedReviewAccess;
 
+  // The full vocabulary catalog is intentionally loaded by the quiz worker,
+  // not by the landing/authenticated shell. Use stable inventory-key metadata
+  // for setup availability so a valid returning user's cards are not mistaken
+  // for an empty deck before the worker resolves their full card content.
   const availablePracticeCards = useMemo(() => ({
-    active: filterInventoryCards({ cards, status: "active" }).filter(({ card }) => card.language !== locale),
-    learned: filterInventoryCards({ cards, status: "learned" }).filter(({ card }) => card.language !== locale),
-  }), [cards, locale, vocabularyCatalogVersion]);
+    active: filterInventoryCardMetadata({ cards, status: "active" }).filter(({ language }) => language !== locale),
+    learned: filterInventoryCardMetadata({ cards, status: "learned" }).filter(({ language }) => language !== locale),
+  }), [cards, locale]);
 
   const hasUsableCardsForMode = useCallback(
     (mode: PracticeMode) => availablePracticeCards[mode].length > 0,
@@ -291,6 +293,11 @@ export function LearnQuizShell({
     continuationMotivationTest,
     quizLeaderboardTest,
     phase,
+    authSession?.user?.id,
+    availablePracticeCards.active.length,
+    availablePracticeCards.learned.length,
+    cards.length,
+    locale,
     ownerUserId,
     redirectToLanding,
     selectedMode,
