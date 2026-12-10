@@ -99,8 +99,10 @@
   }
 
   const requestLog = [];
+  const profilePreferenceRequestLog = [];
   window.__FOXIESDECK_QA_ISOLATED__ = true;
   window.__FOXIESDECK_QA_NETWORK_LOG__ = requestLog;
+  window.__FOXIESDECK_QA_PROFILE_PREFERENCE_REQUESTS__ = profilePreferenceRequestLog;
 
   const jsonResponse = (body, status = 200) => new Response(JSON.stringify(body), {
     status,
@@ -108,7 +110,7 @@
   });
   const emptyResponse = () => new Response(null, { status: 204, headers: { "cache-control": "no-store" } });
 
-  function mockApi(url, method) {
+  function mockApi(url, method, requestBody) {
     if (method === "OPTIONS") return emptyResponse();
     if (url.pathname.includes("/analytics/") || url.pathname.endsWith("/analytics/events")) return emptyResponse();
     if (url.pathname.endsWith("/bootstrap")) {
@@ -117,7 +119,11 @@
     if (url.pathname.endsWith("/inventory")) {
       return jsonResponse({ status: "success", message: "", data: { cards: [], attempts: [] } });
     }
-    if (url.pathname === "/api/leaderboard") {
+    if (
+      url.pathname === "/api/leaderboard"
+      || url.pathname === "/api/mobile/v1/leaderboard"
+      || url.pathname === "/api/mobile/v1/native/leaderboard"
+    ) {
       const requestedMode = url.searchParams.get("mode");
       const mode = requestedMode === "streaks" || requestedMode === "medals" ? requestedMode : "points";
       return jsonResponse({
@@ -137,6 +143,24 @@
         entries: [],
         canViewLeaderboard: false,
       });
+    }
+    if (url.pathname === "/api/mobile/v1/profile" && method === "POST") {
+      const validField = ["preferred_language_code", "preferred_ui_locale", "theme"].includes(requestBody?.field);
+      const validValue = typeof requestBody?.value === "string" && requestBody.value.length > 0;
+      if (!validField || !validValue) {
+        return jsonResponse({ status: "error", errorCode: "invalid_request" }, 400);
+      }
+      if (requestBody.field === "preferred_language_code") {
+        profile.preferredLanguageCode = requestBody.value;
+        profileRow.preferred_language_code = requestBody.value;
+      } else if (requestBody.field === "preferred_ui_locale") {
+        profile.preferredUiLocale = requestBody.value;
+        profileRow.preferred_ui_locale = requestBody.value;
+      } else if (requestBody.field === "theme") {
+        profile.theme = requestBody.value;
+        profileRow.theme = requestBody.value;
+      }
+      return jsonResponse({ status: "success" });
     }
     if (/\/(?:missions|leaderboard|daily-streak|subscriptions|purchase|restore)(?:\/|$)/u.test(url.pathname)) {
       return jsonResponse({ status: "success", message: "", data: [] });
@@ -164,12 +188,19 @@
   window.fetch = async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : String(input), location.href);
     const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
+    let requestBody = null;
+    if (method === "POST" && url.pathname === "/api/mobile/v1/profile") {
+      try {
+        if (typeof init?.body === "string") requestBody = JSON.parse(init.body);
+        else if (input instanceof Request) requestBody = await input.clone().json();
+      } catch {}
+    }
     let response;
     let service;
 
     if (url.origin === location.origin && url.pathname.startsWith("/api/")) {
       service = "mock-mobile-api";
-      response = mockApi(url, method);
+      response = mockApi(url, method, requestBody);
     } else if (url.hostname === supabaseHost) {
       service = "mock-supabase";
       response = mockSupabase(url, method);
@@ -178,7 +209,18 @@
       response = jsonResponse({ error: "qa_network_blocked" }, 451);
     }
 
-    requestLog.push({ service, method, path: url.pathname, status: response.status });
+    requestLog.push({
+      service,
+      method,
+      path: url.pathname,
+      status: response.status,
+      ...(url.pathname === "/api/mobile/v1/profile" && method === "POST"
+        ? { field: requestBody?.field ?? null, value: requestBody?.value ?? null }
+        : {}),
+    });
+    if (url.pathname === "/api/mobile/v1/profile" && method === "POST") {
+      profilePreferenceRequestLog.push({ field: requestBody?.field ?? null, value: requestBody?.value ?? null, status: response.status });
+    }
     return response;
   };
 

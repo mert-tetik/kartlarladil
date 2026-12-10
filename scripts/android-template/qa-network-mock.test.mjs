@@ -55,6 +55,27 @@ test("isolated QA mock serves only synthetic app/Supabase data and blocks extern
   assert.equal(leaderboard.mode, "streaks");
   assert.equal(leaderboard.viewer.streakPosition, 1);
 
+  const versionedLeaderboard = await window.fetch("https://www.foxiesdeck.com/api/mobile/v1/leaderboard?mode=points");
+  const versionedPayload = await versionedLeaderboard.json();
+  assert.equal(versionedPayload.mode, "points");
+  assert.equal(versionedPayload.viewer.userId, "00000000-0000-4000-8000-000000000033");
+
+  const nativeLeaderboard = await window.fetch("https://www.foxiesdeck.com/api/mobile/v1/native/leaderboard?mode=medals");
+  const nativePayload = await nativeLeaderboard.json();
+  assert.equal(nativePayload.mode, "medals");
+  assert.equal(nativePayload.viewer.medalsPosition, 1);
+
+  const profilePreferenceResponse = await window.fetch("https://www.foxiesdeck.com/api/mobile/v1/profile", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ field: "preferred_language_code", value: "fr" }),
+  });
+  assert.equal(profilePreferenceResponse.status, 200);
+  const loggedPreference = window.__FOXIESDECK_QA_PROFILE_PREFERENCE_REQUESTS__[0];
+  assert.equal(loggedPreference.field, "preferred_language_code");
+  assert.equal(loggedPreference.value, "fr");
+  assert.equal(loggedPreference.status, 200);
+
   const authResponse = await window.fetch("https://foxiesdeck.invalid/auth/v1/user");
   const authUser = await authResponse.json();
   assert.equal(authUser.id, "00000000-0000-4000-8000-000000000033");

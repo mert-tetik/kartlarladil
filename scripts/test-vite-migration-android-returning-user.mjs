@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import crypto from "node:crypto";
-import { execFileSync } from "node:child_process";
+import { execFileSync as execFileSyncRaw } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -17,6 +17,27 @@ const landingReadyTimeoutMs = Number.isFinite(configuredLandingReadyTimeoutMs)
   : 90_000;
 const androidTouchOffsetsByTarget = new Map();
 const androidDisplaySizesBySerial = new Map();
+const expectedAndroidQaPackage = process.env.FOXIESDECK_ANDROID_EXPECTED_PACKAGE ?? "com.LigidTools.Glidecore.qa3";
+function assertAndroidQaForeground(serial) {
+  const windowDump = execFileSyncRaw("adb", ["-s", serial, "shell", "dumpsys", "window"], {
+    encoding: "utf8",
+    windowsHide: true,
+    stdio: ["ignore", "pipe", "ignore"],
+  });
+  const focusedWindow = windowDump.split(/\r?\n/u).find((line) => line.includes("mCurrentFocus="));
+  if (!focusedWindow?.includes(`${expectedAndroidQaPackage}/`)) {
+    throw new Error(`Refusing Android input because isolated QA package lost foreground: ${focusedWindow?.trim() ?? "focus unavailable"}`);
+  }
+}
+function execFileSync(file, args, options) {
+  if (file === "adb" && Array.isArray(args) && args.includes("input")) {
+    const serialIndex = args.indexOf("-s");
+    const serial = serialIndex >= 0 ? args[serialIndex + 1] : null;
+    if (!serial) throw new Error("Refusing Android input without an explicit ADB serial.");
+    assertAndroidQaForeground(serial);
+  }
+  return execFileSyncRaw(file, args, options);
+}
 const supportedFocusedSurfaceTests = new Set([
   "landing-readiness-only",
   "pricing-details-touch",
@@ -321,6 +342,42 @@ async function waitForStableVisibleTouchTarget(locator, timeoutMs = 5_000) {
     throw new Error(`Android touch target did not settle visibly within ${timeout}ms: ${JSON.stringify(latestRect)}`);
   }, timeoutMs);
 }
+async function waitForUnobstructedAndroidTouchTarget(locator, timeoutMs = 12_000) {
+  return locator.evaluate(async (element, timeout) => {
+    const deadline = performance.now() + timeout;
+    let stableFrames = 0;
+    let latest = null;
+    while (performance.now() < deadline) {
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+      const rect = element.getBoundingClientRect();
+      const x = rect.left + rect.width / 2;
+      const y = rect.top + rect.height / 2;
+      const hit = document.elementFromPoint(x, y);
+      const targetOwnsHit = Boolean(hit && (hit === element || element.contains(hit)));
+      const inViewport = rect.width > 0 && rect.height > 0
+        && rect.left >= 0 && rect.top >= 0
+        && rect.right <= window.innerWidth && rect.bottom <= window.innerHeight;
+      const style = getComputedStyle(element);
+      const ready = targetOwnsHit && inViewport && style.visibility === "visible"
+        && style.display !== "none" && style.pointerEvents !== "none";
+      latest = {
+        ready,
+        x,
+        y,
+        rect: rect.toJSON(),
+        hit: hit ? {
+          tag: hit.tagName,
+          role: hit.getAttribute("role"),
+          ariaLabel: hit.getAttribute("aria-label"),
+          className: typeof hit.className === "string" ? hit.className.slice(0, 180) : "",
+        } : null,
+      };
+      stableFrames = ready ? stableFrames + 1 : 0;
+      if (stableFrames >= 3) return latest;
+    }
+    return { ...latest, ready: false, timeoutMs: timeout };
+  }, timeoutMs);
+}
 function summarizeCpuProfile(profile) {
   const nodesById = new Map(profile.nodes.map((node) => [node.id, node]));
   const frameSamples = new Map();
@@ -356,7 +413,7 @@ if (!supabaseUrl) throw new Error("The emulator test requires the configured pub
 const supabaseHost = new URL(supabaseUrl).host;
 
 const userId = crypto.randomUUID();
-const email = "android-returning-user@example.invalid";
+const email = process.env.FOXIESDECK_ANDROID_QA_EMAIL ?? "android-returning-user@example.invalid";
 const nowSeconds = Math.floor(Date.now() / 1000);
 const profile = {
   displayName: "Foxy Android Test",
@@ -3726,7 +3783,7 @@ try {
     const optionVisible = opened && await frenchOption.waitFor({ state: "visible", timeout: 10_000 })
       .then(() => true)
       .catch(() => false);
-    const optionBox = optionVisible ? await frenchOption.boundingBox() : null;
+    const optionBox = optionVisible ? await waitForStableVisibleTouchTarget(frenchOption) : null;
     if (optionVisible && !optionBox) throw new Error("French language option has no visible Android touch target.");
     const optionHitTest = optionBox ? await frenchOption.evaluate((element) => {
       window.__foxiesDeckLanguageSelectionTouchTrace = [];
@@ -3753,12 +3810,23 @@ try {
     }, undefined, { timeout: 10_000 }).then((handle) => handle.jsonValue()).catch(() => null);
     const languageLabelUpdated = await page.getByText("French", { exact: true }).first()
       .waitFor({ state: "visible", timeout: 10_000 }).then(() => true).catch(() => false);
-    const profilePreferenceResponse = apiResponses.find((response) =>
-      response.method === "POST" && response.path === "/api/mobile/v1/profile") ?? null;
-    const profilePreferenceResponseStatus = profilePreferenceResponse?.status ?? null;
-    const preferenceRequests = [...profilePreferenceUpdateRequests];
+    const qaPreferenceRequests = await page.evaluate(() =>
+      (window.__FOXIESDECK_QA_PROFILE_PREFERENCE_REQUESTS__ ?? []).map((request) => ({
+        field: request.field,
+        value: request.value,
+        status: request.status,
+      })),
+    );
+    const preferenceRequests = [...profilePreferenceUpdateRequests, ...qaPreferenceRequests];
+    const profilePreferenceResponseStatus = apiResponses.find((response) =>
+      response.method === "POST" && response.path === "/api/mobile/v1/profile")?.status
+      ?? qaPreferenceRequests.at(-1)?.status
+      ?? null;
     const selectionTouchTrace = await page.evaluate(() => window.__foxiesDeckLanguageSelectionTouchTrace ?? []);
     const androidTouchEvents = await page.evaluate(() => window.__foxiesDeckAndroidTouchProbes ?? {});
+    const frenchOptionTrustedTouchTypes = (androidTouchEvents["language-option"] ?? [])
+      .filter((event) => event.trusted)
+      .map((event) => event.type);
     report = {
       mode: "android-webview-local-vite-with-synthetic-auth-and-mocked-backend",
       focusedSurface: requestedSurfaceTest,
@@ -3775,11 +3843,13 @@ try {
       optionAndroidProbe,
       selectionTouchPoint,
       selectionTouchTrace,
+      frenchOptionTrustedTouchTypes,
       androidTouchEvents,
       closedAfterSelection,
       localLanguage,
       languageLabelUpdated,
       preferenceRequests,
+      qaPreferenceRequests,
       profilePreferenceResponseStatus,
       pageErrors,
       apiPaths,
@@ -3788,7 +3858,11 @@ try {
       pass: landingVisible && opened && optionVisible
         && optionHitTest?.hitIsFrenchOption
         && selectionTouchTrace.includes("pointerdown") && selectionTouchTrace.includes("pointerup")
-        && selectionTouchTrace.includes("click") && closedAfterSelection && localLanguage === "fr"
+        && selectionTouchTrace.includes("click")
+        && frenchOptionTrustedTouchTypes.includes("pointerdown")
+        && frenchOptionTrustedTouchTypes.includes("pointerup")
+        && frenchOptionTrustedTouchTypes.includes("click")
+        && closedAfterSelection && localLanguage === "fr"
         && languageLabelUpdated && preferenceRequests.some((request) =>
           request.field === "preferred_language_code" && request.value === "fr")
         && profilePreferenceResponseStatus === 200
@@ -3796,29 +3870,25 @@ try {
     };
   } else if (requestedSurfaceTest === "account-menu-touch") {
     const initialExpanded = await accountButton.first().getAttribute("aria-expanded") === "true";
-    const openBox = await accountButton.first().boundingBox();
-    if (!openBox) throw new Error("Account-menu trigger has no visible Android touch target.");
+    await waitForStableVisibleTouchTarget(accountButton.first(), 10_000);
+    const openingTouchReadiness = await waitForUnobstructedAndroidTouchTarget(accountButton.first());
     const accountButtonAndroidProbe = await armAndroidTouchProbe(page, accountButton.first(), "account-menu-trigger");
-    const openTouchPoint = await dispatchAndroidTouchTap(
-      page,
-      openBox.x + openBox.width / 2,
-      openBox.y + openBox.height / 2,
-    );
+    const openTouchPoint = openingTouchReadiness.ready
+      ? await dispatchAndroidTouchTap(page, openingTouchReadiness.x, openingTouchReadiness.y)
+      : null;
     const menu = page.locator('[role="menu"][aria-hidden="false"]');
-    const opened = await menu.waitFor({ state: "visible", timeout: 10_000 })
+    const opened = openingTouchReadiness.ready && await menu.waitFor({ state: "visible", timeout: 10_000 })
       .then(() => true)
       .catch(() => false);
     const emailVisible = opened && await menu.getByText(email, { exact: true }).isVisible().catch(() => false);
     let closeTouchPoint = null;
     let closedByTouch = false;
+    let closingTouchReadiness = null;
     if (opened) {
-      const closeBox = await accountButton.first().boundingBox();
-      if (closeBox) {
-        closeTouchPoint = await dispatchAndroidTouchTap(
-          page,
-          closeBox.x + closeBox.width / 2,
-          closeBox.y + closeBox.height / 2,
-        );
+      await waitForStableVisibleTouchTarget(accountButton.first(), 10_000);
+      closingTouchReadiness = await waitForUnobstructedAndroidTouchTarget(accountButton.first());
+      if (closingTouchReadiness.ready) {
+        closeTouchPoint = await dispatchAndroidTouchTap(page, closingTouchReadiness.x, closingTouchReadiness.y);
         closedByTouch = await page.waitForFunction(() => {
           const trigger = document.querySelector('button[aria-haspopup="menu"]');
           return trigger?.getAttribute("aria-expanded") === "false";
@@ -3838,11 +3908,13 @@ try {
       landingVisible,
       initialExpanded,
       accountButtonAndroidProbe,
+      openingTouchReadiness,
       openTouchPoint,
       accountTouchEvents,
       opened,
       emailVisible,
       closeTouchPoint,
+      closingTouchReadiness,
       closedByTouch,
       screenshotCaptured,
       pageErrors,
@@ -3913,7 +3985,7 @@ try {
         : "focused draw-sheet touch open/close; not full card-draw acceptance",
       interactionMethod: requestedSurfaceTest === "draw-overlay-android-back"
         ? "sheet opened by ADB touchscreen tap; closed by Android KEYCODE_BACK through the native-to-WebView bridge"
-        : "adb shell input tap through Android InputManager; automated emulator touch injection, not manual physical-device validation",
+        : "adb shell input tap through Android InputManager; automated touch injection on the configured device, not a manual finger tap",
       route: await page.evaluate(() => `${location.pathname}${location.search}`),
       viewport: await page.evaluate(() => ({ width: innerWidth, height: innerHeight, devicePixelRatio })),
       landingVisible,
@@ -5329,7 +5401,7 @@ try {
     report = {
       mode: "android-webview-local-vite-with-synthetic-auth-and-mocked-backend",
       focusedSurface: requestedSurfaceTest,
-      interactionMethod: "adb shell input tap through Android InputManager; automated emulator touch injection, not manual physical-device validation",
+      interactionMethod: "adb shell input tap through Android InputManager; automated touch injection on the configured device, not a manual finger tap",
       route: await page.evaluate(() => `${location.pathname}${location.search}`),
       viewport: await page.evaluate(() => ({ width: innerWidth, height: innerHeight, devicePixelRatio })),
       landingVisible,
@@ -5358,8 +5430,11 @@ try {
       try {
         const trigger = page.locator(surface.trigger).first();
         await trigger.waitFor({ state: "visible", timeout: 15_000 });
+        await waitForStableVisibleTouchTarget(trigger);
         const triggerBox = await trigger.boundingBox();
         if (!triggerBox) throw new Error(`${surface.name}: trigger has no Android touch bounds.`);
+        const triggerProbeName = `${surface.name}-trigger`;
+        await armAndroidTouchProbe(page, trigger, triggerProbeName);
         result.openTouchPoint = await dispatchAndroidTouchTap(
           page,
           triggerBox.x + triggerBox.width / 2,
@@ -5369,12 +5444,19 @@ try {
         result.opened = await overlay.waitFor({ state: "visible", timeout: 10_000 })
           .then(() => true)
           .catch(() => false);
+        result.triggerTrustedTouchTypes = await page.evaluate((name) =>
+          (window.__foxiesDeckAndroidTouchProbes?.[name] ?? [])
+            .filter((event) => event.trusted)
+            .map((event) => event.type),
+        triggerProbeName);
         if (result.opened) {
           const closeButton = overlay.locator("button[data-mobile-back-close]").first();
           await closeButton.waitFor({ state: "visible", timeout: 10_000 });
           await waitForStableVisibleTouchTarget(closeButton);
           const closeBox = await closeButton.boundingBox();
           if (!closeBox) throw new Error(`${surface.name}: close action has no Android touch bounds.`);
+          const closeProbeName = `${surface.name}-close`;
+          await armAndroidTouchProbe(page, closeButton, closeProbeName);
           result.closeTouchPoint = await dispatchAndroidTouchTap(
             page,
             closeBox.x + closeBox.width / 2,
@@ -5384,11 +5466,21 @@ try {
           result.closedByTouch = await overlay.waitFor({ state: "hidden", timeout: 10_000 })
             .then(() => true)
             .catch(() => false);
+          result.closeTrustedTouchTypes = await page.evaluate((name) =>
+            (window.__foxiesDeckAndroidTouchProbes?.[name] ?? [])
+              .filter((event) => event.trusted)
+              .map((event) => event.type),
+          closeProbeName);
         }
       } catch (error) {
         result.error = error instanceof Error ? error.message : String(error);
       }
-      result.passed = result.opened && result.closeTouchDispatched && result.closedByTouch && !result.error;
+      const hasTrustedTouchSequence = (types) => ["pointerdown", "pointerup", "click"]
+        .every((type) => types?.includes(type));
+      result.passed = result.opened && result.closeTouchDispatched && result.closedByTouch
+        && hasTrustedTouchSequence(result.triggerTrustedTouchTypes)
+        && hasTrustedTouchSequence(result.closeTrustedTouchTypes)
+        && !result.error;
       surfaceResults.push(result);
       if (!result.closedByTouch) {
         // Keyboard dismissal is recovery only; it never contributes to touch acceptance.
@@ -5400,7 +5492,7 @@ try {
     report = {
       mode: "android-webview-local-vite-with-synthetic-auth-and-mocked-backend",
       focusedSurface: requestedSurfaceTest,
-      interactionMethod: "adb shell input tap through Android InputManager; automated emulator touch injection, not manual physical-device validation",
+      interactionMethod: "adb shell input tap through Android InputManager; automated touch injection on the configured device, not a manual finger tap",
       route: await page.evaluate(() => `${location.pathname}${location.search}`),
       viewport: await page.evaluate(() => ({ width: innerWidth, height: innerHeight, devicePixelRatio })),
       landingVisible,
@@ -8359,7 +8451,7 @@ try {
     report = {
       mode: "android-webview-local-vite-with-synthetic-auth-and-mocked-backend",
       focusedSurface: requestedSurfaceTest,
-      interactionMethod: "adb shell input tap through Android InputManager; automated emulator touch injection, not manual physical-device validation",
+      interactionMethod: "adb shell input tap through Android InputManager; automated touch injection on the configured device, not a manual finger tap",
       route: await page.evaluate(() => `${location.pathname}${location.search}`),
       viewport: await page.evaluate(() => ({ width: innerWidth, height: innerHeight, devicePixelRatio })),
       landingVisible,
@@ -9833,6 +9925,12 @@ try {
     }
   }
 
+  const configuredDeviceSerial = process.env.FOXIESDECK_ANDROID_DEVICE_SERIAL ?? "emulator-5554";
+  report = {
+    ...report,
+    androidDeviceLabel: process.env.FOXIESDECK_ANDROID_DEVICE_LABEL
+      ?? (configuredDeviceSerial.startsWith("emulator-") ? "Android emulator" : "Physical Android device"),
+  };
   await fs.mkdir(path.dirname(reportPath), { recursive: true });
   await fs.writeFile(reportPath, `${JSON.stringify(report ?? { pass: false }, null, 2)}\n`, "utf8");
   console.log(JSON.stringify(report ?? { pass: false }, null, 2));
