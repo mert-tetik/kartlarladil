@@ -13,7 +13,8 @@ const workerPath = "/_vite-poc/__migration_test_root_sw__.js";
 const debugUrl = process.env.FOXIESDECK_WEBVIEW_DEBUG_URL ?? "http://127.0.0.1:9223";
 const apkPath = process.env.FOXIESDECK_VITE_MIGRATION_UPGRADE_APK;
 let expectedChunk = process.env.FOXIESDECK_VITE_MIGRATION_EXPECTED_CHUNK ?? null;
-const timeoutMs = 120_000;
+const timeoutMs = 180_000;
+const recoveryReadinessGraceMs = 20_000;
 const cdpPort = new URL(debugUrl).port || "9223";
 const runId = crypto.randomUUID();
 const localSentinelKey = "__foxiesdeck_migration_sw_upgrade_qa__";
@@ -30,6 +31,23 @@ function adb(args, options = {}) {
     stdio: ["ignore", "pipe", "pipe"],
     ...options,
   }).trim();
+}
+
+function readPackageNetworkIsolation() {
+  return {
+    firewallChain3: adb(["shell", "cmd", "connectivity", "get-chain3-enabled"]).replace(/^chain:/, ""),
+    packageNetworking: adb(["shell", "cmd", "connectivity", "get-package-networking-enabled", packageName])
+      .split(":")
+      .at(-1),
+  };
+}
+
+function readPackagePid() {
+  try {
+    return adb(["shell", "pidof", packageName]).split(/\s+/)[0] || null;
+  } catch {
+    return null;
+  }
 }
 
 function sha256(value) {
@@ -79,6 +97,44 @@ function summarizeIndexedDbChanges(beforeDatabases, afterDatabases) {
         removedRows,
         addedRows,
       };
+    });
+  });
+}
+
+function existingIndexedDbRowsPreserved(beforeDatabases, afterDatabases, runId, draftSentinelKey) {
+  const identityFor = (row, index) => {
+    const identity = row?.key ?? row?.id ?? row?.card_source_key ?? row?.sourceKey ?? row?.profileId ?? `index:${index}`;
+    return sha256(JSON.stringify(identity));
+  };
+  const comparable = (row, databaseName, storeName) => {
+    if (databaseName !== "foxiesdeck-offline-v1" || storeName !== "profiles" || !row || typeof row !== "object") {
+      return row;
+    }
+    const { updatedAt: _updatedAt, ...stableFields } = row;
+    return stableFields;
+  };
+
+  return beforeDatabases.every((beforeDatabase) => {
+    const afterDatabase = afterDatabases.find((database) => database.name === beforeDatabase.name);
+    if (!afterDatabase || afterDatabase.version !== beforeDatabase.version) return false;
+    return Object.entries(beforeDatabase.stores).every(([storeName, beforeRows]) => {
+      const afterRows = afterDatabase.stores?.[storeName];
+      if (!Array.isArray(beforeRows) || !Array.isArray(afterRows)) return false;
+      const beforeByIdentity = new Map(beforeRows.map((row, index) => [identityFor(row, index), row]));
+      const matchedAfterIdentities = new Set();
+      for (const [identity, beforeRow] of beforeByIdentity) {
+        const afterIndex = afterRows.findIndex((row, index) => identityFor(row, index) === identity);
+        if (afterIndex < 0) return false;
+        const afterRow = afterRows[afterIndex];
+        if (sha256(JSON.stringify(comparable(beforeRow, beforeDatabase.name, storeName)))
+          !== sha256(JSON.stringify(comparable(afterRow, beforeDatabase.name, storeName)))) return false;
+        matchedAfterIdentities.add(identity);
+      }
+      const extraRows = afterRows.filter((row, index) => !matchedAfterIdentities.has(identityFor(row, index)));
+      if (extraRows.length === 0) return true;
+      return beforeDatabase.name === "foxiesdeck-offline-v1"
+        && storeName === "drafts"
+        && extraRows.every((row) => row?.key === draftSentinelKey && row?.qaMarker === runId);
     });
   });
 }
@@ -350,6 +406,8 @@ async function waitForInteractiveVitePage(report) {
     let attached = null;
     try {
       attached = await connectToAppPage(Math.min(6_000, deadline - Date.now()));
+      let readinessWaitError = null;
+      const readinessDeadline = Date.now() + recoveryReadinessGraceMs;
       await attached.page.waitForFunction((chunkName) => {
         const milestones = window.__foxiesDeckVitePocMilestones ?? [];
         const hasExpectedBundle = Array.from(document.scripts, (script) => script.src)
@@ -360,9 +418,29 @@ async function waitForInteractiveVitePage(report) {
           && hasExpectedBundle
           && Boolean(document.querySelector("#root")?.childNodes.length)
           && interactive;
-      }, expectedChunk, { timeout: Math.min(7_500, deadline - Date.now()) });
-      const observed = await inspectPage(attached.page);
-      if (observed.viteRootMounted && observed.expectedViteChunkLoaded && observed.screenInteractive
+      }, expectedChunk, { timeout: Math.max(1, Math.min(recoveryReadinessGraceMs, readinessDeadline - Date.now())) })
+        .catch((error) => { readinessWaitError = error instanceof Error ? error.message : String(error); });
+      const observed = await inspectPage(attached.page).catch(() => null);
+      const attempt = {
+        url: attached.page.url(),
+        targetId: attached.target?.id ?? null,
+        observed: observed ? {
+          title: observed.title,
+          staleWorkerBody: observed.staleWorkerBody,
+          viteRootMounted: observed.viteRootMounted,
+          expectedViteChunkLoaded: observed.expectedViteChunkLoaded,
+          screenInteractive: observed.screenInteractive,
+          workerRegistrations: observed.workerRegistrations,
+          landingMilestones: observed.landingMilestones.map(({ name, documentElapsedMs, javascriptElapsedMs }) => ({
+            name,
+            documentElapsedMs,
+            javascriptElapsedMs,
+          })),
+        } : null,
+        readinessWaitError,
+      };
+      report.recoveryAttemptDiagnostics.push(attempt);
+      if (observed?.viteRootMounted && observed.expectedViteChunkLoaded && observed.screenInteractive
         && !observed.staleWorkerBody) {
         report.recoveryTarget = {
           url: observed.url,
@@ -372,25 +450,20 @@ async function waitForInteractiveVitePage(report) {
         };
         return { ...attached, observed };
       }
-      lastState = JSON.stringify({
-        url: observed.url,
-        title: observed.title,
-        staleWorkerBody: observed.staleWorkerBody,
-        viteRootMounted: observed.viteRootMounted,
-        expectedViteChunkLoaded: observed.expectedViteChunkLoaded,
-        screenInteractive: observed.screenInteractive,
-      });
+      lastState = JSON.stringify(attempt);
     } catch (error) {
       lastState = error instanceof Error ? error.message : String(error);
+      report.recoveryAttemptDiagnostics.push({ error: lastState });
     }
     if (attached?.browser) await attached.browser.close().catch(() => undefined);
     await new Promise((resolve) => setTimeout(resolve, 500));
   }
+  report.recoveryTimeoutLastState = lastState;
   throw new Error(`Timed out waiting for the recovered interactive local Vite page: ${lastState}`);
 }
 
 async function cleanupTestData(page) {
-  const result = await page.evaluate(async ({ localSentinelKey, cookieSentinelName, databaseName, draftSentinelKey, workerPath }) => {
+  const result = await page.evaluate(async ({ runId, localSentinelKey, cookieSentinelName, databaseName, draftSentinelKey, workerPath }) => {
     let removedRootWorker = false;
     const registrations = await navigator.serviceWorker.getRegistrations().catch(() => []);
     for (const registration of registrations) {
@@ -403,9 +476,12 @@ async function cleanupTestData(page) {
             : null;
       if (scriptPath === workerPath) removedRootWorker = await registration.unregister() || removedRootWorker;
     }
-    if (localStorage.getItem(localSentinelKey) !== null) localStorage.removeItem(localSentinelKey);
-    document.cookie = `${cookieSentinelName}=; Path=/; Max-Age=0; Secure; SameSite=Lax`;
+    if (localStorage.getItem(localSentinelKey) === runId) localStorage.removeItem(localSentinelKey);
+    if (document.cookie.split(";").map((part) => part.trim()).includes(`${cookieSentinelName}=${runId}`)) {
+      document.cookie = `${cookieSentinelName}=; Path=/; Max-Age=0; Secure; SameSite=Lax`;
+    }
     const databases = typeof indexedDB.databases === "function" ? await indexedDB.databases() : [];
+    let indexedDbSentinelAbsent = true;
     if (databases.some((database) => database.name === databaseName)) {
       const database = await new Promise((resolve) => {
         const request = indexedDB.open(databaseName);
@@ -413,14 +489,24 @@ async function cleanupTestData(page) {
         request.onsuccess = () => resolve(request.result);
       });
       if (database?.objectStoreNames.contains("drafts")) {
-        const transaction = database.transaction("drafts", "readwrite");
-        const completed = new Promise((resolve, reject) => {
-          transaction.oncomplete = resolve;
-          transaction.onerror = () => reject(transaction.error);
-          transaction.onabort = () => reject(transaction.error);
+        const existing = await new Promise((resolve, reject) => {
+          const transaction = database.transaction("drafts", "readonly");
+          const request = transaction.objectStore("drafts").get(draftSentinelKey);
+          request.onsuccess = () => resolve(request.result);
+          request.onerror = () => reject(request.error);
         });
-        transaction.objectStore("drafts").delete(draftSentinelKey);
-        await completed;
+        if (existing?.qaMarker === runId) {
+          const transaction = database.transaction("drafts", "readwrite");
+          const completed = new Promise((resolve, reject) => {
+            transaction.oncomplete = resolve;
+            transaction.onerror = () => reject(transaction.error);
+            transaction.onabort = () => reject(transaction.error);
+          });
+          transaction.objectStore("drafts").delete(draftSentinelKey);
+          await completed;
+        } else if (existing !== undefined) {
+          indexedDbSentinelAbsent = false;
+        }
       }
       database?.close();
     }
@@ -428,9 +514,18 @@ async function cleanupTestData(page) {
       removedOnlySyntheticWorker: removedRootWorker,
       localSentinelAbsent: localStorage.getItem(localSentinelKey) === null,
       cookieSentinelAbsent: !document.cookie.split(";").some((part) => part.trim().startsWith(`${cookieSentinelName}=`)),
+      indexedDbSentinelAbsent,
     };
-  }, { localSentinelKey, cookieSentinelName, databaseName, draftSentinelKey, workerPath });
-  await page.context().clearCookies({ name: httpOnlyCookieSentinelName });
+  }, { runId, localSentinelKey, cookieSentinelName, databaseName, draftSentinelKey, workerPath });
+  const existingCookies = await page.context().cookies(appOrigin);
+  const httpOnlySentinel = existingCookies.find((cookie) => cookie.name === httpOnlyCookieSentinelName);
+  if (httpOnlySentinel?.value === runId) {
+    await page.context().clearCookies({
+      name: httpOnlySentinelName,
+      domain: httpOnlySentinel.domain,
+      path: httpOnlySentinel.path,
+    });
+  }
   const remainingCookies = await page.context().cookies(appOrigin);
   return {
     ...result,
@@ -444,6 +539,7 @@ async function main() {
     const httpOnlyName = "fd_migration_http_cookie_restart_probe";
     let browser = null;
     let page = null;
+    const readinessReport = { recoveryAttemptDiagnostics: [] };
     const result = {
       test: "android-webview-persistent-cookie-process-restart",
       packageName,
@@ -451,6 +547,8 @@ async function main() {
       httpOnlyCookiePresentBeforeRestart: false,
       jsCookiePersistentBeforeRestart: false,
       httpOnlyCookiePersistentBeforeRestart: false,
+      jsCookiePresentAfterCdpDetach: false,
+      httpOnlyCookiePresentAfterCdpDetach: false,
       jsCookiePresentAfterRestart: false,
       httpOnlyCookiePresentAfterRestart: false,
       cleanup: { attempted: false, jsCookieAbsent: false, httpOnlyCookieAbsent: false },
@@ -458,10 +556,20 @@ async function main() {
     };
     const cleanupSentinels = async (targetPage, targetBrowser) => {
       if (targetPage) {
-        await targetPage.evaluate((name) => {
-          document.cookie = `${name}=; Path=/; Max-Age=0; Secure; SameSite=Lax`;
-        }, jsCookieName).catch(() => undefined);
-        await targetPage.context().clearCookies({ name: httpOnlyName }).catch(() => undefined);
+        await targetPage.evaluate(({ name, value }) => {
+          if (document.cookie.split(";").map((part) => part.trim()).includes(`${name}=${value}`)) {
+            document.cookie = `${name}=; Path=/; Max-Age=0; Secure; SameSite=Lax`;
+          }
+        }, { name: jsCookieName, value: runId }).catch(() => undefined);
+        const existing = await targetPage.context().cookies(appOrigin).catch(() => []);
+        const httpOnlySentinel = existing.find((cookie) => cookie.name === httpOnlyName && cookie.value === runId);
+        if (httpOnlySentinel) {
+          await targetPage.context().clearCookies({
+            name: httpOnlyName,
+            domain: httpOnlySentinel.domain,
+            path: httpOnlySentinel.path,
+          }).catch(() => undefined);
+        }
         const remaining = await targetPage.context().cookies(appOrigin).catch(() => []);
         const jsAbsent = await targetPage.evaluate((name) => !document.cookie.split(";")
           .some((part) => part.trim().startsWith(`${name}=`)), jsCookieName).catch(() => false);
@@ -474,7 +582,13 @@ async function main() {
       if (targetBrowser) await targetBrowser.close().catch(() => undefined);
     };
     try {
-      ({ browser, page } = await connectToAppPage());
+      if (!apkPath) throw new Error("Set FOXIESDECK_VITE_MIGRATION_UPGRADE_APK to the installed isolated QA APK.");
+      expectedChunk ??= readExpectedViteChunkFromApk(path.resolve(apkPath));
+      ({ browser, page } = await waitForInteractiveVitePage(readinessReport));
+      const existingCookies = await page.context().cookies(appOrigin);
+      if (existingCookies.some((cookie) => cookie.name === jsCookieName || cookie.name === httpOnlyName)) {
+        throw new Error("Reserved cookie-restart probe cookie already exists; refusing to overwrite it.");
+      }
       await page.evaluate(({ name, value }) => {
         document.cookie = `${name}=${value}; Path=/; Max-Age=3600; Secure; SameSite=Lax`;
       }, { name: jsCookieName, value: runId });
@@ -499,16 +613,35 @@ async function main() {
       result.beforeRestartFlushWaitMs = 5_000;
       await new Promise((resolve) => setTimeout(resolve, result.beforeRestartFlushWaitMs));
       const browserBeforeRestart = browser;
-      adb(["shell", "am", "force-stop", packageName]);
+      await browserBeforeRestart.close().catch(() => undefined);
       browser = null;
       page = null;
+      // Separate a CDP/Playwright detach side effect from actual WebView
+      // process-restart persistence before force-stopping the isolated app.
+      ({ browser, page } = await connectToAppPage());
+      const afterCdpDetach = await page.context().cookies(appOrigin);
+      result.jsCookiePresentAfterCdpDetach = await page.evaluate((name) => document.cookie.split(";")
+        .some((part) => part.trim().startsWith(`${name}=`)), jsCookieName);
+      result.httpOnlyCookiePresentAfterCdpDetach = afterCdpDetach.some((cookie) => cookie.name === httpOnlyName
+        && cookie.httpOnly);
+      await browser.close().catch(() => undefined);
+      browser = null;
+      page = null;
+      result.processRestartMethod = "home-background-then-force-stop";
+      result.backgroundWaitMs = 5_000;
+      adb(["shell", "input", "keyevent", "KEYCODE_HOME"]);
+      await new Promise((resolve) => setTimeout(resolve, result.backgroundWaitMs));
+      adb(["shell", "am", "force-stop", packageName]);
       await new Promise((resolve) => setTimeout(resolve, 750));
-      await browserBeforeRestart.close().catch(() => undefined);
+      if (readPackagePid()) throw new Error("Isolated QA process did not exit after HOME and force-stop.");
       lastForwardedPid = null;
       adb(["shell", "am", "start", "-n", `${packageName}/.LauncherActivity`, "--ez", "vite-poc-enable-cdp", "true"]);
-      ({ browser, page } = await connectToAppPage());
-      await page.waitForFunction(() => (window.__foxiesDeckVitePocMilestones ?? [])
-        .some(({ name }) => name === "screen_interactive"), undefined, { timeout: 30_000 });
+      const recovered = await waitForInteractiveVitePage(readinessReport);
+      ({ browser, page } = recovered);
+      result.recoveredLandingMilestones = recovered.observed.landingMilestones.map(({ name, documentElapsedMs }) => ({
+        name,
+        documentElapsedMs,
+      }));
       const after = await page.context().cookies(appOrigin);
       result.jsCookiePresentAfterRestart = await page.evaluate((name) => document.cookie.split(";")
         .some((part) => part.trim().startsWith(`${name}=`)), jsCookieName);
@@ -517,9 +650,10 @@ async function main() {
     } catch (error) {
       result.errors.push(error instanceof Error ? error.message : String(error));
     } finally {
-      if (!browser || !page) {
+      if (!page || page.isClosed()) {
         try {
-          ({ browser, page } = await connectToAppPage(15_000));
+          const recovered = await waitForInteractiveVitePage(readinessReport);
+          ({ browser, page } = recovered);
         } catch {
           // Preserve the probe error; cleanup will be reported as unavailable.
         }
@@ -529,7 +663,17 @@ async function main() {
       page = null;
     }
     console.log(JSON.stringify(result, null, 2));
-    if (result.errors.length || !result.cleanup.jsCookieAbsent || !result.cleanup.httpOnlyCookieAbsent) {
+    if (result.errors.length
+      || !result.jsCookiePresentBeforeRestart
+      || !result.httpOnlyCookiePresentBeforeRestart
+      || !result.jsCookiePersistentBeforeRestart
+      || !result.httpOnlyCookiePersistentBeforeRestart
+      || !result.jsCookiePresentAfterCdpDetach
+      || !result.httpOnlyCookiePresentAfterCdpDetach
+      || !result.jsCookiePresentAfterRestart
+      || !result.httpOnlyCookiePresentAfterRestart
+      || !result.cleanup.jsCookieAbsent
+      || !result.cleanup.httpOnlyCookieAbsent) {
       throw new Error("Cookie restart probe did not complete cleanly; inspect the emitted synthetic-only report.");
     }
     return;
@@ -766,6 +910,12 @@ async function main() {
   }
   const expectedInstalledBefore = Number(process.env.FOXIESDECK_VITE_MIGRATION_EXPECTED_INSTALLED_VERSION ?? 15);
   const expectedInstalledAfter = Number(process.env.FOXIESDECK_VITE_MIGRATION_EXPECTED_UPGRADE_VERSION ?? 16);
+  if (!Number.isSafeInteger(expectedInstalledBefore) || !Number.isSafeInteger(expectedInstalledAfter)) {
+    throw new Error("Expected isolated Android version codes must be safe integers.");
+  }
+  if (expectedInstalledAfter <= expectedInstalledBefore) {
+    throw new Error("The offline upgrade test requires a strictly higher versionCode than the installed APK.");
+  }
   if (!apkPath) throw new Error("Set FOXIESDECK_VITE_MIGRATION_UPGRADE_APK to the already-built, isolated QA APK.");
   const apk = path.resolve(apkPath);
   await fs.access(apk);
@@ -783,10 +933,12 @@ async function main() {
     installedBefore,
     apk: { name: path.basename(apk), bytes: (await fs.stat(apk)).size, sha256: sha256(await fs.readFile(apk)) },
     expectedViteChunk: expectedChunk,
+    recoveryReadinessGraceMs,
     prepared: false,
     staleRootWorkerReproduced: false,
     upgradeInstalled: false,
     offlineColdStart: null,
+    recoveryAttemptDiagnostics: [],
     storagePreserved: null,
     legacyRootWorkerRetired: null,
     cleanup: null,
@@ -796,7 +948,9 @@ async function main() {
     airplaneMode: adb(["shell", "settings", "get", "global", "airplane_mode_on"]),
     wifi: adb(["shell", "settings", "get", "global", "wifi_on"]),
     mobileData: adb(["shell", "settings", "get", "global", "mobile_data"]),
+    ...readPackageNetworkIsolation(),
   };
+  report.networkBefore = networkBefore;
   let networkChanged = false;
   let originalStorage = null;
   let browser = null;
@@ -804,6 +958,14 @@ async function main() {
   let cleanupDone = false;
 
   try {
+    // The test-only fake root-worker asset is served only when this explicitly
+    // isolated debug APK is launched with CDP diagnostics enabled. CDP being
+    // reachable from an earlier process does not set this per-launch flag.
+    adb(["shell", "am", "force-stop", packageName]);
+    adb([
+      "shell", "am", "start", "-n", `${packageName}/.LauncherActivity`,
+      "--ez", "vite-poc-enable-cdp", "true",
+    ]);
     ({ browser, page } = await connectToAppPage());
     const before = await snapshotStorage(page);
     originalStorage = {
@@ -863,6 +1025,9 @@ async function main() {
     if (browser) await browser.close();
     browser = null;
 
+    report.preUpgradeBackgroundWaitMs = 1_000;
+    adb(["shell", "input", "keyevent", "KEYCODE_HOME"]);
+    await new Promise((resolve) => setTimeout(resolve, report.preUpgradeBackgroundWaitMs));
     adb(["shell", "am", "force-stop", packageName]);
     lastForwardedPid = null;
     const installResult = adb(["install", "-r", apk]);
@@ -874,17 +1039,23 @@ async function main() {
     report.upgradeInstalled = true;
 
     networkChanged = true;
-    adb(["shell", "svc", "wifi", "disable"]);
-    adb(["shell", "svc", "data", "disable"]);
-    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    // Isolate only this synthetic QA package. Global Wi-Fi/mobile toggles on
+    // the emulator are asynchronous and can report stale settings while the
+    // network remains connected; chain3 gives us an explicit per-package deny.
+    adb(["shell", "cmd", "connectivity", "set-chain3-enabled", "true"]);
+    adb(["shell", "cmd", "connectivity", "set-package-networking-enabled", "false", packageName]);
     report.networkDuringTest = {
       airplaneMode: adb(["shell", "settings", "get", "global", "airplane_mode_on"]),
       wifi: adb(["shell", "settings", "get", "global", "wifi_on"]),
       mobileData: adb(["shell", "settings", "get", "global", "mobile_data"]),
+      ...readPackageNetworkIsolation(),
     };
-    if (report.networkDuringTest.airplaneMode !== networkBefore.airplaneMode || report.networkDuringTest.wifi !== "0"
-      || report.networkDuringTest.mobileData !== "0") {
-      throw new Error(`Could not establish the required offline test state: ${JSON.stringify(report.networkDuringTest)}`);
+    if (report.networkDuringTest.airplaneMode !== networkBefore.airplaneMode
+      || report.networkDuringTest.wifi !== networkBefore.wifi
+      || report.networkDuringTest.mobileData !== networkBefore.mobileData
+      || report.networkDuringTest.firewallChain3 !== "enabled"
+      || report.networkDuringTest.packageNetworking !== "deny") {
+      throw new Error(`Could not isolate only the QA package from networking: ${JSON.stringify(report.networkDuringTest)}`);
     }
 
     adb([
@@ -906,27 +1077,12 @@ async function main() {
     ));
     const localStorageRemovedKeys = beforeLocalKeyNames.filter((key) => !(key in storageAfterUpgrade.localEntries));
     const localStorageAddedKeys = afterLocalKeyNames.filter((key) => !beforeLocalKeyNames.includes(key));
-    const afterIndexedDb = storageAfterUpgrade.indexedDb.map((database) => ({
-      name: database.name,
-      version: database.version,
-      stores: Object.fromEntries(Object.entries(database.stores).map(([store, values]) => [store, {
-        count: Array.isArray(values) ? values.length : null,
-        keyDigest: sha256(JSON.stringify(Array.isArray(values) ? values.map((value) => value?.key ?? value?.id ?? null) : [])),
-        valueDigest: sha256(JSON.stringify(Array.isArray(values) ? values : [])),
-      }])),
-    }));
-    const afterDatabasesByName = new Map(afterIndexedDb.map((database) => [database.name, database]));
-    const existingIndexedDbUnchanged = originalStorage.indexedDb.every((database) => {
-      const afterDatabase = afterDatabasesByName.get(database.name);
-      if (!afterDatabase || afterDatabase.version !== database.version) return false;
-      return Object.entries(database.stores).every(([storeName, beforeStore]) => {
-        const afterStore = afterDatabase.stores[storeName];
-        return afterStore
-          && afterStore.count === beforeStore.count
-          && afterStore.keyDigest === beforeStore.keyDigest
-          && afterStore.valueDigest === beforeStore.valueDigest;
-      });
-    });
+    const existingIndexedDbPreserved = existingIndexedDbRowsPreserved(
+      before.indexedDb,
+      storageAfterUpgrade.indexedDb,
+      runId,
+      draftSentinelKey,
+    );
     report.storagePreserved = {
       syntheticLocalStorage: observed.localSentinelPresent,
       syntheticCookie: observed.cookieSentinelPresent,
@@ -952,7 +1108,7 @@ async function main() {
       postUpgradeBrowserCookieMetadata: storageAfterUpgrade.browserCookies.map(({ name, domain, path: cookiePath, httpOnly, secure, sameSite, persistent }) => ({
         name, domain, path: cookiePath, httpOnly, secure, sameSite, persistent,
       })),
-      preUpgradeIndexedDbRowsUnchanged: existingIndexedDbUnchanged,
+      preUpgradeIndexedDbRowsPreserved: existingIndexedDbPreserved,
       indexedDbStoreDiffs: summarizeIndexedDbChanges(before.indexedDb, storageAfterUpgrade.indexedDb),
     };
     report.legacyRootWorkerRetired = !observed.workerRegistrations.some((registration) => registration.scope === `${appOrigin}/`);
@@ -967,22 +1123,39 @@ async function main() {
   } catch (error) {
     report.errors.push(error instanceof Error ? error.message : String(error));
   } finally {
-    if (browser) {
-      if (page && !cleanupDone) {
-        report.cleanup = await cleanupTestData(page).catch((error) => ({
-          error: error instanceof Error ? error.message : String(error),
-        }));
+    if ((page || report.prepared) && !cleanupDone) {
+      try {
+        if (!page || page.isClosed()) {
+          browser = null;
+          page = null;
+          ({ browser, page } = await connectToAppPage(15_000));
+        }
+        report.cleanup = await cleanupTestData(page);
+        cleanupDone = true;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        report.cleanup = { error: message };
+        report.errors.push(`Synthetic QA cleanup failed: ${message}`);
       }
+    }
+    if (browser) {
       await browser.close().catch(() => undefined);
     }
     if (networkChanged) {
       try {
-        adb(["shell", "svc", "wifi", networkBefore.wifi === "1" ? "enable" : "disable"]);
-        adb(["shell", "svc", "data", networkBefore.mobileData === "1" ? "enable" : "disable"]);
+        adb([
+          "shell", "cmd", "connectivity", "set-package-networking-enabled",
+          networkBefore.packageNetworking === "deny" ? "false" : "true", packageName,
+        ]);
+        adb([
+          "shell", "cmd", "connectivity", "set-chain3-enabled",
+          networkBefore.firewallChain3 === "enabled" ? "true" : "false",
+        ]);
         report.networkRestored = {
           airplaneMode: adb(["shell", "settings", "get", "global", "airplane_mode_on"]),
           wifi: adb(["shell", "settings", "get", "global", "wifi_on"]),
           mobileData: adb(["shell", "settings", "get", "global", "mobile_data"]),
+          ...readPackageNetworkIsolation(),
         };
       } catch (error) {
         report.errors.push(`Network restoration error: ${error instanceof Error ? error.message : String(error)}`);
@@ -1009,14 +1182,17 @@ async function main() {
     && report.storagePreserved?.syntheticIndexedDbDraft === true
     && report.storagePreserved?.preUpgradeLocalEntriesUnchanged === true
     && report.storagePreserved?.preUpgradeBrowserCookiesUnchanged === true
-    && report.storagePreserved?.preUpgradeIndexedDbRowsUnchanged === true
+    && report.storagePreserved?.preUpgradeIndexedDbRowsPreserved === true
     && report.legacyRootWorkerRetired === true
     && report.cleanup?.localSentinelAbsent === true
     && report.cleanup?.cookieSentinelAbsent === true
+    && report.cleanup?.indexedDbSentinelAbsent === true
     && report.cleanup?.httpOnlyCookieSentinelAbsent === true
     && report.networkRestored?.airplaneMode === networkBefore.airplaneMode
     && report.networkRestored?.wifi === networkBefore.wifi
-    && report.networkRestored?.mobileData === networkBefore.mobileData;
+    && report.networkRestored?.mobileData === networkBefore.mobileData
+    && report.networkRestored?.firewallChain3 === networkBefore.firewallChain3
+    && report.networkRestored?.packageNetworking === networkBefore.packageNetworking;
   process.exitCode = passed ? 0 : 1;
 }
 

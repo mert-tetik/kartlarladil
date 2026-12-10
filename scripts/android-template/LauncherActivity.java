@@ -4221,6 +4221,18 @@ public class LauncherActivity extends Activity {
         handleBackPressed();
     }
 
+    @Override
+    protected void onPause() {
+        super.onPause();
+        try {
+            // Persist WebView-backed auth/session cookies before Android may
+            // reclaim the background process or replace the app during update.
+            CookieManager.getInstance().flush();
+        } catch (RuntimeException error) {
+            Log.w("FoxiesDeckCookieStore", "Unable to flush WebView cookies on pause", error);
+        }
+    }
+
     private boolean isOfflineScreenVisible() {
         if (webView == null || webView.getUrl() == null) return false;
         String path = Uri.parse(webView.getUrl()).getPath();

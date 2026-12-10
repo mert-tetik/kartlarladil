@@ -202,6 +202,13 @@ describe("reproducible Android Firebase bootstrap", () => {
     expect(serviceWorkerSetupIndex).toBeGreaterThanOrEqual(0);
     expect(serviceWorkerSetupIndex).toBeLessThan(webViewConstructionIndex);
     expect(launcherActivitySource).toContain("mediaWebViewClient.attachWebView(webView)");
+    const cookieFlushPauseStart = launcherActivitySource.indexOf("protected void onPause()");
+    const cookieFlushPauseEnd = launcherActivitySource.indexOf("private boolean isOfflineScreenVisible()", cookieFlushPauseStart);
+    const cookieFlushPauseSource = launcherActivitySource.slice(cookieFlushPauseStart, cookieFlushPauseEnd);
+    expect(cookieFlushPauseStart).toBeGreaterThanOrEqual(0);
+    expect(cookieFlushPauseEnd).toBeGreaterThan(cookieFlushPauseStart);
+    expect(cookieFlushPauseSource).toContain("super.onPause();");
+    expect(cookieFlushPauseSource).toContain("CookieManager.getInstance().flush();");
     const bridgeSetupStart = launcherActivitySource.indexOf('Trace.beginSection("FD:WebView.javascriptBridges")');
     const bridgeSetupEnd = launcherActivitySource.indexOf("Trace.endSection();", bridgeSetupStart);
     const bridgeSetupSource = launcherActivitySource.slice(bridgeSetupStart, bridgeSetupEnd);
