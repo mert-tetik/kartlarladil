@@ -1177,3 +1177,8 @@ Both guest and synthetic-authenticated critical-resource budgets have passed in 
 
 - On isolated v20, trusted ADB touches opened Card Groups, added the synthetic German A1 `book` card through the mocked batch endpoint (`200`), closed the sheet, expanded the landing collection, and opened the owned-card podium. The podium reached its settled `open` phase with the status badge visible and `1 / 1` position; its close control dismissed it by touch. No page errors; cleanup restored synthetic storage/cookies/rows.
 - Open-state screenshot/report: `D:\FoxiesDeckMigrationSupport\artifacts\card-podium-v20-followup-20261210-open.png` and `D:\FoxiesDeckMigrationSupport\artifacts\card-podium-v20-followup-20261210.json`. This verifies the add → owned-card podium open/close slice only; flip, carousel, grammar, Ask, gem actions, Next.js parity, and live persistence remain unverified. No surface was promoted; coverage remains `61 candidates / 51 pending / 10 excluded`.
+
+### QA v20 landing progress-overlay touch acceptance (2026-12-10)
+
+- The isolated `landing-overlays-touch` probe passed all four cases on v20 using ADB touches: Gem Details, Medal Details, Rank Details, and Daily Streak each opened and closed through their actual controls. Each case reported success; no page errors occurred and local/session storage, synthetic rows, and cookies were restored.
+- Report/screenshot: `D:\FoxiesDeckMigrationSupport\artifacts\landing-overlays-v20-followup-20261210.json` and `.png`. This verifies entry/exit only, not inner actions, data freshness, visual comparison with Next.js, or physical-device behavior. No interaction surface was promoted; coverage remains `61 candidates / 51 pending / 10 excluded`.
