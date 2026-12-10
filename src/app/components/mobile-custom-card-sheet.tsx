@@ -17,7 +17,6 @@ import { buildPreviewVocabularyCard } from "@/features/cards/custom-card-preview
 import { createCustomCardFromGenerated } from "@/features/cards/custom-card-creation";
 import { findCustomCardMatch } from "@/features/cards/custom-card-matching";
 import { generateCardRequest } from "@/features/cards/create-card-client";
-import { localCardRepository } from "@/features/cards/card-repository";
 import { InventoryActionError, useInventoryStore } from "@/features/inventory/inventory-store";
 import { countActiveCardsForLanguage } from "@/features/inventory/active-card-limits";
 import { useLocale, useT } from "@/i18n/locale-provider";
@@ -143,6 +142,7 @@ export function MobileCustomCardSheet({
     if (!normalized) return;
     setLoading(true); setPreview(null); setAiResponse(null); setPreviewEntranceReady(false); setPreviewRevealed(false); setPreviewReturning(false); setGrammarDetailsOpen(false);
     try {
+      const { localCardRepository } = await import("@/features/cards/card-repository");
       const match = findCustomCardMatch({
         cards: localCardRepository.list({ language: targetLanguage }),
         term,

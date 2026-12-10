@@ -4077,8 +4077,81 @@ try {
   } else if (requestedSurfaceTest === "custom-card-create-touch") {
     const customCardTrigger = page.locator('[data-tutorial-target="landing-create-card"]');
     await customCardTrigger.waitFor({ state: "visible", timeout: 20_000 });
+    const readLocalJavaScriptResources = () => page.evaluate(() => performance.getEntriesByType("resource")
+      .filter((entry) => entry.name.startsWith(`${location.origin}/_vite-poc/`) && /\.js(?:$|\?)/u.test(entry.name))
+      .map((entry) => ({
+        path: new URL(entry.name).pathname,
+        durationMs: Math.round(entry.duration),
+        transferSize: entry.transferSize,
+        decodedBodySize: entry.decodedBodySize,
+        initiatorType: entry.initiatorType,
+      })));
+    const jsResourcesBeforeCustomSheet = await readLocalJavaScriptResources();
+    await page.evaluate(() => {
+      window.__foxiesDeckCustomCardPresentationTrace = [];
+      window.__foxiesDeckCustomCardLongTasks = [];
+      const readState = () => {
+        const sheet = document.querySelector('[data-mobile-bottom-sheet][data-tutorial-layer="custom-card"]');
+        const panel = sheet?.querySelector("[data-mobile-bottom-sheet-panel]");
+        if (!sheet || !panel) return null;
+        const rootStyle = getComputedStyle(sheet);
+        const panelStyle = getComputedStyle(panel);
+        const rootRect = sheet.getBoundingClientRect();
+        const panelRect = panel.getBoundingClientRect();
+        return {
+          elapsedMs: Math.round(performance.now()),
+          ariaHidden: sheet.getAttribute("aria-hidden"),
+          rootVisibility: rootStyle.visibility,
+          panelVisibility: panelStyle.visibility,
+          enteredTransform: panelStyle.transform,
+          panelY: Math.round(panelRect.y),
+          panelHeight: Math.round(panelRect.height),
+          rootHeight: Math.round(rootRect.height),
+        };
+      };
+      const record = () => {
+        const state = readState();
+        if (!state) return;
+        const trace = window.__foxiesDeckCustomCardPresentationTrace;
+        const previous = trace.at(-1);
+        if (!previous || JSON.stringify(previous) !== JSON.stringify(state)) trace.push(state);
+      };
+      const mutationObserver = new MutationObserver(record);
+      mutationObserver.observe(document.documentElement, {
+        subtree: true,
+        childList: true,
+        attributes: true,
+        attributeFilter: ["aria-hidden", "class", "style"],
+      });
+      window.__foxiesDeckCustomCardMutationObserver = mutationObserver;
+      if (typeof PerformanceObserver === "function" && PerformanceObserver.supportedEntryTypes?.includes("longtask")) {
+        const longTaskObserver = new PerformanceObserver((list) => {
+          for (const entry of list.getEntries()) {
+            window.__foxiesDeckCustomCardLongTasks.push({
+              startTime: Math.round(entry.startTime),
+              durationMs: Math.round(entry.duration),
+              attribution: entry.attribution?.map((item) => item.name) ?? [],
+            });
+          }
+        });
+        longTaskObserver.observe({ type: "longtask", buffered: true });
+        window.__foxiesDeckCustomCardLongTaskObserver = longTaskObserver;
+      }
+      record();
+    });
+    await customCardTrigger.evaluate((element) => {
+      window.__foxiesDeckCustomCardOpenTouchTrace = [];
+      for (const type of ["pointerdown", "pointerup", "click"]) {
+        element.addEventListener(type, (event) => window.__foxiesDeckCustomCardOpenTouchTrace.push({
+          type,
+          trusted: event.isTrusted,
+          targetTag: event.target instanceof Element ? event.target.tagName : null,
+        }), { capture: true });
+      }
+    });
     const triggerBox = await customCardTrigger.boundingBox();
     if (!triggerBox) throw new Error("Custom-card trigger has no visible Android touch target.");
+    const sheetOpenStartedAt = Date.now();
     const openTouchPoint = await dispatchAndroidTouchTap(
       page,
       triggerBox.x + triggerBox.width / 2,
@@ -4096,6 +4169,53 @@ try {
       return panelRect.width > 0 && panelRect.height > 0 && inputRect.width > 0 && inputRect.height > 0
         && (inputHit === input || input.contains(inputHit));
     }, undefined, { timeout: 10_000 }).then(() => true).catch(() => false);
+    const sheetOpenElapsedMs = Date.now() - sheetOpenStartedAt;
+    const allBottomSheetSnapshot = await page.evaluate(() => Array.from(
+      document.querySelectorAll("[data-mobile-bottom-sheet]"),
+    ).map((element) => {
+      const style = getComputedStyle(element);
+      const rect = element.getBoundingClientRect();
+      const panel = element.querySelector("[data-mobile-bottom-sheet-panel]");
+      const panelStyle = panel ? getComputedStyle(panel) : null;
+      const panelRect = panel?.getBoundingClientRect();
+      const input = element.querySelector("#mobile-custom-term");
+      const inputRect = input?.getBoundingClientRect();
+      const inputHit = inputRect
+        ? document.elementFromPoint(inputRect.x + inputRect.width / 2, inputRect.y + inputRect.height / 2)
+        : null;
+      return {
+        tutorialLayer: element.getAttribute("data-tutorial-layer"),
+        ariaLabel: element.getAttribute("aria-label"),
+        ariaHidden: element.getAttribute("aria-hidden"),
+        visibility: style.visibility,
+        display: style.display,
+        opacity: style.opacity,
+        rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
+        panelVisibility: panelStyle?.visibility ?? null,
+        panelRect: panelRect ? { x: panelRect.x, y: panelRect.y, width: panelRect.width, height: panelRect.height } : null,
+        inputCount: element.querySelectorAll("#mobile-custom-term").length,
+        inputRect: inputRect ? { x: inputRect.x, y: inputRect.y, width: inputRect.width, height: inputRect.height } : null,
+        inputHitTarget: inputHit instanceof HTMLElement ? `${inputHit.tagName.toLowerCase()}${inputHit.id ? `#${inputHit.id}` : ""}` : null,
+      };
+    }));
+    const sheetVisibleAfterDiagnosticWait = sheetOpened || await page.waitForFunction(() => {
+      const sheet = document.querySelector('[data-mobile-bottom-sheet][data-tutorial-layer="custom-card"]');
+      const panel = sheet?.querySelector("[data-mobile-bottom-sheet-panel]");
+      if (!sheet || !panel) return false;
+      const rect = panel.getBoundingClientRect();
+      const style = getComputedStyle(sheet);
+      return style.visibility === "visible" && rect.height > 0 && rect.bottom > 0 && rect.top < innerHeight;
+    }, undefined, { timeout: 5_000 }).then(() => true).catch(() => false);
+    const jsResourcesAfterCustomSheet = await readLocalJavaScriptResources();
+    const presentationTrace = await page.evaluate(() => {
+      window.__foxiesDeckCustomCardMutationObserver?.disconnect();
+      window.__foxiesDeckCustomCardLongTaskObserver?.disconnect();
+      return {
+        states: window.__foxiesDeckCustomCardPresentationTrace ?? [],
+        longTasks: window.__foxiesDeckCustomCardLongTasks ?? [],
+      };
+    });
+    const customCardOpenTouchTrace = await page.evaluate(() => window.__foxiesDeckCustomCardOpenTouchTrace ?? []);
     const sheetDomSnapshot = await page.evaluate(() => Array.from(
       document.querySelectorAll('[data-mobile-bottom-sheet][data-tutorial-layer="custom-card"]'),
     ).map((element) => {
@@ -4130,6 +4250,8 @@ try {
     let keyboardBackDismissed = false;
     let generateTouchPoint = null;
     let generationStatus = null;
+    let jsResourcesBeforeGenerate = null;
+    let jsResourcesAfterGenerate = null;
     let generationRequestMatched = false;
     let generatedPreviewVisible = false;
     let createTouchPoint = null;
@@ -4161,9 +4283,15 @@ try {
       const serial = process.env.FOXIESDECK_ANDROID_DEVICE_SERIAL ?? "emulator-5554";
       if (inputFocused) {
         await page.waitForTimeout(800);
-        execFileSync("adb", ["-s", serial, "shell", "input", "text", typedTerm], { windowsHide: true, stdio: "pipe" });
+        for (let index = 0; index < typedTerm.length; index += 1) {
+          execFileSync("adb", ["-s", serial, "shell", "input", "text", typedTerm[index]], { windowsHide: true, stdio: "pipe" });
+          const expectedPrefix = typedTerm.slice(0, index + 1);
+          const prefixAccepted = await page.waitForFunction((expected) => document.querySelector("#mobile-custom-term")?.value === expected,
+            expectedPrefix, { timeout: 2_000 }).then(() => true).catch(() => false);
+          if (!prefixAccepted) break;
+        }
         inputValueMatched = await page.waitForFunction((expected) => document.querySelector("#mobile-custom-term")?.value === expected,
-          typedTerm, { timeout: 10_000 }).then(() => true).catch(() => false);
+          typedTerm, { timeout: 2_000 }).then(() => true).catch(() => false);
         execFileSync("adb", ["-s", serial, "shell", "input", "keyevent", "4"], { windowsHide: true, stdio: "pipe" });
         keyboardBackDismissed = await page.waitForFunction((baselineHeight) => (
           (window.visualViewport?.height ?? window.innerHeight) >= baselineHeight - 2
@@ -4177,6 +4305,7 @@ try {
       await generateButton.waitFor({ state: "attached", timeout: 5_000 });
       const generateEnabled = inputFocused && inputValueMatched && keyboardBackDismissed && await generateButton.isEnabled();
       if (generateEnabled) {
+        jsResourcesBeforeGenerate = await readLocalJavaScriptResources();
         const generateBox = await generateButton.boundingBox();
         if (!generateBox) throw new Error("Enabled card-generation button has no visible Android touch bounds.");
         const generateResponse = page.waitForResponse((response) => {
@@ -4192,6 +4321,7 @@ try {
         );
         const response = await generateResponse;
         generationStatus = response.status();
+        jsResourcesAfterGenerate = await readLocalJavaScriptResources();
         generationRequestMatched = customCardGenerationRequest?.term === typedTerm
           && customCardGenerationRequest?.targetLanguage === profile.preferredLanguageCode
           && customCardGenerationRequest?.direction === "learning-to-native";
@@ -4284,8 +4414,17 @@ try {
       landingVisible,
       authenticatedAccountMenuVisible,
       openTouchPoint,
+      customCardOpenTouchTrace,
+      sheetOpenElapsedMs,
+      jsResourcesBeforeCustomSheet,
+      jsResourcesAfterCustomSheet,
+      jsResourcesBeforeGenerate,
+      jsResourcesAfterGenerate,
       sheetOpened,
+      sheetVisibleAfterDiagnosticWait,
+      presentationTrace,
       sheetDomSnapshot,
+      allBottomSheetSnapshot,
       inputVisible,
       inputTouchPoint,
       inputFocused: inputWasFocused,
