@@ -1,0 +1,896 @@
+#!/usr/bin/env node
+import crypto from "node:crypto";
+import fs from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import path from "node:path";
+import { chromium } from "playwright";
+
+const serial = process.env.FOXIESDECK_ANDROID_DEVICE_SERIAL ?? "emulator-5554";
+const packageName = "com.LigidTools.Glidecore.vitefullqa2";
+const appOrigin = "https://www.foxiesdeck.com";
+const appPath = "/_vite-poc/";
+const workerPath = "/_vite-poc/__migration_test_root_sw__.js";
+const debugUrl = process.env.FOXIESDECK_WEBVIEW_DEBUG_URL ?? "http://127.0.0.1:9223";
+const apkPath = process.env.FOXIESDECK_VITE_MIGRATION_UPGRADE_APK;
+let expectedChunk = process.env.FOXIESDECK_VITE_MIGRATION_EXPECTED_CHUNK ?? null;
+const timeoutMs = 120_000;
+const cdpPort = new URL(debugUrl).port || "9223";
+const runId = crypto.randomUUID();
+const localSentinelKey = "__foxiesdeck_migration_sw_upgrade_qa__";
+const cookieSentinelName = "fd_migration_sw_upgrade_qa";
+const httpOnlyCookieSentinelName = "fd_migration_sw_upgrade_http_qa";
+const databaseName = "foxiesdeck-offline-v1";
+const draftSentinelKey = `__migration_sw_upgrade_qa__:${runId}`;
+let lastForwardedPid = null;
+
+function adb(args, options = {}) {
+  return execFileSync("adb", ["-s", serial, ...args], {
+    encoding: "utf8",
+    windowsHide: true,
+    stdio: ["ignore", "pipe", "pipe"],
+    ...options,
+  }).trim();
+}
+
+function sha256(value) {
+  return crypto.createHash("sha256").update(value).digest("hex");
+}
+
+function cookieIdentity(cookie) {
+  return JSON.stringify([cookie.name, cookie.domain, cookie.path, cookie.httpOnly, cookie.secure, cookie.sameSite]);
+}
+
+function summarizeIndexedDbChanges(beforeDatabases, afterDatabases) {
+  return beforeDatabases.flatMap((beforeDatabase) => {
+    const afterDatabase = afterDatabases.find((database) => database.name === beforeDatabase.name);
+    return Object.entries(beforeDatabase.stores).map(([storeName, beforeRows]) => {
+      const afterRows = afterDatabase?.stores?.[storeName] ?? [];
+      const rowMap = (rows) => new Map(rows.map((row, index) => {
+        const key = row?.key ?? row?.id ?? row?.card_source_key ?? row?.sourceKey ?? row?.profileId ?? `index:${index}`;
+        return [sha256(JSON.stringify(key)), sha256(JSON.stringify(row))];
+      }));
+      const beforeMap = rowMap(Array.isArray(beforeRows) ? beforeRows : []);
+      const afterMap = rowMap(Array.isArray(afterRows) ? afterRows : []);
+      let unchangedRows = 0;
+      let changedRows = 0;
+      let removedRows = 0;
+      for (const [key, valueDigest] of beforeMap) {
+        if (!afterMap.has(key)) removedRows += 1;
+        else if (afterMap.get(key) !== valueDigest) changedRows += 1;
+        else unchangedRows += 1;
+      }
+      let addedRows = 0;
+      for (const key of afterMap.keys()) if (!beforeMap.has(key)) addedRows += 1;
+      return {
+        database: beforeDatabase.name,
+        store: storeName,
+        beforeRows: beforeMap.size,
+        afterRows: afterMap.size,
+        unchangedRows,
+        changedRows,
+        removedRows,
+        addedRows,
+      };
+    });
+  });
+}
+
+function readPackageVersion() {
+  const output = adb(["shell", "dumpsys", "package", packageName]);
+  const versionCode = Number(output.match(/versionCode=(\d+)/)?.[1]);
+  const versionName = output.match(/versionName=([^\s]+)/)?.[1] ?? null;
+  if (!Number.isFinite(versionCode)) throw new Error("Could not read the isolated QA package version.");
+  return { versionCode, versionName };
+}
+
+function readExpectedViteChunkFromApk(apk) {
+  const entries = execFileSync("jar", ["tf", apk], {
+    encoding: "utf8",
+    windowsHide: true,
+    maxBuffer: 32 * 1024 * 1024,
+  });
+  const match = entries.match(/^assets\/foxiesdeck-vite\/assets\/(index-[A-Za-z0-9_-]+\.js)$/m);
+  if (!match) throw new Error("Could not find the bundled Vite entry chunk in the upgrade APK.");
+  return match[1];
+}
+
+async function connectToAppPage(waitTimeoutMs = timeoutMs) {
+  const deadline = Date.now() + waitTimeoutMs;
+  let lastError = "No WebView page target yet.";
+  while (Date.now() < deadline) {
+    try {
+      const currentPid = adb(["shell", "pidof", packageName]).split(/\s+/)[0];
+      if (currentPid && currentPid !== lastForwardedPid) {
+        try {
+          adb(["forward", "--remove", `tcp:${cdpPort}`]);
+        } catch {
+          // A missing stale forward is expected on the first attachment.
+        }
+        adb(["forward", `tcp:${cdpPort}`, `localabstract:webview_devtools_remote_${currentPid}`]);
+        lastForwardedPid = currentPid;
+      }
+      const targetResponse = await fetch(`${debugUrl}/json/list`);
+      const targets = targetResponse.ok ? await targetResponse.json() : [];
+      const target = targets.find((candidate) => candidate.type === "page"
+        && candidate.url.startsWith(`${appOrigin}/`));
+      if (target) {
+        const browser = await chromium.connectOverCDP(debugUrl, { timeout: 5_000 });
+        const pages = browser.contexts().flatMap((context) => context.pages());
+        const page = pages.find((candidate) => candidate.url().startsWith(`${appOrigin}/`));
+        if (page) return { browser, page, target };
+        await browser.close();
+        lastError = "CDP target exists, but Playwright did not attach to its page.";
+      }
+    } catch (error) {
+      lastError = error instanceof Error ? error.message : String(error);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 750));
+  }
+  throw new Error(`Timed out waiting for the QA WebView CDP page: ${lastError}`);
+}
+
+async function snapshotStorage(page) {
+  const browserState = await page.evaluate(async () => {
+    const localEntries = Object.fromEntries(Array.from({ length: localStorage.length }, (_, index) => {
+      const key = localStorage.key(index);
+      return key === null ? null : [key, localStorage.getItem(key)];
+    }).filter(Boolean));
+    const cookies = document.cookie.split(";").map((part) => part.trim()).filter(Boolean).sort();
+    const databases = typeof indexedDB.databases === "function" ? await indexedDB.databases() : [];
+    const indexedDb = [];
+    for (const metadata of databases) {
+      if (!metadata.name) continue;
+      const database = await new Promise((resolve) => {
+        const request = indexedDB.open(metadata.name);
+        request.onerror = () => resolve(null);
+        request.onsuccess = () => resolve(request.result);
+      });
+      if (!database) continue;
+      const stores = {};
+      for (const storeName of Array.from(database.objectStoreNames)) {
+        const values = await new Promise((resolve) => {
+          const transaction = database.transaction(storeName, "readonly");
+          const request = transaction.objectStore(storeName).getAll();
+          request.onsuccess = () => resolve(request.result);
+          request.onerror = () => resolve(null);
+        });
+        stores[storeName] = values;
+      }
+      indexedDb.push({ name: database.name, version: database.version, stores });
+      database.close();
+    }
+    return { localEntries, cookies, indexedDb };
+  });
+  const browserCookies = await page.context().cookies(appOrigin);
+  return {
+    ...browserState,
+    browserCookies: browserCookies.map(({ name, value, domain, path: cookiePath, httpOnly, secure, sameSite, expires }) => ({
+      name,
+      domain,
+      path: cookiePath,
+      httpOnly,
+      secure,
+      sameSite,
+      persistent: expires > 0,
+      valueDigest: sha256(value),
+    })),
+  };
+}
+
+async function seedQaStorageAndRootWorker(page) {
+  const existingCookies = await page.context().cookies(appOrigin);
+  if (existingCookies.some((cookie) => cookie.name === httpOnlyCookieSentinelName)) {
+    throw new Error("Reserved HttpOnly test cookie already exists.");
+  }
+  const result = await page.evaluate(async ({ runId, localSentinelKey, cookieSentinelName, databaseName, draftSentinelKey, workerPath }) => {
+    if (localStorage.getItem(localSentinelKey) !== null) throw new Error("Reserved localStorage test key already exists.");
+    if (document.cookie.split(";").some((part) => part.trim().startsWith(`${cookieSentinelName}=`))) {
+      throw new Error("Reserved cookie test key already exists.");
+    }
+    const priorRegistrations = await navigator.serviceWorker.getRegistrations();
+    const rootRegistration = priorRegistrations.find((registration) => registration.scope === `${location.origin}/`);
+    if (rootRegistration) throw new Error("A root-scope registration already exists; refusing to replace it.");
+
+    const databases = typeof indexedDB.databases === "function" ? await indexedDB.databases() : [];
+    if (!databases.some((database) => database.name === databaseName)) {
+      throw new Error("Existing offline inventory database is unavailable; refusing to create or upgrade it for this test.");
+    }
+    const database = await new Promise((resolve, reject) => {
+      const request = indexedDB.open(databaseName);
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    if (!database.objectStoreNames.contains("drafts")) {
+      database.close();
+      throw new Error("Existing offline inventory database has no drafts store; refusing a schema change.");
+    }
+    const store = database.transaction("drafts", "readonly").objectStore("drafts");
+    const existingDraft = await new Promise((resolve, reject) => {
+      const request = store.get(draftSentinelKey);
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    if (existingDraft !== undefined) {
+      database.close();
+      throw new Error("Reserved IndexedDB test key already exists.");
+    }
+    const transaction = database.transaction("drafts", "readwrite");
+    const complete = new Promise((resolve, reject) => {
+      transaction.oncomplete = resolve;
+      transaction.onerror = () => reject(transaction.error);
+      transaction.onabort = () => reject(transaction.error);
+    });
+    transaction.objectStore("drafts").put({ key: draftSentinelKey, profileId: "__migration_qa_only__", qaMarker: runId });
+    await complete;
+    database.close();
+
+    localStorage.setItem(localSentinelKey, runId);
+    document.cookie = `${cookieSentinelName}=${runId}; Path=/; Max-Age=3600; Secure; SameSite=Lax`;
+    const workerUrl = new URL(workerPath, location.origin).toString();
+    const registration = await navigator.serviceWorker.register(workerUrl, { scope: "/" });
+    await new Promise((resolve, reject) => {
+      if (registration.active?.state === "activated") return resolve();
+      const worker = registration.installing ?? registration.waiting ?? registration.active;
+      if (!worker) return reject(new Error("The synthetic root worker did not enter the install lifecycle."));
+      const timeout = setTimeout(() => reject(new Error("The synthetic root worker did not activate.")), 15_000);
+      worker.addEventListener("statechange", () => {
+        if (worker.state === "activated") {
+          clearTimeout(timeout);
+          resolve();
+        }
+        if (worker.state === "redundant") {
+          clearTimeout(timeout);
+          reject(new Error("The synthetic root worker became redundant before activation."));
+        }
+      });
+    });
+    return {
+      origin: location.origin,
+      workerScope: registration.scope,
+      workerScriptPath: new URL(registration.active?.scriptURL ?? workerUrl).pathname,
+      workerState: registration.active?.state ?? null,
+      priorRegistrationCount: priorRegistrations.length,
+      databaseVersion: database.version,
+      draftStoreExists: true,
+      localSentinelSeeded: localStorage.getItem(localSentinelKey) === runId,
+      cookieSentinelSeeded: document.cookie.includes(`${cookieSentinelName}=${runId}`),
+    };
+  }, { runId, localSentinelKey, cookieSentinelName, databaseName, draftSentinelKey, workerPath });
+  await page.context().addCookies([{
+    name: httpOnlyCookieSentinelName,
+    value: runId,
+    url: appOrigin,
+    httpOnly: true,
+    secure: true,
+    sameSite: "Lax",
+    expires: Math.floor(Date.now() / 1000) + 3600,
+  }]);
+  const browserCookies = await page.context().cookies(appOrigin);
+  const httpOnlyCookieSentinelSeeded = browserCookies.some((cookie) => cookie.name === httpOnlyCookieSentinelName
+    && cookie.value === runId && cookie.httpOnly);
+  const cookieSentinelVisibleAfterSeed = await page.evaluate(({ name, value }) => document.cookie.split(";")
+    .map((part) => part.trim()).includes(`${name}=${value}`), { name: cookieSentinelName, value: runId });
+  return { ...result, cookieSentinelVisibleAfterSeed, httpOnlyCookieSentinelSeeded };
+}
+
+async function inspectPage(page) {
+  const result = await page.evaluate(async ({ runId, localSentinelKey, cookieSentinelName, databaseName, draftSentinelKey, expectedChunk }) => {
+    const registrations = await navigator.serviceWorker.getRegistrations().catch(() => []);
+    let indexedDbSentinelPresent = false;
+    let databaseStillExists = false;
+    const databases = typeof indexedDB.databases === "function" ? await indexedDB.databases() : [];
+    const metadata = databases.find((database) => database.name === databaseName);
+    if (metadata) {
+      databaseStillExists = true;
+      const database = await new Promise((resolve) => {
+        const request = indexedDB.open(databaseName);
+        request.onerror = () => resolve(null);
+        request.onsuccess = () => resolve(request.result);
+      });
+      if (database?.objectStoreNames.contains("drafts")) {
+        const record = await new Promise((resolve) => {
+          const request = database.transaction("drafts", "readonly").objectStore("drafts").get(draftSentinelKey);
+          request.onsuccess = () => resolve(request.result);
+          request.onerror = () => resolve(null);
+        });
+        indexedDbSentinelPresent = record?.qaMarker === runId;
+      }
+      database?.close();
+    }
+    const scripts = Array.from(document.scripts, (script) => script.src).filter(Boolean);
+    const bodyText = document.body?.innerText ?? "";
+    return {
+      url: location.href,
+      title: document.title,
+      staleWorkerBody: bodyText.includes("Stale root worker response"),
+      viteRootMounted: Boolean(document.querySelector("#root")?.childNodes.length),
+      expectedViteChunkLoaded: scripts.some((src) => new URL(src, location.href).pathname.endsWith(expectedChunk)),
+      viteScripts: scripts.map((src) => new URL(src, location.href).pathname).filter((pathname) => pathname.includes("/_vite-poc/assets/")),
+      nativeLandingReady: window.__foxiesDeckNativeLandingReady === true,
+      screenInteractive: window.__foxiesDeckVitePocMilestones?.some(({ name }) => name === "screen_interactive") === true,
+      landingMilestones: window.__foxiesDeckVitePocMilestones ?? [],
+      workerRegistrations: registrations.map((registration) => ({
+        scope: registration.scope,
+        scriptPath: registration.active?.scriptURL ? new URL(registration.active.scriptURL).pathname : null,
+        state: registration.active?.state ?? registration.waiting?.state ?? registration.installing?.state ?? null,
+      })),
+      controlledByWorker: navigator.serviceWorker.controller !== null,
+      controllerScriptPath: navigator.serviceWorker.controller?.scriptURL
+        ? new URL(navigator.serviceWorker.controller.scriptURL).pathname
+        : null,
+      localSentinelPresent: localStorage.getItem(localSentinelKey) === runId,
+      cookieSentinelPresent: document.cookie.split(";").some((part) => part.trim().startsWith(`${cookieSentinelName}=`)),
+      databaseStillExists,
+      indexedDbSentinelPresent,
+      localStorageKeyCount: localStorage.length,
+      localStorageKeyNames: Array.from({ length: localStorage.length }, (_, index) => localStorage.key(index)).filter(Boolean),
+      visibleTextLength: bodyText.length,
+    };
+  }, { runId, localSentinelKey, cookieSentinelName, databaseName, draftSentinelKey, expectedChunk });
+  const browserCookies = await page.context().cookies(appOrigin);
+  return {
+    ...result,
+    httpOnlyCookieSentinelPresent: browserCookies.some((cookie) => cookie.name === httpOnlyCookieSentinelName
+      && cookie.value === runId && cookie.httpOnly),
+  };
+}
+
+async function waitForInteractiveVitePage(report) {
+  const deadline = Date.now() + timeoutMs;
+  let lastState = "No post-preflight Vite page observed yet.";
+  while (Date.now() < deadline) {
+    let attached = null;
+    try {
+      attached = await connectToAppPage(Math.min(6_000, deadline - Date.now()));
+      await attached.page.waitForFunction((chunkName) => {
+        const milestones = window.__foxiesDeckVitePocMilestones ?? [];
+        const hasExpectedBundle = Array.from(document.scripts, (script) => script.src)
+          .some((src) => src && new URL(src, location.href).pathname.endsWith(chunkName));
+        const interactive = milestones.some(({ name }) => name === "screen_interactive");
+        return location.pathname.startsWith("/_vite-poc/")
+          && !location.pathname.includes("__native_preflight__")
+          && hasExpectedBundle
+          && Boolean(document.querySelector("#root")?.childNodes.length)
+          && interactive;
+      }, expectedChunk, { timeout: Math.min(7_500, deadline - Date.now()) });
+      const observed = await inspectPage(attached.page);
+      if (observed.viteRootMounted && observed.expectedViteChunkLoaded && observed.screenInteractive
+        && !observed.staleWorkerBody) {
+        report.recoveryTarget = {
+          url: observed.url,
+          title: observed.title,
+          milestones: observed.landingMilestones,
+          workerRegistrations: observed.workerRegistrations,
+        };
+        return { ...attached, observed };
+      }
+      lastState = JSON.stringify({
+        url: observed.url,
+        title: observed.title,
+        staleWorkerBody: observed.staleWorkerBody,
+        viteRootMounted: observed.viteRootMounted,
+        expectedViteChunkLoaded: observed.expectedViteChunkLoaded,
+        screenInteractive: observed.screenInteractive,
+      });
+    } catch (error) {
+      lastState = error instanceof Error ? error.message : String(error);
+    }
+    if (attached?.browser) await attached.browser.close().catch(() => undefined);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  throw new Error(`Timed out waiting for the recovered interactive local Vite page: ${lastState}`);
+}
+
+async function cleanupTestData(page) {
+  const result = await page.evaluate(async ({ localSentinelKey, cookieSentinelName, databaseName, draftSentinelKey, workerPath }) => {
+    let removedRootWorker = false;
+    const registrations = await navigator.serviceWorker.getRegistrations().catch(() => []);
+    for (const registration of registrations) {
+      const scriptPath = registration.active?.scriptURL
+        ? new URL(registration.active.scriptURL).pathname
+        : registration.waiting?.scriptURL
+          ? new URL(registration.waiting.scriptURL).pathname
+          : registration.installing?.scriptURL
+            ? new URL(registration.installing.scriptURL).pathname
+            : null;
+      if (scriptPath === workerPath) removedRootWorker = await registration.unregister() || removedRootWorker;
+    }
+    if (localStorage.getItem(localSentinelKey) !== null) localStorage.removeItem(localSentinelKey);
+    document.cookie = `${cookieSentinelName}=; Path=/; Max-Age=0; Secure; SameSite=Lax`;
+    const databases = typeof indexedDB.databases === "function" ? await indexedDB.databases() : [];
+    if (databases.some((database) => database.name === databaseName)) {
+      const database = await new Promise((resolve) => {
+        const request = indexedDB.open(databaseName);
+        request.onerror = () => resolve(null);
+        request.onsuccess = () => resolve(request.result);
+      });
+      if (database?.objectStoreNames.contains("drafts")) {
+        const transaction = database.transaction("drafts", "readwrite");
+        const completed = new Promise((resolve, reject) => {
+          transaction.oncomplete = resolve;
+          transaction.onerror = () => reject(transaction.error);
+          transaction.onabort = () => reject(transaction.error);
+        });
+        transaction.objectStore("drafts").delete(draftSentinelKey);
+        await completed;
+      }
+      database?.close();
+    }
+    return {
+      removedOnlySyntheticWorker: removedRootWorker,
+      localSentinelAbsent: localStorage.getItem(localSentinelKey) === null,
+      cookieSentinelAbsent: !document.cookie.split(";").some((part) => part.trim().startsWith(`${cookieSentinelName}=`)),
+    };
+  }, { localSentinelKey, cookieSentinelName, databaseName, draftSentinelKey, workerPath });
+  await page.context().clearCookies({ name: httpOnlyCookieSentinelName });
+  const remainingCookies = await page.context().cookies(appOrigin);
+  return {
+    ...result,
+    httpOnlyCookieSentinelAbsent: !remainingCookies.some((cookie) => cookie.name === httpOnlyCookieSentinelName),
+  };
+}
+
+async function main() {
+  if (process.argv.includes("--cookie-probe")) {
+    const { browser, page } = await connectToAppPage();
+    const jsCookieName = "fd_migration_js_cookie_probe";
+    const httpOnlyName = "fd_migration_http_cookie_probe";
+    try {
+      await page.context().addCookies([{
+        name: httpOnlyName,
+        value: runId,
+        url: appOrigin,
+        httpOnly: true,
+        secure: true,
+        sameSite: "Lax",
+        expires: Math.floor(Date.now() / 1000) + 3600,
+      }]);
+      const jsCookieSet = await page.evaluate(({ name, value }) => {
+        document.cookie = `${name}=${value}; Path=/; Max-Age=3600; Secure; SameSite=Lax`;
+        return document.cookie.split(";").map((part) => part.trim()).includes(`${name}=${value}`);
+      }, { name: jsCookieName, value: runId });
+      const cookiesBeforeCleanup = await page.context().cookies(appOrigin);
+      const result = {
+        url: page.url(),
+        jsCookieSet,
+        jsCookieVisibleToDocument: await page.evaluate((name) => document.cookie.split(";")
+          .some((part) => part.trim().startsWith(`${name}=`)), jsCookieName),
+        httpOnlyCookieVisibleToCdp: cookiesBeforeCleanup.some((cookie) => cookie.name === httpOnlyName
+          && cookie.value === runId && cookie.httpOnly),
+      };
+      await page.evaluate((name) => { document.cookie = `${name}=; Path=/; Max-Age=0; Secure; SameSite=Lax`; }, jsCookieName);
+      await page.context().clearCookies({ name: httpOnlyName });
+      const cookiesAfterCleanup = await page.context().cookies(appOrigin);
+      result.jsCookieAbsentAfterCleanup = !await page.evaluate((name) => document.cookie.split(";")
+        .some((part) => part.trim().startsWith(`${name}=`)), jsCookieName);
+      result.httpOnlyCookieAbsentAfterCleanup = !cookiesAfterCleanup.some((cookie) => cookie.name === httpOnlyName);
+      console.log(JSON.stringify(result, null, 2));
+    } finally {
+      await browser.close();
+    }
+    return;
+  }
+  if (process.argv.includes("--inspect-app")) {
+    const { browser, page } = await connectToAppPage();
+    try {
+      const state = await page.evaluate(async () => ({
+        url: location.href,
+        title: document.title,
+        bodyTextLength: document.body?.innerText?.length ?? 0,
+        viteRootMounted: Boolean(document.querySelector("#root")?.childNodes.length),
+        scriptPaths: Array.from(document.scripts, (script) => script.src).filter(Boolean)
+          .map((src) => new URL(src, location.href).pathname),
+        milestones: window.__foxiesDeckVitePocMilestones ?? [],
+        serviceWorkerRegistrations: (await navigator.serviceWorker.getRegistrations()).map((registration) => ({
+          scope: registration.scope,
+          scriptPath: registration.active?.scriptURL ? new URL(registration.active.scriptURL).pathname : null,
+        })),
+        databaseNames: (typeof indexedDB.databases === "function" ? await indexedDB.databases() : [])
+          .map((database) => database.name),
+        localStorageKeyCount: localStorage.length,
+      }));
+      console.log(JSON.stringify(state, null, 2));
+    } finally {
+      await browser.close();
+    }
+    return;
+  }
+  if (process.argv.includes("--inspect-test-residue")) {
+    const { browser, page } = await connectToAppPage();
+    try {
+      const residue = await page.evaluate(async ({ localSentinelKey, cookieSentinelName, databaseName, workerPath }) => {
+        const registrations = await navigator.serviceWorker.getRegistrations().catch(() => []);
+        const databaseMetadata = typeof indexedDB.databases === "function" ? await indexedDB.databases() : [];
+        let syntheticDrafts = [];
+        if (databaseMetadata.some((database) => database.name === databaseName)) {
+          const database = await new Promise((resolve) => {
+            const request = indexedDB.open(databaseName);
+            request.onerror = () => resolve(null);
+            request.onsuccess = () => resolve(request.result);
+          });
+          if (database?.objectStoreNames.contains("drafts")) {
+            syntheticDrafts = await new Promise((resolve) => {
+              const request = database.transaction("drafts", "readonly").objectStore("drafts").getAll();
+              request.onsuccess = () => resolve(request.result.filter((record) => typeof record?.key === "string"
+                && record.key.startsWith("__migration_sw_upgrade_qa__:")
+                && typeof record.qaMarker === "string").map(({ key, qaMarker }) => ({ key, qaMarker })));
+              request.onerror = () => resolve([]);
+            });
+          }
+          database?.close();
+        }
+        const cookie = document.cookie.split(";").map((part) => part.trim())
+          .find((part) => part.startsWith(`${cookieSentinelName}=`)) ?? null;
+        const workerRegistrations = registrations.map((registration) => ({
+          scope: registration.scope,
+          scriptPath: [registration.active, registration.waiting, registration.installing]
+            .find((worker) => worker?.scriptURL)?.scriptURL
+            ? new URL([registration.active, registration.waiting, registration.installing]
+              .find((worker) => worker?.scriptURL).scriptURL).pathname
+            : null,
+        }));
+        return {
+          url: location.href,
+          title: document.title,
+          viteRootMounted: Boolean(document.querySelector("#root")?.childNodes.length),
+          rootServiceWorkerRegistrations: workerRegistrations.filter((registration) => registration.scope === `${location.origin}/`),
+          syntheticLocalSentinel: localStorage.getItem(localSentinelKey),
+          syntheticCookie: cookie,
+          syntheticDrafts,
+          offlineDatabaseStillPresent: databaseMetadata.some((database) => database.name === databaseName),
+          localStorageKeyCount: localStorage.length,
+        };
+      }, { localSentinelKey, cookieSentinelName, databaseName, workerPath });
+      const browserCookies = await page.context().cookies(appOrigin);
+      residue.httpOnlyCookieSentinel = browserCookies.some((cookie) => cookie.name === httpOnlyCookieSentinelName)
+        ? { name: httpOnlyCookieSentinelName, httpOnly: browserCookies.find((cookie) => cookie.name === httpOnlyCookieSentinelName).httpOnly }
+        : null;
+      console.log(JSON.stringify(residue, null, 2));
+    } finally {
+      await browser.close();
+    }
+    return;
+  }
+  if (process.argv.includes("--cleanup-probe")) {
+    const { browser, page } = await connectToAppPage();
+    try {
+      const cleanup = await page.evaluate(async ({ localSentinelKey, cookieSentinelName, databaseName, workerPath }) => {
+        const registrations = await navigator.serviceWorker.getRegistrations().catch(() => []);
+        const removedWorkerCount = await Promise.all(registrations.filter((registration) => [
+          registration.active,
+          registration.waiting,
+          registration.installing,
+        ].some((worker) => worker?.scriptURL && new URL(worker.scriptURL).pathname === workerPath))
+          .map((registration) => registration.unregister())).then((results) => results.filter(Boolean).length);
+        const hadLocalSentinel = localStorage.getItem(localSentinelKey) !== null;
+        localStorage.removeItem(localSentinelKey);
+        document.cookie = `${cookieSentinelName}=; Path=/; Max-Age=0; Secure; SameSite=Lax`;
+        let removedDraftCount = 0;
+        const databaseMetadata = typeof indexedDB.databases === "function" ? await indexedDB.databases() : [];
+        if (databaseMetadata.some((database) => database.name === databaseName)) {
+          const database = await new Promise((resolve) => {
+            const request = indexedDB.open(databaseName);
+            request.onerror = () => resolve(null);
+            request.onsuccess = () => resolve(request.result);
+          });
+          if (database?.objectStoreNames.contains("drafts")) {
+            const store = database.transaction("drafts", "readonly").objectStore("drafts");
+            const records = await new Promise((resolve) => {
+              const request = store.getAll();
+              request.onsuccess = () => resolve(request.result);
+              request.onerror = () => resolve([]);
+            });
+            const qaKeys = records.filter((record) => typeof record?.key === "string"
+              && record.key.startsWith("__migration_sw_upgrade_qa__:")
+              && typeof record.qaMarker === "string").map((record) => record.key);
+            if (qaKeys.length) {
+              const transaction = database.transaction("drafts", "readwrite");
+              const completed = new Promise((resolve, reject) => {
+                transaction.oncomplete = resolve;
+                transaction.onerror = () => reject(transaction.error);
+                transaction.onabort = () => reject(transaction.error);
+              });
+              for (const key of qaKeys) transaction.objectStore("drafts").delete(key);
+              await completed;
+              removedDraftCount = qaKeys.length;
+            }
+          }
+          database?.close();
+        }
+        const remaining = await navigator.serviceWorker.getRegistrations().catch(() => []);
+        return {
+          removedOnlySyntheticWorkerCount: removedWorkerCount,
+          rootWorkerStillRegistered: remaining.some((registration) => registration.scope === `${location.origin}/`),
+          removedSyntheticLocalSentinel: hadLocalSentinel,
+          syntheticCookieAbsent: !document.cookie.split(";").some((part) => part.trim().startsWith(`${cookieSentinelName}=`)),
+          removedSyntheticDraftCount: removedDraftCount,
+          offlineDatabaseStillPresent: databaseMetadata.some((database) => database.name === databaseName),
+        };
+      }, { localSentinelKey, cookieSentinelName, databaseName, workerPath });
+      await page.context().clearCookies({ name: httpOnlyCookieSentinelName });
+      const cookiesAfterCleanup = await page.context().cookies(appOrigin);
+      cleanup.httpOnlyCookieSentinelAbsent = !cookiesAfterCleanup.some((cookie) => cookie.name === httpOnlyCookieSentinelName);
+      console.log(JSON.stringify({ cleanup, currentUrl: page.url() }, null, 2));
+    } finally {
+      await browser.close();
+    }
+    return;
+  }
+  if (process.argv.includes("--probe")) {
+    const { browser, page } = await connectToAppPage();
+    try {
+      const result = await page.evaluate(async (workerPath) => {
+        const response = await fetch(workerPath, { cache: "no-store" });
+        return {
+          url: location.href,
+          workerResponseStatus: response.status,
+          contentType: response.headers.get("content-type"),
+          serviceWorkerAllowed: response.headers.get("service-worker-allowed"),
+          responseText: (await response.text()).slice(0, 200),
+          registrations: (await navigator.serviceWorker.getRegistrations()).map((registration) => ({
+            scope: registration.scope,
+            scriptPath: registration.active?.scriptURL ? new URL(registration.active.scriptURL).pathname : null,
+          })),
+        };
+      }, workerPath);
+      if (process.argv.includes("--register-probe")) {
+        result.registrationProbe = await page.evaluate(async (scriptPath) => {
+          try {
+            const registration = await navigator.serviceWorker.register(scriptPath, { scope: "/" });
+            await registration.update();
+            return { succeeded: true, scope: registration.scope, activeState: registration.active?.state ?? null };
+          } catch (error) {
+            return { succeeded: false, error: error instanceof Error ? error.message : String(error) };
+          } finally {
+            const registrations = await navigator.serviceWorker.getRegistrations().catch(() => []);
+            const workerUrl = new URL(scriptPath, location.origin).toString();
+            await Promise.all(registrations.filter((candidate) => [candidate.active, candidate.waiting, candidate.installing]
+              .some((worker) => worker?.scriptURL === workerUrl))
+              .map((candidate) => candidate.unregister()));
+          }
+        }, workerPath);
+      }
+      console.log(JSON.stringify(result, null, 2));
+    } finally {
+      await browser.close();
+    }
+    return;
+  }
+  const expectedInstalledBefore = Number(process.env.FOXIESDECK_VITE_MIGRATION_EXPECTED_INSTALLED_VERSION ?? 15);
+  const expectedInstalledAfter = Number(process.env.FOXIESDECK_VITE_MIGRATION_EXPECTED_UPGRADE_VERSION ?? 16);
+  if (!apkPath) throw new Error("Set FOXIESDECK_VITE_MIGRATION_UPGRADE_APK to the already-built, isolated QA APK.");
+  const apk = path.resolve(apkPath);
+  await fs.access(apk);
+  expectedChunk ??= readExpectedViteChunkFromApk(apk);
+  const installedBefore = readPackageVersion();
+  if (installedBefore.versionCode !== expectedInstalledBefore) {
+    throw new Error(`Expected isolated versionCode ${expectedInstalledBefore}; found ${installedBefore.versionCode}.`);
+  }
+
+  const report = {
+    test: "android-local-vite-root-service-worker-offline-upgrade",
+    runId,
+    serial,
+    packageName,
+    installedBefore,
+    apk: { name: path.basename(apk), bytes: (await fs.stat(apk)).size, sha256: sha256(await fs.readFile(apk)) },
+    expectedViteChunk: expectedChunk,
+    prepared: false,
+    staleRootWorkerReproduced: false,
+    upgradeInstalled: false,
+    offlineColdStart: null,
+    storagePreserved: null,
+    legacyRootWorkerRetired: null,
+    cleanup: null,
+    errors: [],
+  };
+  const networkBefore = {
+    airplaneMode: adb(["shell", "settings", "get", "global", "airplane_mode_on"]),
+    wifi: adb(["shell", "settings", "get", "global", "wifi_on"]),
+    mobileData: adb(["shell", "settings", "get", "global", "mobile_data"]),
+  };
+  let networkChanged = false;
+  let originalStorage = null;
+  let browser = null;
+  let page = null;
+  let cleanupDone = false;
+
+  try {
+    ({ browser, page } = await connectToAppPage());
+    const before = await snapshotStorage(page);
+    originalStorage = {
+      localEntryDigests: Object.fromEntries(Object.entries(before.localEntries).map(([key, value]) => [key, sha256(String(value))])),
+      localKeyNames: Object.keys(before.localEntries).sort(),
+      cookieDigests: before.cookies.map(sha256).sort(),
+      browserCookies: before.browserCookies.map((cookie) => ({
+        identity: cookieIdentity(cookie),
+        valueDigest: cookie.valueDigest,
+      })),
+      indexedDb: before.indexedDb.map((database) => ({
+        name: database.name,
+        version: database.version,
+        stores: Object.fromEntries(Object.entries(database.stores).map(([store, values]) => [store, {
+          count: Array.isArray(values) ? values.length : null,
+          keyDigest: sha256(JSON.stringify(Array.isArray(values) ? values.map((value) => value?.key ?? value?.id ?? null) : [])),
+          valueDigest: sha256(JSON.stringify(Array.isArray(values) ? values : [])),
+        }])),
+      })),
+    };
+    report.preUpgradeStorageCounts = {
+      localStorageKeys: before.localEntries ? Object.keys(before.localEntries).length : 0,
+      cookies: before.cookies.length,
+      browserCookies: before.browserCookies.length,
+      httpOnlyCookies: before.browserCookies.filter((cookie) => cookie.httpOnly).length,
+      databases: originalStorage.indexedDb.length,
+      offlineDatabasePresent: originalStorage.indexedDb.some((database) => database.name === databaseName),
+    };
+
+    const seedResult = await seedQaStorageAndRootWorker(page);
+    report.prepared = true;
+    report.seededTestData = seedResult;
+    report.syntheticWorkerScope = seedResult.workerScope;
+    await page.goto(`${appOrigin}${appPath}?migration-sw-stale=${runId}`, {
+      waitUntil: "domcontentloaded",
+      timeout: 20_000,
+    });
+    report.staleWorkerBeforeUpgrade = await page.evaluate(({ cookieSentinelName, runId }) => ({
+      title: document.title,
+      bodyMarker: document.body?.innerText.includes("Stale root worker response") ?? false,
+      controllerScriptPath: navigator.serviceWorker.controller?.scriptURL
+        ? new URL(navigator.serviceWorker.controller.scriptURL).pathname
+        : null,
+      visibleCookieSentinelPresent: document.cookie.split(";").some((part) => part.trim()
+        .startsWith(`${cookieSentinelName}=${runId}`)),
+    }), { cookieSentinelName, runId });
+    const preUpgradeBrowserCookies = await page.context().cookies(appOrigin);
+    report.staleWorkerBeforeUpgrade.httpOnlyCookieSentinelPresent = preUpgradeBrowserCookies.some((cookie) => (
+      cookie.name === httpOnlyCookieSentinelName && cookie.value === runId && cookie.httpOnly
+    ));
+    report.staleRootWorkerReproduced = report.staleWorkerBeforeUpgrade.bodyMarker
+      && report.staleWorkerBeforeUpgrade.controllerScriptPath === workerPath;
+    report.preUpgradeStaleNavigationObserved = report.staleWorkerBeforeUpgrade.bodyMarker;
+    if (browser) await browser.close();
+    browser = null;
+
+    adb(["shell", "am", "force-stop", packageName]);
+    lastForwardedPid = null;
+    const installResult = adb(["install", "-r", apk]);
+    report.installResult = installResult;
+    report.installedAfterUpgrade = readPackageVersion();
+    if (report.installedAfterUpgrade.versionCode !== expectedInstalledAfter) {
+      throw new Error(`Expected upgraded isolated versionCode ${expectedInstalledAfter}; found ${report.installedAfterUpgrade.versionCode}.`);
+    }
+    report.upgradeInstalled = true;
+
+    networkChanged = true;
+    adb(["shell", "svc", "wifi", "disable"]);
+    adb(["shell", "svc", "data", "disable"]);
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    report.networkDuringTest = {
+      airplaneMode: adb(["shell", "settings", "get", "global", "airplane_mode_on"]),
+      wifi: adb(["shell", "settings", "get", "global", "wifi_on"]),
+      mobileData: adb(["shell", "settings", "get", "global", "mobile_data"]),
+    };
+    if (report.networkDuringTest.airplaneMode !== networkBefore.airplaneMode || report.networkDuringTest.wifi !== "0"
+      || report.networkDuringTest.mobileData !== "0") {
+      throw new Error(`Could not establish the required offline test state: ${JSON.stringify(report.networkDuringTest)}`);
+    }
+
+    adb([
+      "shell", "am", "start", "-n", `${packageName}/.LauncherActivity`,
+      "--ez", "vite-poc-enable-cdp", "true",
+      "--ez", "vite-poc-force-service-worker-preflight", "true",
+    ]);
+    ({ browser, page, observed: report.offlineColdStart } = await waitForInteractiveVitePage(report));
+    const observed = report.offlineColdStart;
+    const storageAfterUpgrade = await snapshotStorage(page);
+    const afterLocalEntryDigests = Object.fromEntries(Object.entries(storageAfterUpgrade.localEntries)
+      .map(([key, value]) => [key, sha256(String(value))]));
+    const afterBrowserCookies = new Map(storageAfterUpgrade.browserCookies.map((cookie) => [cookieIdentity(cookie), cookie.valueDigest]));
+    const afterIndexedDb = storageAfterUpgrade.indexedDb.map((database) => ({
+      name: database.name,
+      version: database.version,
+      stores: Object.fromEntries(Object.entries(database.stores).map(([store, values]) => [store, {
+        count: Array.isArray(values) ? values.length : null,
+        keyDigest: sha256(JSON.stringify(Array.isArray(values) ? values.map((value) => value?.key ?? value?.id ?? null) : [])),
+        valueDigest: sha256(JSON.stringify(Array.isArray(values) ? values : [])),
+      }])),
+    }));
+    const afterDatabasesByName = new Map(afterIndexedDb.map((database) => [database.name, database]));
+    const existingIndexedDbUnchanged = originalStorage.indexedDb.every((database) => {
+      const afterDatabase = afterDatabasesByName.get(database.name);
+      if (!afterDatabase || afterDatabase.version !== database.version) return false;
+      return Object.entries(database.stores).every(([storeName, beforeStore]) => {
+        const afterStore = afterDatabase.stores[storeName];
+        return afterStore
+          && afterStore.count === beforeStore.count
+          && afterStore.keyDigest === beforeStore.keyDigest
+          && afterStore.valueDigest === beforeStore.valueDigest;
+      });
+    });
+    report.storagePreserved = {
+      syntheticLocalStorage: observed.localSentinelPresent,
+      syntheticCookie: observed.cookieSentinelPresent,
+      syntheticHttpOnlyCookie: observed.httpOnlyCookieSentinelPresent,
+      offlineDatabase: observed.databaseStillExists,
+      syntheticIndexedDbDraft: observed.indexedDbSentinelPresent,
+      preUpgradeLocalKeysStillPresent: originalStorage.localKeyNames.every((key) => observed.localStorageKeyNames.includes(key)),
+      preUpgradeLocalEntriesUnchanged: originalStorage.localKeyNames.every((key) => (
+        afterLocalEntryDigests[key] === originalStorage.localEntryDigests[key]
+      )),
+      preUpgradeCookiesUnchanged: originalStorage.cookieDigests.every((digest) => storageAfterUpgrade.cookies
+        .filter((cookie) => !cookie.startsWith(`${cookieSentinelName}=`))
+        .map(sha256)
+        .includes(digest)),
+      preUpgradeBrowserCookiesUnchanged: originalStorage.browserCookies.every((cookie) => (
+        afterBrowserCookies.get(cookie.identity) === cookie.valueDigest
+      )),
+      preUpgradeIndexedDbRowsUnchanged: existingIndexedDbUnchanged,
+      indexedDbStoreDiffs: summarizeIndexedDbChanges(before.indexedDb, storageAfterUpgrade.indexedDb),
+    };
+    report.legacyRootWorkerRetired = !observed.workerRegistrations.some((registration) => registration.scope === `${appOrigin}/`);
+    report.offlineColdStart.appBundleAndReactRootPresent = observed.expectedViteChunkLoaded && observed.viteRootMounted;
+    report.offlineColdStart.didNotRenderStaleWorker = !observed.staleWorkerBody;
+
+    const cleanupResult = await cleanupTestData(page);
+    cleanupDone = true;
+    report.cleanup = cleanupResult;
+    const afterCleanup = await inspectPage(page).catch(() => null);
+    report.postCleanupPage = afterCleanup;
+  } catch (error) {
+    report.errors.push(error instanceof Error ? error.message : String(error));
+  } finally {
+    if (browser) {
+      if (page && !cleanupDone) {
+        report.cleanup = await cleanupTestData(page).catch((error) => ({
+          error: error instanceof Error ? error.message : String(error),
+        }));
+      }
+      await browser.close().catch(() => undefined);
+    }
+    if (networkChanged) {
+      try {
+        adb(["shell", "svc", "wifi", networkBefore.wifi === "1" ? "enable" : "disable"]);
+        adb(["shell", "svc", "data", networkBefore.mobileData === "1" ? "enable" : "disable"]);
+        report.networkRestored = {
+          airplaneMode: adb(["shell", "settings", "get", "global", "airplane_mode_on"]),
+          wifi: adb(["shell", "settings", "get", "global", "wifi_on"]),
+          mobileData: adb(["shell", "settings", "get", "global", "mobile_data"]),
+        };
+      } catch (error) {
+        report.errors.push(`Network restoration error: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+  }
+
+  const supportDir = "D:\\FoxiesDeckMigrationSupport\\artifacts";
+  await fs.mkdir(supportDir, { recursive: true });
+  const outputPath = path.join(supportDir, `android-vite-sw-upgrade-${new Date().toISOString().replaceAll(":", "-")}.json`);
+  await fs.writeFile(outputPath, `${JSON.stringify(report, null, 2)}\n`, "utf8");
+  console.log(JSON.stringify({ outputPath, report }, null, 2));
+  const passed = report.staleRootWorkerReproduced === true
+    && report.upgradeInstalled
+    && report.seededTestData?.localSentinelSeeded === true
+    && report.seededTestData?.cookieSentinelVisibleAfterSeed === true
+    && report.seededTestData?.httpOnlyCookieSentinelSeeded === true
+    && report.offlineColdStart?.didNotRenderStaleWorker === true
+    && report.offlineColdStart?.appBundleAndReactRootPresent === true
+    && report.storagePreserved?.syntheticLocalStorage === true
+    && report.storagePreserved?.syntheticCookie === true
+    && report.storagePreserved?.syntheticHttpOnlyCookie === true
+    && report.storagePreserved?.offlineDatabase === true
+    && report.storagePreserved?.syntheticIndexedDbDraft === true
+    && report.storagePreserved?.preUpgradeLocalEntriesUnchanged === true
+    && report.storagePreserved?.preUpgradeBrowserCookiesUnchanged === true
+    && report.storagePreserved?.preUpgradeIndexedDbRowsUnchanged === true
+    && report.legacyRootWorkerRetired === true
+    && report.cleanup?.localSentinelAbsent === true
+    && report.cleanup?.cookieSentinelAbsent === true
+    && report.cleanup?.httpOnlyCookieSentinelAbsent === true
+    && report.networkRestored?.airplaneMode === networkBefore.airplaneMode
+    && report.networkRestored?.wifi === networkBefore.wifi
+    && report.networkRestored?.mobileData === networkBefore.mobileData;
+  process.exitCode = passed ? 0 : 1;
+}
+
+await main();

@@ -106,6 +106,7 @@ public class LauncherActivity extends Activity {
     private boolean vitePocReinitializingWebViewAfterServiceWorkerPreflight;
     private boolean vitePocDetailedProfileEnabled;
     private boolean vitePocCdpEnabled;
+    private boolean vitePocForceServiceWorkerPreflightForTesting;
     private boolean vitePocStartupFailureDialogVisible;
     private Uri vitePocPendingLaunchAfterServiceWorkerPreflight;
     private volatile String vitePocServiceWorkerPreflightScript;
@@ -206,6 +207,10 @@ public class LauncherActivity extends Activity {
                 && pendingLaunchIntent.getBooleanExtra("vite-poc-detailed-profile", false);
         vitePocCdpEnabled = pendingLaunchIntent != null
                 && pendingLaunchIntent.getBooleanExtra("vite-poc-enable-cdp", false);
+        vitePocForceServiceWorkerPreflightForTesting = vitePocMode
+                && (getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
+                && pendingLaunchIntent != null
+                && pendingLaunchIntent.getBooleanExtra("vite-poc-force-service-worker-preflight", false);
         nativeLoadingTestMode = isNativeLoadingTestIntent(pendingLaunchIntent);
         nativeLoadingDiagnosticsEnabled = isNativeLoadingDiagnosticsIntent(pendingLaunchIntent);
         logNativeStartupStage("activity_created");
@@ -3859,11 +3864,15 @@ public class LauncherActivity extends Activity {
      */
     private void loadViteBundleAfterServiceWorkerPreflight(Uri launch) {
         if (webView == null || launch == null) return;
-        if (getSharedPreferences(NATIVE_LOADING_PREFERENCES, MODE_PRIVATE)
+        if (!vitePocForceServiceWorkerPreflightForTesting
+                && getSharedPreferences(NATIVE_LOADING_PREFERENCES, MODE_PRIVATE)
                 .getInt(VITE_LEGACY_SW_PREFLIGHT_VERSION_KEY, 0) >= VITE_LEGACY_SW_PREFLIGHT_VERSION) {
             logNativeStartupStage("legacy_sw_preflight_skipped_after_verified_cleanup");
             webView.loadUrl(launch.toString());
             return;
+        }
+        if (vitePocForceServiceWorkerPreflightForTesting) {
+            logNativeStartupStage("legacy_sw_preflight_forced_for_debug_qa");
         }
 
         String appOrigin = "https://www.foxiesdeck.com";

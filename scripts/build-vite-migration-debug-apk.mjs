@@ -178,7 +178,7 @@ async function main() {
 
     const viteEnvironment = {
       ...process.env,
-      FOXIESDECK_ENV_DIR: SOURCE_REPO,
+      FOXIESDECK_ENV_DIR: process.env.FOXIESDECK_ENV_DIR ?? SOURCE_REPO,
       FOXIESDECK_VITE_OUT_DIR: path.relative(ROOT, viteOutput),
       FOXIESDECK_VITE_SOURCE_MAP: "0",
       FOXIESDECK_VITE_REACT_PROFILER: "0",
