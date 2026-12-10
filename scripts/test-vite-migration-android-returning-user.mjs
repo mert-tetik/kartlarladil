@@ -215,6 +215,54 @@ async function dispatchAndroidTouchTap(page, x, y) {
     displaySize: mapped.displaySize,
   };
 }
+async function armAndroidTouchProbe(page, locator, probeName) {
+  return locator.evaluate((element, name) => {
+    const rect = element.getBoundingClientRect();
+    const x = rect.x + rect.width / 2;
+    const y = rect.y + rect.height / 2;
+    const summarize = (candidate) => {
+      const style = getComputedStyle(candidate);
+      const box = candidate.getBoundingClientRect();
+      return {
+        tag: candidate.tagName,
+        id: candidate.id || null,
+        className: typeof candidate.className === "string" ? candidate.className : null,
+        role: candidate.getAttribute("role"),
+        ariaLabel: candidate.getAttribute("aria-label"),
+        testId: candidate.getAttribute("data-testid"),
+        pointerEvents: style.pointerEvents,
+        position: style.position,
+        zIndex: style.zIndex,
+        rect: { x: box.x, y: box.y, width: box.width, height: box.height },
+        isTarget: candidate === element,
+        containsTarget: candidate.contains(element),
+      };
+    };
+    const events = [];
+    const listener = (event) => {
+      if (Math.abs(event.clientX - x) <= Math.max(rect.width / 2, 1)
+        && Math.abs(event.clientY - y) <= Math.max(rect.height / 2, 1)) {
+        events.push({
+          type: event.type,
+          trusted: event.isTrusted,
+          clientX: event.clientX,
+          clientY: event.clientY,
+          target: event.target instanceof Element ? summarize(event.target) : null,
+          composedPath: event.composedPath().slice(0, 6)
+            .filter((entry) => entry instanceof Element)
+            .map(summarize),
+        });
+      }
+    };
+    for (const type of ["pointerdown", "pointerup", "click"]) {
+      document.addEventListener(type, listener, true);
+    }
+    const stack = document.elementsFromPoint(x, y).slice(0, 8).map(summarize);
+    const probes = window.__foxiesDeckAndroidTouchProbes ??= {};
+    probes[name] = events;
+    return { rect: rect.toJSON(), center: { x, y }, stack };
+  }, probeName);
+}
 async function dispatchAndroidTouchSwipe(page, startX, startY, endX, endY, durationMs = 350) {
   const mapped = await mapAndroidTouchPoints(page, [{ x: startX, y: startY }, { x: endX, y: endY }]);
   const [startPoint, endPoint] = mapped.points;
@@ -3592,6 +3640,7 @@ try {
     await trigger.waitFor({ state: "visible", timeout: 10_000 });
     const triggerBox = await trigger.boundingBox();
     if (!triggerBox) throw new Error("Landing language control has no visible Android touch target.");
+    const triggerAndroidProbe = await armAndroidTouchProbe(page, trigger, "landing-language-trigger");
     const triggerHitTest = await trigger.evaluate((element) => {
       window.__foxiesDeckLanguageTouchTrace = [];
       for (const type of ["pointerdown", "pointerup", "click"]) {
@@ -3613,6 +3662,7 @@ try {
     await page.waitForTimeout(500);
     const interactionDiagnostics = await page.evaluate(() => ({
       triggerEvents: window.__foxiesDeckLanguageTouchTrace ?? [],
+      androidTouchEvents: window.__foxiesDeckAndroidTouchProbes?.["landing-language-trigger"] ?? [],
       sheets: Array.from(document.querySelectorAll("[data-mobile-bottom-sheet]")).map((element) => ({
         label: element.getAttribute("aria-label"),
         ariaHidden: element.getAttribute("aria-hidden"),
@@ -3650,6 +3700,7 @@ try {
       authenticatedAccountMenuVisible,
       setupAccountMenuClosedByTouch,
       triggerHitTest,
+      triggerAndroidProbe,
       openTouchPoint,
       interactionDiagnostics,
       opened,
@@ -3663,6 +3714,7 @@ try {
     await trigger.waitFor({ state: "visible", timeout: 10_000 });
     const triggerBox = await trigger.boundingBox();
     if (!triggerBox) throw new Error("Landing language control has no visible Android touch target.");
+    const triggerAndroidProbe = await armAndroidTouchProbe(page, trigger, "landing-language-trigger");
     const openTouchPoint = await dispatchAndroidTouchTap(
       page,
       triggerBox.x + triggerBox.width / 2,
@@ -3689,6 +3741,7 @@ try {
         hitIsFrenchOption: hit === element || Boolean(hit?.closest("button") === element),
       };
     }) : null;
+    const optionAndroidProbe = optionVisible ? await armAndroidTouchProbe(page, frenchOption, "language-option") : null;
     const selectionTouchPoint = optionBox
       ? await dispatchAndroidTouchTap(page, optionBox.x + optionBox.width / 2, optionBox.y + optionBox.height / 2)
       : null;
@@ -3705,6 +3758,7 @@ try {
     const profilePreferenceResponseStatus = profilePreferenceResponse?.status ?? null;
     const preferenceRequests = [...profilePreferenceUpdateRequests];
     const selectionTouchTrace = await page.evaluate(() => window.__foxiesDeckLanguageSelectionTouchTrace ?? []);
+    const androidTouchEvents = await page.evaluate(() => window.__foxiesDeckAndroidTouchProbes ?? {});
     report = {
       mode: "android-webview-local-vite-with-synthetic-auth-and-mocked-backend",
       focusedSurface: requestedSurfaceTest,
@@ -3714,11 +3768,14 @@ try {
       landingVisible,
       setupAccountMenuClosedByTouch,
       openTouchPoint,
+      triggerAndroidProbe,
       opened,
       optionVisible,
       optionHitTest,
+      optionAndroidProbe,
       selectionTouchPoint,
       selectionTouchTrace,
+      androidTouchEvents,
       closedAfterSelection,
       localLanguage,
       languageLabelUpdated,
@@ -3741,6 +3798,7 @@ try {
     const initialExpanded = await accountButton.first().getAttribute("aria-expanded") === "true";
     const openBox = await accountButton.first().boundingBox();
     if (!openBox) throw new Error("Account-menu trigger has no visible Android touch target.");
+    const accountButtonAndroidProbe = await armAndroidTouchProbe(page, accountButton.first(), "account-menu-trigger");
     const openTouchPoint = await dispatchAndroidTouchTap(
       page,
       openBox.x + openBox.width / 2,
@@ -3770,6 +3828,7 @@ try {
     const screenshotCaptured = await page.screenshot({ path: screenshotPath, fullPage: false, timeout: 5_000 })
       .then(() => true)
       .catch(() => false);
+    const accountTouchEvents = await page.evaluate(() => window.__foxiesDeckAndroidTouchProbes?.["account-menu-trigger"] ?? []);
     report = {
       mode: "android-webview-local-vite-with-synthetic-auth-and-mocked-backend",
       focusedSurface: requestedSurfaceTest,
@@ -3778,7 +3837,9 @@ try {
       route: await page.evaluate(() => `${location.pathname}${location.search}`),
       landingVisible,
       initialExpanded,
+      accountButtonAndroidProbe,
       openTouchPoint,
+      accountTouchEvents,
       opened,
       emailVisible,
       closeTouchPoint,
