@@ -2226,6 +2226,7 @@ try {
     "daily-streak-calendar-touch",
     "leaderboard-consent-touch",
     "image-translate-gallery-submit-touch",
+    "card-swipe-add-touch",
   ].includes(requestedSurfaceTest ?? "");
   if (!skipAccountMenuSetup) {
     await accountButton.first().waitFor({ state: "visible", timeout: 5_000 });
@@ -3957,6 +3958,7 @@ try {
       viewport: await page.evaluate(() => ({ width: innerWidth, height: innerHeight, devicePixelRatio })),
       landingVisible,
       authenticatedAccountMenuVisible,
+      accountMenuSetupSatisfied: requestedSurfaceTest === "card-swipe-add-touch" ? !authenticatedAccountMenuVisible : null,
       openTouchPoint,
       overlayOpened,
       cardReady,
@@ -3981,7 +3983,9 @@ try {
       closeTouchPoint,
       overlayClosedByTouch,
       pageErrors,
-      pass: landingVisible && authenticatedAccountMenuVisible && overlayOpened && cardReady
+      pass: landingVisible && (requestedSurfaceTest === "card-swipe-add-touch"
+        ? !authenticatedAccountMenuVisible
+        : authenticatedAccountMenuVisible) && overlayOpened && cardReady
         && swipeTrace.includes("pointerdown") && swipeTrace.includes("pointermove") && swipeTrace.includes("pointerup")
         && mutationObserved && mutationStatus === 200 && persistedLocally && tierBehaviorRecorded
         && skipCardReady && skipTrace.includes("pointerdown") && skipTrace.includes("pointermove") && skipTrace.includes("pointerup")
