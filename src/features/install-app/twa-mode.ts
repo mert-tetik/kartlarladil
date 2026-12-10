@@ -1,3 +1,5 @@
+import { getNativeBillingChannel } from "@/lib/native-bridge-channels";
+
 const DEFAULT_TWA_PACKAGE_NAME = "com.LigidTools.Glidecore";
 export const TWA_PACKAGE_NAME =
   (typeof process !== "undefined" && process.env?.NEXT_PUBLIC_TWA_PACKAGE_NAME) ||
@@ -54,7 +56,7 @@ function detectTwaFromEnvironment(): boolean {
     typeof window !== "undefined" &&
     ((typeof window.FoxiesDeckNativeBilling === "object" &&
       window.FoxiesDeckNativeBilling !== null) ||
-      typeof window.FoxiesDeckNativeBillingAsync?.postMessage === "function");
+      typeof getNativeBillingChannel()?.postMessage === "function");
 
   return isFromAndroidApp || hasApkOverride || hasDigitalGoodsApi || hasNativeBillingBridge;
 }

@@ -1,11 +1,8 @@
+import { getNativeCapabilityChannel, type NativeBridgeMessageChannel } from "@/lib/native-bridge-channels";
+
 export type NativeCapability = "entry" | "loading" | "speech" | "vibration";
 
-interface NativeCapabilityChannel {
-  postMessage(message: string): void;
-  addEventListener?: (type: "message", listener: (event: MessageEvent<string>) => void) => void;
-  removeEventListener?: (type: "message", listener: (event: MessageEvent<string>) => void) => void;
-  onmessage?: ((event: MessageEvent<string>) => void) | null;
-}
+type NativeCapabilityChannel = NativeBridgeMessageChannel;
 
 interface NativeCapabilityResponse {
   id?: string;
@@ -38,7 +35,7 @@ let requestSequence = 0;
 let installedChannel: NativeCapabilityChannel | null = null;
 
 function getChannel() {
-  return typeof window === "undefined" ? null : window.FoxiesDeckNativeApp ?? null;
+  return getNativeCapabilityChannel();
 }
 
 function getLegacyBridge(capability: NativeCapability) {

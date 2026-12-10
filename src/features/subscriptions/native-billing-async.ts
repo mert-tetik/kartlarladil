@@ -1,5 +1,7 @@
 "use client";
 
+import { getNativeBillingChannel, type NativeBridgeMessageChannel } from "@/lib/native-bridge-channels";
+
 export type NativeBillingAction = "getDetails" | "listPurchases" | "purchase";
 export type NativeBillingPayload = {
   itemIdsJson?: string;
@@ -11,11 +13,7 @@ interface NativeBillingReply {
   response?: unknown;
 }
 
-interface NativeBillingChannel {
-  postMessage(message: string): void;
-  addEventListener?: (type: "message", listener: (event: MessageEvent<string>) => void) => void;
-  onmessage?: ((event: MessageEvent<string>) => void) | null;
-}
+type NativeBillingChannel = NativeBridgeMessageChannel;
 
 const pendingRequests = new Map<string, {
   resolve: (response: string) => void;
@@ -39,7 +37,7 @@ export function requestNativeBillingAsync(
     return Promise.reject(new Error("Native Google Play Billing is unavailable."));
   }
 
-  const bridge = window.FoxiesDeckNativeBillingAsync;
+  const bridge = getNativeBillingChannel();
   if (!bridge || typeof bridge.postMessage !== "function") {
     return Promise.reject(new Error("Native Google Play Billing is unavailable."));
   }

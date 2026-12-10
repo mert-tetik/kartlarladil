@@ -7062,7 +7062,19 @@ try {
       await tap(trigger, "landing image-translate trigger");
       const sheet = page.locator('[data-mobile-bottom-sheet][aria-hidden="false"][aria-label="Batch Text Translation"]');
       result.opened = await sheet.waitFor({ state: "visible", timeout: 10_000 }).then(() => true).catch(() => false);
-      if (!result.opened) throw new Error("Image-translation sheet did not open from the landing touch.");
+      if (!result.opened) {
+        result.sheetOpenStateDiagnostic = await page.locator("[data-mobile-bottom-sheet]").evaluateAll((elements) => elements.map((element) => ({
+          ariaLabel: element.getAttribute("aria-label"),
+          ariaHidden: element.getAttribute("aria-hidden"),
+          role: element.getAttribute("role"),
+          state: element.getAttribute("data-state"),
+          visibility: getComputedStyle(element).visibility,
+          rect: element.getBoundingClientRect().toJSON(),
+          hasTranslationContent: element.textContent?.includes("Batch Text Translation") ?? false,
+        })));
+        result.sheetOpenStateDiagnosticCount = await page.locator('[data-mobile-bottom-sheet][aria-hidden="false"][aria-label="Batch Text Translation"]').count();
+        throw new Error("Image-translation sheet did not match the acceptance locator after the landing touch.");
+      }
 
       const tutorial = page.locator("[data-image-text-translate-tutorial]");
       const tutorialVisible = await tutorial.waitFor({ state: "visible", timeout: 2_000 }).then(() => true).catch(() => false);
@@ -7076,6 +7088,41 @@ try {
       const gallery = page.locator("[data-image-text-gallery-trigger]");
       const galleryBounds = await gallery.boundingBox();
       if (!galleryBounds) throw new Error("Gallery control has no Android touch bounds.");
+      result.filePickerDiagnostics = await page.evaluate(() => {
+        const trace = [];
+        const nativeShowPicker = HTMLInputElement.prototype.showPicker;
+        if (typeof nativeShowPicker === "function") {
+          HTMLInputElement.prototype.showPicker = function (...args) {
+            trace.push({ phase: "showPicker-call", inputType: this.type, userActivation: navigator.userActivation?.isActive ?? null });
+            try {
+              const returned = nativeShowPicker.apply(this, args);
+              trace.push({ phase: "showPicker-return", returnedType: typeof returned });
+              return returned;
+            } catch (error) {
+              trace.push({ phase: "showPicker-throw", errorName: error instanceof Error ? error.name : "unknown" });
+              throw error;
+            }
+          };
+        }
+        window.addEventListener("click", (event) => {
+          if (event.target instanceof HTMLInputElement && event.target.type === "file") {
+            trace.push({ phase: "file-input-click", trusted: event.isTrusted, userActivation: navigator.userActivation?.isActive ?? null });
+          }
+        }, true);
+        (window).__foxiesDeckFilePickerDiagnostics = trace;
+        const input = Array.from(document.querySelectorAll('input[type="file"]')).find((candidate) => !candidate.hasAttribute("capture"));
+        return {
+          showPickerAvailable: typeof nativeShowPicker === "function",
+          inputPresent: input instanceof HTMLInputElement,
+          inputDisplay: input ? getComputedStyle(input).display : null,
+          inputVisibility: input ? getComputedStyle(input).visibility : null,
+          inputRect: input?.getBoundingClientRect().toJSON() ?? null,
+          secureContext: isSecureContext,
+        };
+      });
+      page.on("filechooser", () => {
+        result.fileChooserEventObserved = true;
+      });
       await gallery.evaluate((element) => {
         const trace = [];
         for (const type of ["pointerdown", "pointerup", "click"]) {
@@ -7085,6 +7132,7 @@ try {
       });
       result.galleryTouch = await dispatchAndroidTouchTap(page, galleryBounds.x + galleryBounds.width / 2, galleryBounds.y + galleryBounds.height / 2);
       result.galleryTouchTrace = await page.evaluate(() => (window).__foxiesDeckGalleryTouchTrace ?? []).catch(() => []);
+      result.filePickerDiagnostics.trace = await page.evaluate(() => (window).__foxiesDeckFilePickerDiagnostics ?? []).catch(() => []);
       const pickerDeadline = Date.now() + 15_000;
       while (Date.now() < pickerDeadline) {
         const foregroundPackage = topActivityPackage();
@@ -7098,6 +7146,43 @@ try {
           break;
         }
         await new Promise((resolve) => setTimeout(resolve, 300));
+      }
+      if (!result.nativePickerOpened) {
+        const fallbackButton = await page.evaluate(() => {
+          const input = Array.from(document.querySelectorAll('input[type="file"]')).find((candidate) => !candidate.hasAttribute("capture"));
+          if (!(input instanceof HTMLInputElement)) return null;
+          const button = document.createElement("button");
+          button.type = "button";
+          button.dataset.qaFilePickerFallback = "true";
+          button.textContent = "Temporary QA input.click fallback";
+          Object.assign(button.style, {
+            position: "fixed", zIndex: "2147483647", left: "8px", top: "8px",
+            width: "260px", height: "56px", opacity: "0.99", background: "#fff", color: "#000",
+          });
+          button.addEventListener("click", () => input.click(), { once: true });
+          document.body.append(button);
+          return { rect: button.getBoundingClientRect().toJSON() };
+        });
+        if (fallbackButton?.rect) {
+          result.filePickerDiagnostics.fallbackInputClickTried = true;
+          await dispatchAndroidTouchTap(page, fallbackButton.rect.x + fallbackButton.rect.width / 2, fallbackButton.rect.y + fallbackButton.rect.height / 2);
+          const fallbackDeadline = Date.now() + 5_000;
+          while (Date.now() < fallbackDeadline) {
+            const foregroundPackage = topActivityPackage();
+            if (["com.google.android.photopicker", "com.android.documentsui", "com.google.android.documentsui"].includes(foregroundPackage)) {
+              result.filePickerDiagnostics.fallbackPickerOpened = true;
+              result.filePickerDiagnostics.fallbackPickerPackage = foregroundPackage;
+              break;
+            }
+            await new Promise((resolve) => setTimeout(resolve, 250));
+          }
+          result.filePickerDiagnostics.trace = await page.evaluate(() => (window).__foxiesDeckFilePickerDiagnostics ?? []).catch(() => []);
+          await page.evaluate(() => document.querySelector("[data-qa-file-picker-fallback]")?.remove()).catch(() => undefined);
+          if (result.filePickerDiagnostics.fallbackPickerOpened) {
+            adb("shell", "input", "keyevent", "4");
+            await new Promise((resolve) => setTimeout(resolve, 500));
+          }
+        }
       }
       if (!result.nativePickerOpened) throw new Error("Gallery tap did not launch a recognized Android photo/document picker Activity.");
 

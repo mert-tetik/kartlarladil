@@ -24,6 +24,7 @@ import {
   NATIVE_BILLING_QUERY_TIMEOUT_MS,
   requestNativeBillingAsync,
 } from "@/features/subscriptions/native-billing-async";
+import { getNativeBillingChannel } from "@/lib/native-bridge-channels";
 
 interface PurchaseAnalyticsContext {
   source?: AnalyticsPurchaseSource;
@@ -58,8 +59,7 @@ export function useGooglePlayBilling() {
 
   const nativeBilling =
     typeof window !== "undefined" ? window.FoxiesDeckNativeBilling ?? null : null;
-  const nativeBillingAsync =
-    typeof window !== "undefined" ? window.FoxiesDeckNativeBillingAsync ?? null : null;
+  const nativeBillingAsync = getNativeBillingChannel();
   const isSupported =
     nativeBilling !== null || nativeBillingAsync !== null ||
     (typeof window !== "undefined" && typeof window.getDigitalGoodsService === "function");
