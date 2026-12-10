@@ -1251,6 +1251,12 @@ Both guest and synthetic-authenticated critical-resource budgets have passed in 
 - Artifacts: `D:\FoxiesDeckMigrationSupport\artifacts\image-translate-gallery-submit-v23-20261210.json` / `.png`, `image-translate-gallery-submit-v24-20261210.json` / `.png`, and `image-translate-gallery-submit-v24-native-picker-20261210.json` / `.png`.
 - The first `vite-poc` unit batch was `47/48`: the route-error test asserted a `useEffect` log before React flushed the effect. Changed only the test to wait for the effect; the focused test passed `1/1` and the complete suite passed `16/16` files, `48/48` tests. The required Social Studio counter is now `1_000_003_191` for this app-source update.
 
+### QA v24 image-picker repeatability probe (2026-12-10)
+
+- A separate focused `image-translate-gallery-submit-touch` run on QA v24 used the same synthetic returning-user session and intercepted API/Supabase traffic. The sheet and gallery control were visible; ADB produced trusted `pointerdown`/`pointerup`/`click`, and the instrumented `showPicker()` call ran with transient user activation and returned. Unlike the prior v24 run, Android's foreground activity remained `LauncherActivity`; no picker selection, native result callback, crop, translation, or save was reached. The debug file-picker log tag was not observed. Report: `D:\FoxiesDeckMigrationSupport\artifacts\image-translate-v24-browse-selection-20261210.json`.
+- The exact synthetic JPEG was copied to the emulator's `/sdcard/Download/` for the diagnostic, verified against the local fixture SHA-256, then removed by its exact path; absence was verified. No personal image was selected. The test recorded zero page errors, failed requests, or unmocked mutations, and its storage/session/cookie cleanup checks passed.
+- This run's opposite picker-launch result versus the earlier v24 run is emulator/WebView variability or an unresolved host callback path; it does not establish a product regression or acceptance. The image-picker flow remains pending. No surface was promoted; inventory remains `61 candidates / 51 pending / 10 excluded`.
+
 ### QA v24 synthetic mission-reward trace revalidation (2026-12-10)
 
 - Re-ran only the focused `mission-claim-touch` test on isolated QA v24 (`com.LigidTools.Glidecore.vitefullqa2`, versionCode `24`). It passed with trusted ADB touches: the synthetic `add_cards_1` claim returned mocked HTTP `200`, the mission became `claimed`, and the reward overlay naturally progressed `open` → `closing` → detached.
