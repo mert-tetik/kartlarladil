@@ -371,7 +371,7 @@ async function inspectPage(page) {
       expectedViteChunkLoaded: scripts.some((src) => new URL(src, location.href).pathname.endsWith(expectedChunk)),
       viteScripts: scripts.map((src) => new URL(src, location.href).pathname).filter((pathname) => pathname.includes("/_vite-poc/assets/")),
       nativeLandingReady: window.__foxiesDeckNativeLandingReady === true,
-      screenInteractive: window.__foxiesDeckVitePocMilestones?.some(({ name }) => name === "screen_interactive") === true,
+      screenInteractive: window.__foxiesDeckVitePocMilestones?.some(({ name }) => name === "react_interactive") === true,
       landingMilestones: window.__foxiesDeckVitePocMilestones ?? [],
       workerRegistrations: registrations.map((registration) => ({
         scope: registration.scope,
@@ -412,7 +412,7 @@ async function waitForInteractiveVitePage(report) {
         const milestones = window.__foxiesDeckVitePocMilestones ?? [];
         const hasExpectedBundle = Array.from(document.scripts, (script) => script.src)
           .some((src) => src && new URL(src, location.href).pathname.endsWith(chunkName));
-        const interactive = milestones.some(({ name }) => name === "screen_interactive");
+        const interactive = milestones.some(({ name }) => name === "react_interactive");
         return location.pathname.startsWith("/_vite-poc/")
           && !location.pathname.includes("__native_preflight__")
           && hasExpectedBundle
@@ -521,7 +521,7 @@ async function cleanupTestData(page) {
   const httpOnlySentinel = existingCookies.find((cookie) => cookie.name === httpOnlyCookieSentinelName);
   if (httpOnlySentinel?.value === runId) {
     await page.context().clearCookies({
-      name: httpOnlySentinelName,
+      name: httpOnlyCookieSentinelName,
       domain: httpOnlySentinel.domain,
       path: httpOnlySentinel.path,
     });
