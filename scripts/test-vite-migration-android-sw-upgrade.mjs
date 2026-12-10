@@ -21,6 +21,7 @@ const localSentinelKey = "__foxiesdeck_migration_sw_upgrade_qa__";
 const cookieSentinelName = "fd_migration_sw_upgrade_qa";
 const httpOnlyCookieSentinelName = "fd_migration_sw_upgrade_http_qa";
 const databaseName = "foxiesdeck-offline-v1";
+const guestSnapshotStorageKey = `${databaseName}:snapshot:guest`;
 const draftSentinelKey = `__migration_sw_upgrade_qa__:${runId}`;
 let lastForwardedPid = null;
 
@@ -52,6 +53,68 @@ function readPackagePid() {
 
 function sha256(value) {
   return crypto.createHash("sha256").update(value).digest("hex");
+}
+
+function stableJson(value) {
+  if (Array.isArray(value)) return `[${value.map(stableJson).join(",")}]`;
+  if (value && typeof value === "object") {
+    return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${stableJson(value[key])}`).join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+
+function localEntrySemanticDigest(key, value) {
+  const rawValue = String(value);
+  if (key !== guestSnapshotStorageKey) return sha256(rawValue);
+  try {
+    const snapshot = JSON.parse(rawValue);
+    if (!snapshot || typeof snapshot !== "object" || !snapshot.profile || typeof snapshot.profile !== "object"
+      || !Array.isArray(snapshot.cards)) return sha256(rawValue);
+    const withoutUpdatedAt = (record) => {
+      if (!record || typeof record !== "object" || Array.isArray(record)) return record;
+      const { updatedAt: _updatedAt, ...stableFields } = record;
+      return stableFields;
+    };
+    return sha256(stableJson({
+      ...snapshot,
+      profile: withoutUpdatedAt(snapshot.profile),
+      cards: snapshot.cards.map(withoutUpdatedAt),
+    }));
+  } catch {
+    return sha256(rawValue);
+  }
+}
+
+function verifyGuestSnapshotSemanticDigest() {
+  const baseline = {
+    profile: { id: "guest", nativeLanguage: "en", cardLanguage: "de", updatedAt: "2026-01-01T00:00:00.000Z" },
+    cards: [{ key: "guest:synthetic-card", profileId: "guest", inventory: { cardId: "synthetic-card" }, card: { sourceKey: "de:A1:word:haus" }, updatedAt: "2026-01-01T00:00:00.000Z" }],
+  };
+  const timestampOnlyChange = structuredClone(baseline);
+  timestampOnlyChange.profile.updatedAt = "2026-01-02T00:00:00.000Z";
+  timestampOnlyChange.cards[0].updatedAt = "2026-01-02T00:00:00.000Z";
+  const cardDataChange = structuredClone(timestampOnlyChange);
+  cardDataChange.cards[0].card.sourceKey = "de:A1:word:wohnung";
+  const languageChange = structuredClone(timestampOnlyChange);
+  languageChange.profile.cardLanguage = "fr";
+  const baselineJson = JSON.stringify(baseline);
+  const timestampJson = JSON.stringify(timestampOnlyChange);
+  const cardChangeJson = JSON.stringify(cardDataChange);
+  const languageChangeJson = JSON.stringify(languageChange);
+  const result = {
+    timestampOnlyChangeIgnored: localEntrySemanticDigest(guestSnapshotStorageKey, baselineJson)
+      === localEntrySemanticDigest(guestSnapshotStorageKey, timestampJson),
+    cardDataChangeDetected: localEntrySemanticDigest(guestSnapshotStorageKey, baselineJson)
+      !== localEntrySemanticDigest(guestSnapshotStorageKey, cardChangeJson),
+    languageChangeDetected: localEntrySemanticDigest(guestSnapshotStorageKey, baselineJson)
+      !== localEntrySemanticDigest(guestSnapshotStorageKey, languageChangeJson),
+    unrelatedKeyRemainsByteStrict: localEntrySemanticDigest("foxiesdeck:v3", baselineJson)
+      !== localEntrySemanticDigest("foxiesdeck:v3", timestampJson),
+  };
+  if (Object.values(result).some((passed) => passed !== true)) {
+    throw new Error("Guest snapshot semantic-diff self-test failed.");
+  }
+  return result;
 }
 
 function cookieIdentity(cookie) {
@@ -538,6 +601,10 @@ async function cleanupTestData(page) {
 }
 
 async function main() {
+  if (process.argv.includes("--test-snapshot-normalization")) {
+    console.log(JSON.stringify({ guestSnapshotSemanticDiff: verifyGuestSnapshotSemanticDigest() }, null, 2));
+    return;
+  }
   if (process.argv.includes("--cookie-restart-probe")) {
     const jsCookieName = "fd_migration_js_cookie_restart_probe";
     const httpOnlyName = "fd_migration_http_cookie_restart_probe";
@@ -974,6 +1041,8 @@ async function main() {
     const before = await snapshotStorage(page);
     originalStorage = {
       localEntryDigests: Object.fromEntries(Object.entries(before.localEntries).map(([key, value]) => [key, sha256(String(value))])),
+      localEntrySemanticDigests: Object.fromEntries(Object.entries(before.localEntries)
+        .map(([key, value]) => [key, localEntrySemanticDigest(key, value)])),
       localKeyNames: Object.keys(before.localEntries).sort(),
       cookieDigests: before.cookies.map(sha256).sort(),
       browserCookies: before.browserCookies.map((cookie) => ({
@@ -1096,12 +1165,18 @@ async function main() {
     const storageAfterUpgrade = await snapshotStorage(page);
     const afterLocalEntryDigests = Object.fromEntries(Object.entries(storageAfterUpgrade.localEntries)
       .map(([key, value]) => [key, sha256(String(value))]));
+    const afterLocalEntrySemanticDigests = Object.fromEntries(Object.entries(storageAfterUpgrade.localEntries)
+      .map(([key, value]) => [key, localEntrySemanticDigest(key, value)]));
     const afterBrowserCookies = new Map(storageAfterUpgrade.browserCookies.map((cookie) => [cookieIdentity(cookie), cookie.valueDigest]));
     const afterLocalKeyNames = Object.keys(storageAfterUpgrade.localEntries).sort();
     const beforeLocalKeyNames = originalStorage.localKeyNames;
     const localStorageChangedKeys = beforeLocalKeyNames.filter((key) => (
       afterLocalEntryDigests[key] !== undefined
       && afterLocalEntryDigests[key] !== originalStorage.localEntryDigests[key]
+    ));
+    const localStorageSemanticallyChangedKeys = beforeLocalKeyNames.filter((key) => (
+      afterLocalEntrySemanticDigests[key] !== undefined
+      && afterLocalEntrySemanticDigests[key] !== originalStorage.localEntrySemanticDigests[key]
     ));
     const localStorageRemovedKeys = beforeLocalKeyNames.filter((key) => !(key in storageAfterUpgrade.localEntries));
     const localStorageAddedKeys = afterLocalKeyNames.filter((key) => !beforeLocalKeyNames.includes(key));
@@ -1121,9 +1196,13 @@ async function main() {
       preUpgradeLocalEntriesUnchanged: originalStorage.localKeyNames.every((key) => (
         afterLocalEntryDigests[key] === originalStorage.localEntryDigests[key]
       )),
+      preUpgradeLocalDataPreserved: localStorageRemovedKeys.length === 0 && localStorageSemanticallyChangedKeys.length === 0,
+      timestampOnlyGuestSnapshotUpdate: localStorageChangedKeys.includes(guestSnapshotStorageKey)
+        && !localStorageSemanticallyChangedKeys.includes(guestSnapshotStorageKey),
       localStorageKeyDiff: {
         removed: localStorageRemovedKeys,
         changed: localStorageChangedKeys,
+        semanticallyChanged: localStorageSemanticallyChangedKeys,
         added: localStorageAddedKeys,
       },
       preUpgradeCookiesUnchanged: originalStorage.cookieDigests.every((digest) => storageAfterUpgrade.cookies
@@ -1208,7 +1287,7 @@ async function main() {
     && report.storagePreserved?.syntheticHttpOnlyCookie === true
     && report.storagePreserved?.offlineDatabase === true
     && report.storagePreserved?.syntheticIndexedDbDraft === true
-    && report.storagePreserved?.preUpgradeLocalEntriesUnchanged === true
+    && report.storagePreserved?.preUpgradeLocalDataPreserved === true
     && report.storagePreserved?.preUpgradeBrowserCookiesUnchanged === true
     && report.storagePreserved?.preUpgradeIndexedDbRowsPreserved === true
     && report.legacyRootWorkerRetired === true
