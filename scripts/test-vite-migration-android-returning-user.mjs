@@ -439,6 +439,7 @@ let learnFlowDiagnostics = null;
 let originalViewport;
 let landingReadyMs = null;
 let landingReadyDocumentMs = null;
+let landingDataReady = null;
 let landingWaitStrategy = null;
 let landingNavigationTiming = null;
 let landingReadinessMilestones = [];
@@ -734,7 +735,7 @@ try {
         body = { accepted: false };
       } else if (url.pathname === "/api/mobile/v1/bootstrap"
         && route.request().method() === "GET"
-        && ["quiz-worker-timing", "quiz-first-answer-touch", "mission-claim-touch", "word-challenge-complete-level-touch", "memory-game-complete-level-touch", "word-match-incorrect-pair-touch", "word-match-complete-level-touch", "games-launch-touch", "word-challenge-answer-touch", "custom-card-create-touch", "missions-panel-touch", "daily-streak-calendar-touch", "leaderboard-consent-touch", "learned-review-intro-touch", "ai-practice-chat-touch", "free-card-limit-touch", "account-settings-touch", "profile-picture-picker-touch", "landing-language-selection-touch", "android-back-to-landing", "image-translate-gallery-submit-touch"].includes(requestedSurfaceTest)) {
+        && ["quiz-worker-timing", "quiz-first-answer-touch", "mission-claim-touch", "word-challenge-complete-level-touch", "memory-game-complete-level-touch", "word-match-incorrect-pair-touch", "word-match-complete-level-touch", "games-launch-touch", "word-challenge-answer-touch", "custom-card-create-touch", "missions-panel-touch", "daily-streak-calendar-touch", "leaderboard-consent-touch", "learned-review-intro-touch", "ai-practice-chat-touch", "free-card-limit-touch", "account-settings-touch", "profile-picture-picker-touch", "landing-language-selection-touch", "android-back-to-landing", "image-translate-gallery-submit-touch", "card-swipe-add-touch"].includes(requestedSurfaceTest)) {
         // These focused probes use a synthetic authenticated account. The
         // dashboard's daily-streak client may request bootstrap in parallel;
         // return its real consumer contract instead of the generic 503 mock.
@@ -1571,6 +1572,13 @@ try {
   }, undefined, { timeout: landingReadyTimeoutMs, polling: 100 });
   landingReadyMs = Date.now() - landingNavigationStartedAt;
   landingReadyDocumentMs = await page.evaluate(() => Math.round(performance.now()));
+  if (requestedSurfaceTest === "card-swipe-add-touch") {
+    landingWaitStrategy += " + local-data-ready + synthetic-user-identity";
+    landingDataReady = await page.waitForFunction((expectedUserId) => (
+      window.__foxiesDeckNativeLandingDataReady === true
+      && localStorage.getItem("foxiesdeck:last-auth-user-id:v1") === expectedUserId
+    ), userId, { timeout: 25_000, polling: 100 }).then(() => true).catch(() => false);
+  }
   const landingStartupMetrics = await page.evaluate(() => {
     const entry = performance.getEntriesByType("navigation")[0];
     return {
@@ -3795,26 +3803,90 @@ try {
     };
   } else if (requestedSurfaceTest === "card-swipe-add-touch") {
     const drawTarget = page.locator('[data-tutorial-target="landing-draw-cards"]');
-    await drawTarget.waitFor({ state: "visible", timeout: 20_000 });
-    const drawTargetBox = await drawTarget.boundingBox();
-    if (!drawTargetBox) throw new Error("Draw-card control has no visible Android touch target.");
-    const openTouchPoint = await dispatchAndroidTouchTap(
-      page,
-      drawTargetBox.x + drawTargetBox.width / 2,
-      drawTargetBox.y + drawTargetBox.height / 2,
-    );
-    const swipeLayer = page.locator('[data-tutorial-layer="draw-cards"]');
-    const overlayOpened = await swipeLayer.waitFor({ state: "visible", timeout: 10_000 }).then(() => true).catch(() => false);
+    let drawTargetDiagnostics = null;
+    let drawTargetTrace = [];
+    let openTouchPoint = null;
+    let drawStateScreenshotCaptured = null;
+    let overlayOpened = false;
+    let swipeLayerIndex = null;
+    let overlayLayerDiagnostics = [];
+    const swipeLayerSelector = '[data-tutorial-layer="draw-cards"]';
+    let swipeLayer = page.locator(swipeLayerSelector).first();
+    if (landingDataReady) {
+      await drawTarget.waitFor({ state: "visible", timeout: 20_000 });
+      await waitForStableVisibleTouchTarget(drawTarget);
+      const drawTargetBox = await drawTarget.boundingBox();
+      if (!drawTargetBox) throw new Error("Draw-card control has no visible Android touch target.");
+      drawTargetDiagnostics = await drawTarget.evaluate((element) => {
+        window.__foxiesDeckDrawTriggerTouchTrace = [];
+        for (const type of ["pointerdown", "pointerup", "click"]) {
+          element.addEventListener(type, (event) => window.__foxiesDeckDrawTriggerTouchTrace.push({
+            type,
+            trusted: event.isTrusted,
+          }), { capture: true });
+        }
+        const rect = element.getBoundingClientRect();
+        const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+        const style = getComputedStyle(element);
+        return {
+          rect: rect.toJSON(),
+          hitTag: hit?.tagName ?? null,
+          hitIsDrawTarget: hit === element || element.contains(hit),
+          disabled: element.matches(":disabled"),
+          pointerEvents: style.pointerEvents,
+          ariaExpanded: element.getAttribute("aria-expanded"),
+        };
+      });
+      openTouchPoint = await dispatchAndroidTouchTap(
+        page,
+        drawTargetBox.x + drawTargetBox.width / 2,
+        drawTargetBox.y + drawTargetBox.height / 2,
+      );
+      const visibleLayer = await page.waitForFunction(() => {
+        const layers = Array.from(document.querySelectorAll('[data-tutorial-layer="draw-cards"]'));
+        const index = layers.findIndex((layer) => layer.getAttribute("aria-hidden") === "false"
+          && layer.getAttribute("data-card-swipe-phase") === "open");
+        return index >= 0 ? index + 1 : false;
+      }, undefined, { timeout: 10_000, polling: 50 }).catch(() => null);
+      if (visibleLayer) {
+        swipeLayerIndex = (await visibleLayer.jsonValue()) - 1;
+        swipeLayer = page.locator(swipeLayerSelector).nth(swipeLayerIndex);
+        overlayOpened = true;
+      }
+      overlayLayerDiagnostics = await page.evaluate(() => Array.from(
+        document.querySelectorAll('[data-tutorial-layer="draw-cards"]'),
+        (layer, index) => {
+          const rect = layer.getBoundingClientRect();
+          const style = getComputedStyle(layer);
+          const card = layer.querySelector("[data-card-swipe-card]");
+          return {
+            index,
+            ariaHidden: layer.getAttribute("aria-hidden"),
+            phase: layer.getAttribute("data-card-swipe-phase"),
+            entryComplete: layer.getAttribute("data-card-swipe-entry-complete"),
+            display: style.display,
+            visibility: style.visibility,
+            opacity: style.opacity,
+            rect: rect.toJSON(),
+            cardPresent: Boolean(card),
+            cardRect: card?.getBoundingClientRect().toJSON() ?? null,
+          };
+        },
+      ));
+      drawTargetTrace = await page.evaluate(() => window.__foxiesDeckDrawTriggerTouchTrace ?? []);
+      drawStateScreenshotCaptured = await page.screenshot({ path: screenshotPath, fullPage: false, timeout: 10_000 })
+        .then(() => true).catch(() => false);
+    }
     const swipeCard = swipeLayer.locator("[data-card-swipe-card]");
-    const cardReady = overlayOpened && await page.waitForFunction(() => {
-      const layer = document.querySelector('[data-tutorial-layer="draw-cards"]');
+    const cardReady = overlayOpened && await page.waitForFunction((index) => {
+      const layer = document.querySelectorAll('[data-tutorial-layer="draw-cards"]')[index];
       const card = layer?.querySelector("[data-card-swipe-card]");
       return layer?.getAttribute("data-card-swipe-phase") === "open"
         && layer.getAttribute("data-card-swipe-entry-complete") === "true"
         && layer.getAttribute("data-card-swipe-incoming-state") === "idle"
         && card !== null
         && !card.classList.contains("pointer-events-none");
-    }, undefined, { timeout: 20_000 }).then(() => true).catch(() => false);
+    }, swipeLayerIndex, { timeout: 20_000 }).then(() => true).catch(() => false);
     let swipeGesture = null;
     let swipeTrace = [];
     let mutationObserved = false;
@@ -3886,15 +3958,15 @@ try {
           .catch(() => false);
       }
       if (mutationObserved && persistedLocally && tierBehaviorRecorded) {
-        skipCardReady = await page.waitForFunction((previousCardText) => {
-          const layer = document.querySelector('[data-tutorial-layer="draw-cards"]');
+        skipCardReady = await page.waitForFunction(({ previousCardText, layerIndex }) => {
+          const layer = document.querySelectorAll('[data-tutorial-layer="draw-cards"]')[layerIndex];
           const card = layer?.querySelector("[data-card-swipe-card]");
           return layer?.getAttribute("data-card-swipe-phase") === "open"
             && layer.getAttribute("data-card-swipe-incoming-state") === "idle"
             && card !== null
             && !card.classList.contains("pointer-events-none")
             && (card.textContent ?? "").slice(0, 120) !== previousCardText;
-        }, selectedCardText, { timeout: 15_000 }).then(() => true).catch(() => false);
+        }, { previousCardText: selectedCardText, layerIndex: swipeLayerIndex }, { timeout: 15_000 }).then(() => true).catch(() => false);
         if (skipCardReady) {
           const nextCard = swipeLayer.locator("[data-card-swipe-card]");
           const nextCardBox = await nextCard.boundingBox();
@@ -3957,8 +4029,14 @@ try {
       route: await page.evaluate(() => `${location.pathname}${location.search}`),
       viewport: await page.evaluate(() => ({ width: innerWidth, height: innerHeight, devicePixelRatio })),
       landingVisible,
+      landingDataReady,
       authenticatedAccountMenuVisible,
       accountMenuSetupSatisfied: requestedSurfaceTest === "card-swipe-add-touch" ? !authenticatedAccountMenuVisible : null,
+      drawTargetDiagnostics,
+      drawTargetTrace,
+      drawStateScreenshotCaptured,
+      overlayLayerDiagnostics,
+      swipeLayerIndex,
       openTouchPoint,
       overlayOpened,
       cardReady,
@@ -3983,9 +4061,11 @@ try {
       closeTouchPoint,
       overlayClosedByTouch,
       pageErrors,
-      pass: landingVisible && (requestedSurfaceTest === "card-swipe-add-touch"
+      pass: landingVisible && landingDataReady && (requestedSurfaceTest === "card-swipe-add-touch"
         ? !authenticatedAccountMenuVisible
         : authenticatedAccountMenuVisible) && overlayOpened && cardReady
+        && drawTargetDiagnostics?.hitIsDrawTarget === true
+        && drawTargetTrace.some((event) => event.type === "click" && event.trusted === true)
         && swipeTrace.includes("pointerdown") && swipeTrace.includes("pointermove") && swipeTrace.includes("pointerup")
         && mutationObserved && mutationStatus === 200 && persistedLocally && tierBehaviorRecorded
         && skipCardReady && skipTrace.includes("pointerdown") && skipTrace.includes("pointermove") && skipTrace.includes("pointerup")
@@ -8663,15 +8743,26 @@ try {
         display: getComputedStyle(element).display,
         rect: element.getBoundingClientRect().toJSON(),
       })),
-      drawCardLayers: Array.from(document.querySelectorAll('[data-tutorial-layer="draw-cards"]')).map((element) => ({
-        visible: Boolean(element.getClientRects().length),
-        ariaHidden: element.getAttribute("aria-hidden"),
-        phase: element.getAttribute("data-card-swipe-phase"),
-        display: getComputedStyle(element).display,
-        visibility: getComputedStyle(element).visibility,
-        opacity: getComputedStyle(element).opacity,
-        rect: element.getBoundingClientRect().toJSON(),
-      })),
+      drawCardLayers: Array.from(document.querySelectorAll('[data-tutorial-layer="draw-cards"]')).map((element) => {
+        const card = element.querySelector("[data-card-swipe-card]");
+        return {
+          visible: Boolean(element.getClientRects().length),
+          ariaHidden: element.getAttribute("aria-hidden"),
+          phase: element.getAttribute("data-card-swipe-phase"),
+          entryComplete: element.getAttribute("data-card-swipe-entry-complete"),
+          incomingState: element.getAttribute("data-card-swipe-incoming-state"),
+          display: getComputedStyle(element).display,
+          visibility: getComputedStyle(element).visibility,
+          opacity: getComputedStyle(element).opacity,
+          rect: element.getBoundingClientRect().toJSON(),
+          card: card ? {
+            className: card.className,
+            pointerEvents: getComputedStyle(card).pointerEvents,
+            rect: card.getBoundingClientRect().toJSON(),
+            trustedSwipeTrace: window.__foxiesDeckSwipeTouchTrace ?? [],
+          } : null,
+        };
+      }),
       authGatewayVisible: Boolean(document.querySelector("[data-mobile-auth-gateway]")),
       accountButtonCount: document.querySelectorAll('button[aria-haspopup="menu"]').length,
       syntheticEmailVisible: document.body.innerText.includes("android-returning-user@example.invalid"),
