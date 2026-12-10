@@ -4327,8 +4327,19 @@ try {
   } else if (requestedSurfaceTest === "card-group-add-touch") {
     const groupsTrigger = page.locator('[data-tutorial-target="landing-card-groups"]');
     await groupsTrigger.waitFor({ state: "visible", timeout: 20_000 });
+    await groupsTrigger.evaluate((element) => {
+      window.__foxiesDeckGroupOpenTouchTrace = [];
+      for (const type of ["pointerdown", "pointerup", "click"]) {
+        element.addEventListener(type, (event) => window.__foxiesDeckGroupOpenTouchTrace.push({
+          type,
+          trusted: event.isTrusted,
+          targetTag: event.target instanceof Element ? event.target.tagName : null,
+        }), { capture: true });
+      }
+    });
     const triggerBox = await groupsTrigger.boundingBox();
     if (!triggerBox) throw new Error("Card-groups trigger has no visible Android touch target.");
+    const openStartedAt = Date.now();
     const openTouchPoint = await dispatchAndroidTouchTap(
       page,
       triggerBox.x + triggerBox.width / 2,
@@ -4336,6 +4347,36 @@ try {
     );
     const groupsSheet = page.locator('[data-mobile-bottom-sheet][data-tutorial-layer="card-groups"]');
     const sheetOpened = await groupsSheet.waitFor({ state: "visible", timeout: 10_000 }).then(() => true).catch(() => false);
+    const sheetOpenElapsedMs = Date.now() - openStartedAt;
+    const groupOpenDiagnostics = await page.evaluate(() => ({
+      triggerTrace: window.__foxiesDeckGroupOpenTouchTrace ?? [],
+      matchingLayers: Array.from(document.querySelectorAll('[data-mobile-bottom-sheet]')).map((element) => {
+        const panel = element.querySelector("[data-mobile-bottom-sheet-panel]");
+        const rect = (node) => {
+          if (!node) return null;
+          const box = node.getBoundingClientRect();
+          const style = getComputedStyle(node);
+          return {
+            x: box.x,
+            y: box.y,
+            width: box.width,
+            height: box.height,
+            display: style.display,
+            visibility: style.visibility,
+            opacity: style.opacity,
+            pointerEvents: style.pointerEvents,
+          };
+        };
+        return {
+          tutorialLayer: element.getAttribute("data-tutorial-layer"),
+          presentation: element.getAttribute("data-mobile-presentation"),
+          ariaHidden: element.getAttribute("aria-hidden"),
+          ariaLabel: element.getAttribute("aria-label"),
+          root: rect(element),
+          panel: rect(panel),
+        };
+      }),
+    }));
     const firstGroup = groupsSheet.locator("article").first();
     const expandButton = firstGroup.locator("button[aria-expanded]").first();
     const groupVisible = sheetOpened && await firstGroup.waitFor({ state: "visible", timeout: 10_000 }).then(() => true).catch(() => false);
@@ -4442,6 +4483,8 @@ try {
       landingVisible,
       authenticatedAccountMenuVisible,
       openTouchPoint,
+      sheetOpenElapsedMs,
+      groupOpenDiagnostics,
       sheetOpened,
       groupVisible,
       expandTouchPoint,
