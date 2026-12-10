@@ -2229,6 +2229,10 @@ try {
     "mission-claim-touch",
     "games-launch-touch",
     "word-challenge-answer-touch",
+    "word-challenge-complete-level-touch",
+    "memory-game-complete-level-touch",
+    "word-match-incorrect-pair-touch",
+    "word-match-complete-level-touch",
     "custom-card-create-touch",
     "learned-review-intro-touch",
     "ai-practice-chat-touch",
@@ -6137,6 +6141,33 @@ try {
         const previousProgress = await page.locator('[data-game-header-item="progress"]').textContent();
         const answerBox = await correctAnswer.boundingBox();
         if (!answerBox) throw new Error(`Word Challenge correct answer ${answerIndex + 1} has no visible Android touch bounds.`);
+        if (answerIndex === 6) {
+          await page.evaluate(() => {
+            const startedAt = performance.now();
+            let lastSampleAt = -Infinity;
+            window.__foxiesDeckWordChallengeRewardDisplayTrace = [];
+            const sample = (now) => {
+              if (now - lastSampleAt >= 100) {
+                const container = document.querySelector("[data-game-result-reward-displays]");
+                const score = container?.querySelector("[data-main-points-display]");
+                const value = score?.querySelector(".text-lg.font-bold");
+                window.__foxiesDeckWordChallengeRewardDisplayTrace.push({
+                  elapsedMs: Math.round(now - startedAt),
+                  containerPresent: Boolean(container),
+                  opacity: container ? Number.parseFloat(getComputedStyle(container).opacity) : null,
+                  scoreText: value?.textContent?.trim() ?? null,
+                  scoreRect: score ? (() => {
+                    const rect = score.getBoundingClientRect();
+                    return { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+                  })() : null,
+                });
+                lastSampleAt = now;
+              }
+              if (now - startedAt < 15_000) window.requestAnimationFrame(sample);
+            };
+            window.requestAnimationFrame(sample);
+          });
+        }
         correctAnswerTouchPoints.push(await dispatchAndroidTouchTap(
           page,
           answerBox.x + answerBox.width / 2,
@@ -6162,6 +6193,18 @@ try {
           && Number.parseFloat(getComputedStyle(rewardDisplays).opacity) >= 0.95
           && score.textContent?.trim() === "10");
       }, undefined, { timeout: 10_000 }).then(() => true).catch(() => false);
+    const pointsRewardAnimationTrace = await page.evaluate(() => {
+      const samples = window.__foxiesDeckWordChallengeRewardDisplayTrace ?? [];
+      const validOpacities = samples.map((sample) => sample.opacity).filter((value) => Number.isFinite(value));
+      return {
+        sampleCount: samples.length,
+        peakOpacity: validOpacities.length ? Math.max(...validOpacities) : null,
+        observedScoreTexts: [...new Set(samples.map((sample) => sample.scoreText).filter((value) => value !== null))],
+        visibleScoreTenSamples: samples.filter((sample) => sample.opacity >= 0.95 && sample.scoreText === "10").length,
+        firstSamples: samples.slice(0, 5),
+        lastSamples: samples.slice(-5),
+      };
+    });
     const correctAnswerPointerTrace = await page.evaluate(() => window.__foxiesDeckWordChallengeCorrectTrace ?? []);
     const localGameProgress = await page.evaluate(() => {
       try {
@@ -6200,6 +6243,7 @@ try {
       progressTransitions,
       levelComplete,
       pointsRewardAnimationReachedTen,
+      pointsRewardAnimationTrace,
       gamePointsRequest,
       gamePointsResult,
       localGameProgress,
