@@ -257,11 +257,24 @@ public final class LocalMediaWebViewClient extends WebViewClient {
             String requestMethod,
             boolean isMainFrame
     ) {
-        if (uri == null || !isAppHost(uri.getHost())) {
+        if (uri == null) {
             return null;
         }
 
+        boolean appHost = isAppHost(uri.getHost());
+        if (isQaNetworkIsolatedBuild() && !appHost) {
+            Log.i(TAG, "Blocked non-app network request in isolated QA package: " + safePath(uri.toString()));
+            return qaNetworkBlockedResponse();
+        }
+        if (!appHost) return null;
+
         String requestedPath = uri.getPath();
+        if (isQaNetworkIsolatedBuild() && (requestedPath == null
+                || requestedPath.startsWith("/api/")
+                || isViteServerAuthCallback(uri))) {
+            Log.i(TAG, "Blocked uncaught API request in isolated QA package: " + safePath(uri.toString()));
+            return qaNetworkBlockedResponse();
+        }
         if (isVitePocMode()
                 && "GET".equalsIgnoreCase(requestMethod)
                 && isViteServerAuthCallback(uri)) {
@@ -442,11 +455,16 @@ public final class LocalMediaWebViewClient extends WebViewClient {
                 if (availableBytes >= 0) headers.put("Content-Length", String.valueOf(availableBytes));
             }
             if ("index.html".equals(relativePath)) {
-                headers.put("Content-Security-Policy",
-                        "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
-                        + "img-src 'self' data: blob: https:; font-src 'self' data:; "
-                        + "connect-src 'self' https: wss:; media-src 'self' blob: https:; "
-                        + "frame-src 'self'; object-src 'none'; base-uri 'self'");
+                String contentSecurityPolicy = isQaNetworkIsolatedBuild()
+                        ? "default-src 'self' data: blob:; script-src 'self' 'unsafe-inline'; "
+                                + "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
+                                + "font-src 'self' data:; connect-src 'self'; media-src 'self' blob:; "
+                                + "frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self'"
+                        : "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
+                                + "img-src 'self' data: blob: https:; font-src 'self' data:; "
+                                + "connect-src 'self' https: wss:; media-src 'self' blob: https:; "
+                                + "frame-src 'self'; object-src 'none'; base-uri 'self'";
+                headers.put("Content-Security-Policy", contentSecurityPolicy);
             }
             headers.put("Cache-Control", "index.html".equals(relativePath)
                     ? "no-store"
@@ -486,6 +504,29 @@ public final class LocalMediaWebViewClient extends WebViewClient {
                 "Not Found",
                 headers,
                 new ByteArrayInputStream(message.getBytes(java.nio.charset.StandardCharsets.UTF_8))
+        );
+    }
+
+    private boolean isQaNetworkIsolatedBuild() {
+        try {
+            return activity.getResources().getBoolean(R.bool.qa_network_isolated);
+        } catch (RuntimeException ignored) {
+            return false;
+        }
+    }
+
+    private static WebResourceResponse qaNetworkBlockedResponse() {
+        Map<String, String> headers = new LinkedHashMap<>();
+        headers.put("Cache-Control", "no-store");
+        headers.put("X-Content-Type-Options", "nosniff");
+        headers.put("Content-Security-Policy", "default-src 'none'");
+        return new WebResourceResponse(
+                "application/json",
+                "utf-8",
+                451,
+                "Blocked by isolated FoxiesDeck QA build",
+                headers,
+                new ByteArrayInputStream("{\"error\":\"qa_network_blocked\"}".getBytes(java.nio.charset.StandardCharsets.UTF_8))
         );
     }
 
@@ -803,6 +844,13 @@ public final class LocalMediaWebViewClient extends WebViewClient {
     }
 
     private boolean handleNavigation(Uri uri) {
+        if (isQaNetworkIsolatedBuild()) {
+            if (uri == null || isInternalEventUrl(uri) || !isAppHost(uri.getHost())) {
+                Log.i(TAG, "Blocked external navigation in isolated QA package.");
+                return true;
+            }
+        }
+
         if (isInternalEventUrl(uri)) {
             dispatchInternalEvent(uri);
             return true;

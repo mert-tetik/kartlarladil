@@ -3,14 +3,26 @@
 State: **IN PROGRESS**
 Branch: `feature/android-full-vite-migration`
 Checkpoint: the current `feature/android-full-vite-migration` branch HEAD; verify its SHA against `origin` before each handoff.
-Production deployment, main merge/push, Play publication, production database changes, real purchase, and physical-phone install are out of scope and require separate authorization.
+Production deployment, main merge/push, Play publication, production database changes, and real purchases remain out of scope. An isolated migration QA package may be installed on the explicitly authorized physical phone under the safety protocol below; never install or modify the production package for migration QA.
 
 ## Working-tree safety and environment
 
 - The active migration worktree is `D:\FoxiesDeckMigrationWorkspace` on local branch `feature/android-full-vite-migration-d-drive`; checkpoints are pushed only to `origin/feature/android-full-vite-migration`. The separately dirty C: production/source worktrees were not modified. `D:\FoxiesDeckMigrationSupport` contains migration caches and QA artifacts; no old worktree or build artifact was deleted as part of moving work to D:.
 - Migration checkpoints are pushed only to the dedicated remote migration branch. Before every checkpoint/handoff, verify that local HEAD and `origin/feature/android-full-vite-migration` match; report the verified hash. Disk capacity and free space must be re-measured before heavy operations rather than inferred from earlier C: observations.
-- The authorized current Android test target is the running `FoxiesApi36` x86_64 emulator (`emulator-5554`, API 36). No physical phone is to be sought or used.
+- Device selection is dynamic: when an authorized physical phone is connected, unlocked, foreground-safe, and `adb get-state` reports `device`, prioritize it for Android acceptance; otherwise use the emulator without waiting for the phone. Check `adb devices -l` before each test and pass the exact serial with `adb -s <serial>` to every device command. Never attribute one device's evidence to another.
+- Current authorized physical QA target, if it remains connected and available: `R5CY21YPTMP` (`SM_S721B`). Its presence in ADB is not permanent authorization to interfere: if it disconnects, locks, loses foreground, or is being used personally, stop that test without retrying/waiting and continue with emulator or device-independent work.
+- Install and launch only a uniquely suffixed isolated QA package. It must use synthetic identity/data, dummy `.invalid` service hosts, mock API responses, no Android Internet/network-state or sensitive personal-data permissions, no billing/OAuth/file-picker/permission prompt, and a WebView policy that rejects remote resources and links. Verify the merged manifest and APK before installation. Never run real Supabase/OpenAI/production API operations or Play purchases from QA.
+- Do not inspect personal apps, accounts, files, photos, messages, notifications, or unrelated device logs. Do not alter global device settings, restart/reset/root the phone, or remove anything except an explicitly identified migration QA package. Production FoxiesDeck and its app data must remain untouched. Remove only QA-generated synthetic app data when required, and only from the isolated package.
+- If a test loses QA foreground or system UI blocks input, stop it and do not force the QA app back to foreground. Capture only QA app-scoped evidence; omit any personal data from logs, screenshots, and checkpoints. Report cold/warm/hot and visible/interactive milestones separately; do not infer physical-device performance from emulator measurements.
 - No production APK/AAB was installed or modified during initialization.
+
+## Isolated QA checkpoint (2026-12-11)
+
+- Built and APK-audited isolated debug package `com.LigidTools.Glidecore.qa3`, versionCode `2` / `4.4.0-isolated-qa`, at `D:\FoxiesDeckMigrationSupport\android-output\FoxiesDeck-Vite-Migration-Debug-2026-12-10T22-17-42-537Z.apk` (SHA-256 `2b3c2d60952995f02ca988aadab227a3df66a89ba2eb65af463682aaae292e88`). The merged and binary APK manifests contain no Internet, network-state, Play Billing, microphone, camera, notification, or media/file permissions; 133 packaged web assets contain no production Supabase hostname. Debug signing only; Meta/native analytics disabled.
+- The first physical returning-user readiness attempt rendered the local bundle but its synthetic `/api/leaderboard` fixture had the wrong response shape, causing `viewer.streakPosition` to be read from an absent `viewer`. The mock now returns the real `LeaderboardPayload` shape; a Node contract check passed, but the corrected APK was not installed on the phone because it disconnected first. No command was sent to the disconnected phone afterward.
+- The authorized phone previously received only isolated QA package `qa3` versionCode `1`; its current connection/state is unknown until it is next detected. Never infer that v2 is installed there.
+- After the phone disconnected, the v2 package was installed on the fallback emulator. One focused launch failed before the process attached: Android exit info reported `INITIALIZATION FAILURE`, `start timeout`, PSS `0`, and no trace. This is an unresolved emulator start/initialization failure, not a passed app launch and not enough evidence to attribute a code regression. Do not repeat the broad returning-user scenario to mask it.
+- No interaction surface has met its acceptance criteria yet: inventory remains `61 candidates / 51 pending / 10 excluded`. Physical cold/warm/hot performance and physical interaction acceptance remain unmeasured.
 
 ## Status vocabulary
 

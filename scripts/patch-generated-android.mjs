@@ -146,7 +146,7 @@ function patchRootBuildGradle(contents) {
   );
 }
 
-function buildAppGradle({ packageName, host, versionCode, versionName, minSdkVersion, meta, launchUrl, vitePocMode }) {
+function buildAppGradle({ packageName, host, versionCode, versionName, minSdkVersion, meta, launchUrl, vitePocMode, qaNetworkIsolated }) {
   const googleServicesPlugin = "    id 'com.google.gms.google-services'\n";
   const metaResValues = meta.enabled
     ? `        resValue "string", "meta_analytics_enabled", "true"
@@ -175,6 +175,7 @@ android {
         resValue "string", "launchUrl", "${quoteGroovy(launchUrl)}"
         resValue "string", "hostName", "${quoteGroovy(host)}"
         resValue "bool", "vite_poc_mode", "${vitePocMode}"
+        resValue "bool", "qa_network_isolated", "${qaNetworkIsolated}"
         resValue "bool", "native_analytics_enabled", "${process.env.FOXIESDECK_ANDROID_NATIVE_ANALYTICS_ENABLED !== "0"}"
         resValue "bool", "vite_poc_skip_webview_preload", "${process.env.FOXIESDECK_VITE_POC_SKIP_WEBVIEW_PRELOAD === "1"}"
 ${metaResValues}
@@ -242,7 +243,7 @@ dependencies {
 `;
 }
 
-const HYBRID_MANIFEST = ({ packageName, meta, vitePocMode }) => {
+const HYBRID_MANIFEST = ({ packageName, meta, vitePocMode, qaNetworkIsolated }) => {
   const advertiserIdPermission = meta.enabled
     ? `    <uses-permission android:name="com.google.android.gms.permission.AD_ID" />`
     : `    <uses-permission android:name="com.google.android.gms.permission.AD_ID" tools:node="remove" />
@@ -294,16 +295,38 @@ const HYBRID_MANIFEST = ({ packageName, meta, vitePocMode }) => {
             android:name="firebase_analytics_collection_enabled"
             android:value="false" />`
     : "";
+  const internetPermission = qaNetworkIsolated
+    ? `    <uses-permission android:name="android.permission.INTERNET" tools:node="remove" />`
+    : `    <uses-permission android:name="android.permission.INTERNET" />`;
+  const networkStatePermission = qaNetworkIsolated
+    ? `    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" tools:node="remove" />`
+    : `    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />`;
+  const qaSensitivePermissionRemovals = qaNetworkIsolated
+    ? [
+        "android.permission.RECORD_AUDIO",
+        "android.permission.POST_NOTIFICATIONS",
+        "android.permission.CAMERA",
+        "android.permission.READ_EXTERNAL_STORAGE",
+        "android.permission.WRITE_EXTERNAL_STORAGE",
+        "android.permission.READ_MEDIA_AUDIO",
+        "android.permission.READ_MEDIA_IMAGES",
+        "android.permission.READ_MEDIA_VIDEO",
+        "android.permission.READ_MEDIA_VISUAL_USER_SELECTED",
+        "android.permission.ACCESS_MEDIA_LOCATION",
+        "android.permission.MANAGE_EXTERNAL_STORAGE",
+        "com.android.vending.BILLING",
+      ].map((permission) => `    <uses-permission android:name="${permission}" tools:node="remove" />`).join("\n")
+    : `    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="com.android.vending.BILLING" />`;
 
   return `<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
-    <uses-permission android:name="android.permission.INTERNET" />
-    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+${internetPermission}
+${networkStatePermission}
+${qaSensitivePermissionRemovals}
     <uses-permission android:name="android.permission.VIBRATE" />
-    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <uses-permission android:name="com.android.vending.BILLING" />
 ${advertiserIdPermission}
 
     <!-- Keep the portrait UI lock without making portrait hardware a Play install requirement. -->
@@ -964,6 +987,10 @@ export async function patchGeneratedAndroidProject(
   const versionName = process.env.FOXIESDECK_ANDROID_VERSION_NAME
     || matchValue(existingGradle, /versionName\s+["']([^"']+)["']/, "1.0.0");
   const vitePocMode = process.env.FOXIESDECK_VITE_POC_MODE === "1";
+  const qaNetworkIsolated = process.env.FOXIESDECK_ANDROID_QA_ISOLATED === "1";
+  if (qaNetworkIsolated && !vitePocMode) {
+    throw new Error("An isolated QA build must use the packaged Vite application.");
+  }
   const launchUrl = process.env.FOXIESDECK_ANDROID_START_URL
     || `https://${matchValue(existingGradle, /hostName:\s*["']([^"']+)["']/, matchValue(existingGradle, /resValue\s+["']string["']\s*,\s*["']hostName["']\s*,\s*["']([^"']+)["']/, "www.foxiesdeck.com"))}/native-launch`;
   // Google Play automatic protection requires minSdkVersion 24 or higher.
@@ -984,14 +1011,14 @@ export async function patchGeneratedAndroidProject(
 
   await writeText(
     appGradlePath,
-    buildAppGradle({ packageName, host, versionCode, versionName, minSdkVersion, meta, launchUrl, vitePocMode }),
+    buildAppGradle({ packageName, host, versionCode, versionName, minSdkVersion, meta, launchUrl, vitePocMode, qaNetworkIsolated }),
   );
   await writeText(rootGradlePath, patchRootBuildGradle(existingRootGradle));
   await writeText(path.join(projectDir, "settings.gradle"), "include ':app', ':ui-media'\n");
   await writeText(path.join(projectDir, "ui-media", "build.gradle"), ASSET_PACK_GRADLE);
   await writeText(
     path.join(projectDir, "app", "src", "main", "AndroidManifest.xml"),
-    HYBRID_MANIFEST({ packageName, meta, vitePocMode }),
+    HYBRID_MANIFEST({ packageName, meta, vitePocMode, qaNetworkIsolated }),
   );
   await writeText(
     path.join(projectDir, "app", "src", "main", "res", "mipmap-anydpi-v26", "ic_launcher.xml"),

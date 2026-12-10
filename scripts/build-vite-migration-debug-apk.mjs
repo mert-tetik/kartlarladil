@@ -12,6 +12,7 @@ const SOURCE_REPO = path.resolve(process.env.FOXIESDECK_SOURCE_REPO ?? path.join
 const SOURCE_ANDROID_PROJECT = path.join(SOURCE_REPO, "com.foxiesdeck");
 const VERSION_CODE = process.env.FOXIESDECK_MIGRATION_DEBUG_VERSION_CODE ?? "1";
 const VERSION_NAME = process.env.FOXIESDECK_MIGRATION_DEBUG_VERSION_NAME ?? "4.4.0-vite-migration-debug";
+const ISOLATED_QA_BUILD = process.env.FOXIESDECK_MIGRATION_QA_ISOLATED === "1";
 const ignoredDirectories = new Set([".git", ".gradle", "build", "artifacts", "release-backup-before-v179"]);
 
 export function resolveMigrationBuildOptions({
@@ -198,6 +199,15 @@ function buildGradle(projectDirectory, environment) {
 }
 
 async function main() {
+  if (ISOLATED_QA_BUILD) {
+    const isolatedEnvironmentDirectory = path.resolve(process.env.FOXIESDECK_ENV_DIR ?? "");
+    if (process.env.NEXT_PUBLIC_SUPABASE_URL !== "https://foxiesdeck.invalid"
+      || process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY !== "synthetic-only-not-a-real-key"
+      || !process.env.FOXIESDECK_ENV_DIR
+      || isolatedEnvironmentDirectory === SOURCE_REPO) {
+      throw new Error("Isolated QA builds require only the synthetic Supabase URL/key and a non-production env directory.");
+    }
+  }
   if (!/^\d+$/.test(VERSION_CODE) || Number(VERSION_CODE) < 1 || !Number.isSafeInteger(Number(VERSION_CODE))) {
     throw new Error("FOXIESDECK_MIGRATION_DEBUG_VERSION_CODE must be a positive safe integer.");
   }
@@ -212,6 +222,9 @@ async function main() {
     throw new Error("The source Android application ID is invalid.");
   }
   const { packageSuffix, tempRoot, outputDirectory } = resolveMigrationBuildOptions();
+  if (ISOLATED_QA_BUILD && !/\.qa[a-z0-9_]*$/iu.test(packageSuffix)) {
+    throw new Error("Isolated QA builds require a dedicated application ID suffix ending in .qa<name>.");
+  }
   const targetPackageName = `${sourcePackageName}${packageSuffix}`;
   if (!/^[a-zA-Z][\w]*(?:\.[a-zA-Z][\w]*)+$/.test(targetPackageName)) {
     throw new Error("The isolated migration application ID is invalid.");
@@ -247,6 +260,7 @@ async function main() {
       FOXIESDECK_VITE_SOURCE_MAP: "0",
       FOXIESDECK_VITE_REACT_PROFILER: "0",
       FOXIESDECK_VITE_REPORT_BUNDLE: "1",
+      FOXIESDECK_ANDROID_QA_ISOLATED: ISOLATED_QA_BUILD ? "1" : "0",
     };
     console.log("Building the optimized local Vite/React UI for the isolated Android debug package...");
     execFileSync(process.execPath, [
@@ -255,6 +269,27 @@ async function main() {
       "--config",
       "vite.poc.config.ts",
     ], { cwd: ROOT, env: viteEnvironment, stdio: "inherit" });
+
+    if (ISOLATED_QA_BUILD) {
+      const mockSourcePath = path.join(ROOT, "scripts", "android-template", "qa-network-mock.js");
+      const mockAssetPath = path.join(viteOutput, "qa-network-mock.js");
+      const indexPath = path.join(viteOutput, "index.html");
+      const html = await fs.readFile(indexPath, "utf8");
+      if (!html.includes("</head>") || html.includes("qa-network-mock.js")) {
+        throw new Error("Could not safely inject the isolated QA network mock into the local Vite document.");
+      }
+      await fs.copyFile(mockSourcePath, mockAssetPath, fs.constants.COPYFILE_EXCL);
+      await fs.writeFile(indexPath, html.replace("</head>", '<script src="/_vite-poc/qa-network-mock.js"></script>\n</head>'), "utf8");
+
+      const viteOutputFiles = await fs.readdir(viteOutput, { recursive: true });
+      for (const relativePath of viteOutputFiles) {
+        if (!/\.(?:html|js|css|json)$/iu.test(relativePath)) continue;
+        const content = await fs.readFile(path.join(viteOutput, relativePath), "utf8");
+        if (/https?:\/\/[a-z0-9-]+\.supabase\.co/iu.test(content)) {
+          throw new Error("Isolated QA Vite bundle contains a production Supabase host.");
+        }
+      }
+    }
 
     const androidViteAssets = path.join(projectDirectory, "app", "src", "main", "assets", "foxiesdeck-vite");
     const viteCatalogValidation = await validateQuizCatalogAssets(viteOutput, "Vite build output");
@@ -285,6 +320,7 @@ async function main() {
       FOXIESDECK_ANDROID_VERSION_NAME: VERSION_NAME,
       FOXIESDECK_ANDROID_START_URL: "https://www.foxiesdeck.com/_vite-poc/",
       FOXIESDECK_VITE_POC_MODE: "1",
+      FOXIESDECK_ANDROID_QA_ISOLATED: ISOLATED_QA_BUILD ? "1" : "0",
       FOXIESDECK_ANDROID_NATIVE_ANALYTICS_ENABLED: "0",
       FOXIESDECK_BUILD_ID: "android-vite-migration-debug",
       META_ANDROID_ENV_FILE: path.join(temporaryRoot, "meta-disabled.env"),
@@ -312,6 +348,41 @@ async function main() {
     await buildGradle(projectDirectory, buildEnvironment);
     const builtApk = path.join(projectDirectory, "app", "build", "outputs", "apk", "debug", "app-debug.apk");
     await requiredFile(builtApk, "Gradle debug APK");
+    if (ISOLATED_QA_BUILD) {
+      const mergedManifestCandidates = [
+        path.join(projectDirectory, "app", "build", "intermediates", "merged_manifests", "debug", "processDebugManifest", "AndroidManifest.xml"),
+        path.join(projectDirectory, "app", "build", "intermediates", "merged_manifest", "debug", "processDebugManifest", "AndroidManifest.xml"),
+      ];
+      let mergedManifest = null;
+      for (const candidate of mergedManifestCandidates) {
+        mergedManifest = await fs.readFile(candidate, "utf8").catch(() => null);
+        if (mergedManifest !== null) break;
+      }
+      if (mergedManifest === null) {
+        throw new Error("Could not locate the merged debug manifest to verify QA network isolation.");
+      }
+      const forbiddenPermissions = [
+        "android.permission.INTERNET",
+        "android.permission.ACCESS_NETWORK_STATE",
+        "android.permission.RECORD_AUDIO",
+        "android.permission.POST_NOTIFICATIONS",
+        "android.permission.CAMERA",
+        "android.permission.READ_EXTERNAL_STORAGE",
+        "android.permission.WRITE_EXTERNAL_STORAGE",
+        "android.permission.READ_MEDIA_AUDIO",
+        "android.permission.READ_MEDIA_IMAGES",
+        "android.permission.READ_MEDIA_VIDEO",
+        "android.permission.READ_MEDIA_VISUAL_USER_SELECTED",
+        "android.permission.ACCESS_MEDIA_LOCATION",
+        "android.permission.MANAGE_EXTERNAL_STORAGE",
+        "com.android.vending.BILLING",
+      ];
+      const undeclaredPermission = forbiddenPermissions.find((permission) =>
+        new RegExp(`android:name=["']${permission.replaceAll(".", "\\.")}["']`, "u").test(mergedManifest));
+      if (undeclaredPermission) {
+        throw new Error(`The isolated QA APK still declares a prohibited permission: ${undeclaredPermission}.`);
+      }
+    }
     const apkEntries = execFileSync("jar", ["tf", builtApk], { encoding: "utf8" }).split(/\r?\n/u);
     const expectedApkAssets = [
       `assets/foxiesdeck-vite/assets/${viteCatalogValidation.manifest}`,
@@ -320,6 +391,9 @@ async function main() {
     const missingApkAssets = expectedApkAssets.filter((entry) => !apkEntries.includes(entry));
     if (missingApkAssets.length > 0) {
       throw new Error(`The Android APK omitted packaged quiz-worker assets: ${missingApkAssets.join(", ")}`);
+    }
+    if (ISOLATED_QA_BUILD && !apkEntries.includes("assets/foxiesdeck-vite/qa-network-mock.js")) {
+      throw new Error("The isolated QA APK omitted its synthetic network mock.");
     }
     await fs.mkdir(outputDirectory, { recursive: true });
     await fs.copyFile(builtApk, outputPath, fs.constants.COPYFILE_EXCL);
@@ -334,6 +408,9 @@ async function main() {
       launchPath: "/_vite-poc/",
       signing: "isolated Gradle debug key; production keystore not accessed",
       nativeAnalytics: "disabled for the isolated migration build",
+      networkIsolation: ISOLATED_QA_BUILD
+        ? "merged manifest verified without INTERNET or ACCESS_NETWORK_STATE; synthetic API mock is packaged"
+        : "standard Vite migration debug behavior",
     }, null, 2));
     succeeded = true;
   } finally {

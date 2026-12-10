@@ -1902,7 +1902,9 @@ public class LauncherActivity extends Activity {
 
         Trace.beginSection("FD:WebView.preconnectAndClient");
         if (!isServiceWorkerCleanupRestart) {
-            NativeWebViewStartup.preconnectAfterStartup(this, getString(R.string.launchUrl));
+            if (!isQaNetworkIsolatedBuild()) {
+                NativeWebViewStartup.preconnectAfterStartup(this, getString(R.string.launchUrl));
+            }
             NativeMediaStore mediaStore = new NativeMediaStore(this);
             mediaWebViewClient = new LocalMediaWebViewClient(
                     this,
@@ -1961,6 +1963,11 @@ public class LauncherActivity extends Activity {
                     ValueCallback<Uri[]> filePathCallback,
                     FileChooserParams fileChooserParams
             ) {
+                if (LauncherActivity.this.isQaNetworkIsolatedBuild()) {
+                    filePathCallback.onReceiveValue(null);
+                    Log.i(FILE_PICKER_LOG_TAG, "Blocked file/camera picker in isolated QA package.");
+                    return true;
+                }
                 if (LauncherActivity.this.isDebuggableBuild()) {
                     Log.i(FILE_PICKER_LOG_TAG, "onShowFileChooser entered; capture="
                             + fileChooserParams.isCaptureEnabled()
@@ -2000,6 +2007,11 @@ public class LauncherActivity extends Activity {
 
             @Override
             public void onPermissionRequest(PermissionRequest request) {
+                if (LauncherActivity.this.isQaNetworkIsolatedBuild()) {
+                    request.deny();
+                    Log.i(NATIVE_STARTUP_LOG_TAG, "Blocked WebView permission request in isolated QA package.");
+                    return;
+                }
                 if (!isTrustedOrigin(request.getOrigin()) || !requestsAudioOnly(request)) {
                     request.deny();
                     return;
@@ -2031,7 +2043,9 @@ public class LauncherActivity extends Activity {
 
         Trace.endSection();
         Trace.beginSection("FD:WebView.javascriptBridges");
-        billingBridge = new NativeBillingBridge(this);
+        if (!isQaNetworkIsolatedBuild()) {
+            billingBridge = new NativeBillingBridge(this);
+        }
         if (vitePocMode) {
             boolean webMessageListenerSupported = WebViewFeature.isFeatureSupported(
                     WebViewFeature.WEB_MESSAGE_LISTENER
@@ -2053,17 +2067,19 @@ public class LauncherActivity extends Activity {
                             nativeMessageOrigins,
                             capabilitiesAsyncBridge
                     );
-                    asyncBillingBridge = new NativeBillingAsyncBridge(
-                            billingBridge,
-                            webView,
-                            mediaWebViewClient::isVerifiedPackagedVitePage
-                    );
-                    WebViewCompat.addWebMessageListener(
-                            webView,
-                            "FoxiesDeckNativeBillingAsync",
-                            nativeMessageOrigins,
-                            asyncBillingBridge
-                    );
+                    if (billingBridge != null) {
+                        asyncBillingBridge = new NativeBillingAsyncBridge(
+                                billingBridge,
+                                webView,
+                                mediaWebViewClient::isVerifiedPackagedVitePage
+                        );
+                        WebViewCompat.addWebMessageListener(
+                                webView,
+                                "FoxiesDeckNativeBillingAsync",
+                                nativeMessageOrigins,
+                                asyncBillingBridge
+                        );
+                    }
                     viteNativeBridgeReady = true;
                 } catch (RuntimeException bridgeSetupError) {
                     Log.e(NATIVE_STARTUP_LOG_TAG, "Secure Vite WebMessageListener setup failed", bridgeSetupError);
@@ -3053,7 +3069,10 @@ public class LauncherActivity extends Activity {
                 switch (method) {
                     case "setEntryContext": requireArgCount(args, 1); nativeEntryBridge.setEntryContext(stringArg(args, 0, 120_000)); return null;
                     case "setEntryReady": requireArgCount(args, 0); nativeEntryBridge.setEntryReady(); return null;
-                    case "openGoogleAuthUrl": requireArgCount(args, 1); return nativeEntryBridge.openGoogleAuthUrl(stringArg(args, 0, 8_000));
+                    case "openGoogleAuthUrl":
+                        if (isQaNetworkIsolatedBuild()) throw new IllegalStateException("Google OAuth is disabled in isolated QA builds.");
+                        requireArgCount(args, 1);
+                        return nativeEntryBridge.openGoogleAuthUrl(stringArg(args, 0, 8_000));
                     case "reportWebBridgeReady": requireArgCount(args, 0); nativeEntryBridge.reportWebBridgeReady(); return null;
                     case "reportWebLandingReady": requireArgCount(args, 0); nativeEntryBridge.reportWebLandingReady(); return null;
                     case "releaseNativeEntryAfterHandoff": requireArgCount(args, 0); nativeEntryBridge.releaseNativeEntryAfterHandoff(); return null;
@@ -3700,6 +3719,14 @@ public class LauncherActivity extends Activity {
             }
         }
         return false;
+    }
+
+    private boolean isQaNetworkIsolatedBuild() {
+        try {
+            return getResources().getBoolean(R.bool.qa_network_isolated);
+        } catch (RuntimeException ignored) {
+            return false;
+        }
     }
 
     private boolean isDebuggableBuild() {
