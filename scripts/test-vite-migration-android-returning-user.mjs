@@ -11,6 +11,10 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const cdpUrl = process.env.FOXIESDECK_ANDROID_CDP_URL ?? "http://127.0.0.1:9223";
 const launchIsolatedBrowser = process.env.FOXIESDECK_TEST_BROWSER === "launch";
 const requestedSurfaceTest = process.env.FOXIESDECK_ANDROID_TEST_SURFACE ?? null;
+const configuredLandingReadyTimeoutMs = Number.parseInt(process.env.FOXIESDECK_ANDROID_LANDING_READY_TIMEOUT_MS ?? "", 10);
+const landingReadyTimeoutMs = Number.isFinite(configuredLandingReadyTimeoutMs)
+  ? Math.max(1_000, Math.min(configuredLandingReadyTimeoutMs, 90_000))
+  : 90_000;
 const androidTouchOffsetsByTarget = new Map();
 const androidDisplaySizesBySerial = new Map();
 const supportedFocusedSurfaceTests = new Set([
@@ -1551,7 +1555,7 @@ try {
       last.allReady = allReady;
     }
     return allReady;
-  }, undefined, { timeout: 90_000, polling: 100 });
+  }, undefined, { timeout: landingReadyTimeoutMs, polling: 100 });
   landingReadyMs = Date.now() - landingNavigationStartedAt;
   landingReadyDocumentMs = await page.evaluate(() => Math.round(performance.now()));
   const landingStartupMetrics = await page.evaluate(() => {
@@ -8416,6 +8420,12 @@ try {
   }
   }
 } catch (error) {
+  const testPageState = {
+    closed: testPage?.isClosed() ?? null,
+    url: testPage && !testPage.isClosed() ? testPage.url() : null,
+    pageCount: testContext?.pages().length ?? null,
+    browserConnected: browser?.isConnected() ?? null,
+  };
   const failureDiagnostics = await testPage?.evaluate(() => {
     const profileCaches = Object.keys(localStorage)
       .filter((key) => key.startsWith("foxiesdeck:auth-profile:v1:"))
@@ -8572,7 +8582,9 @@ try {
         .sort((left, right) => (left.throughputMbps ?? Infinity) - (right.throughputMbps ?? Infinity))
         .slice(0, 40),
     };
-  }).catch(() => null);
+  }).catch((diagnosticError) => ({
+    diagnosticCaptureError: diagnosticError instanceof Error ? diagnosticError.message : String(diagnosticError),
+  }));
   if (failureDiagnostics) {
     const quizTelemetry = await testPage?.evaluate(() => ({
       resources: performance.getEntriesByType("resource")
@@ -8612,8 +8624,14 @@ try {
       : appOrigin === "https://www.foxiesdeck.com"
       ? "android-webview-local-vite-with-synthetic-auth-and-mocked-backend"
       : "local-vite-browser-with-synthetic-auth-and-mocked-backend",
+    focusedSurface: requestedSurfaceTest,
     pass: false,
     error: error instanceof Error ? error.message : String(error),
+    testPageState,
+    landingReadyTimeoutMs,
+    landingReadinessGateTransitions: await testPage?.evaluate(
+      () => window.__foxiesDeckLandingReadinessGateTransitions ?? [],
+    ).catch(() => null),
     landingReadyMs,
     landingReadyDocumentMs,
     landingWaitStrategy,
@@ -8621,6 +8639,11 @@ try {
     landingNavigationTiming,
     landingReadinessMilestones,
     failureDiagnostics,
+    pageErrors,
+    browserConsoleErrors,
+    failedRequests,
+    apiPaths: [...new Set(apiPaths)].sort(),
+    apiResponses,
   };
 } finally {
   if (browser) {
