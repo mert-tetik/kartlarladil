@@ -6,10 +6,14 @@ import { chromium } from "playwright";
 import { loadEnv, preview } from "vite";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const outputDirectory = process.env.FOXIESDECK_VITE_OUT_DIR ?? ".vite-poc-dist";
-const outputPath = path.join(root, ".android-migration-artifacts", "vite-returning-user-smoke.json");
 const baseUrl = "http://127.0.0.1:4175";
 const routerBase = "/_vite-poc";
+const skipLearnFlow = process.env.FOXIESDECK_RETURNING_USER_SKIP_LEARN === "1";
+const outputPath = path.join(
+  root,
+  ".android-migration-artifacts",
+  skipLearnFlow ? "vite-returning-user-inventory-smoke.json" : "vite-returning-user-smoke.json",
+);
 const syntheticUserId = "00000000-0000-4000-a000-000000000001";
 const syntheticEmail = "returning-user@example.invalid";
 const nowSeconds = Math.floor(Date.now() / 1000);
@@ -359,6 +363,7 @@ try {
     mutationObserved: false,
     localInventoryPersisted: false,
     routeAfterNavigation: null,
+    cardTextMatches: [],
     cardVisibleAfterNavigation: false,
   };
   const learnFlow = {
@@ -443,64 +448,80 @@ try {
     });
     inventoryAdd.routeAfterNavigation = await page.evaluate(() => `${location.pathname}${location.search}`);
     const visibleCardTerm = inventoryAdd.cardTerm?.replace(/:\s*Click to flip$/, "") ?? "";
-    inventoryAdd.cardVisibleAfterNavigation = Boolean(visibleCardTerm)
-      && await page.getByText(visibleCardTerm, { exact: true })
-      .isVisible()
-      .catch(() => false);
+    if (visibleCardTerm) {
+      inventoryAdd.cardTextMatches = await page.getByText(visibleCardTerm, { exact: true }).evaluateAll((elements) =>
+        elements.slice(0, 12).map((element) => {
+          const style = getComputedStyle(element);
+          const bounds = element.getBoundingClientRect();
+          return {
+            tagName: element.tagName,
+            visible: element.getClientRects().length > 0
+              && style.visibility !== "hidden"
+              && style.display !== "none"
+              && bounds.width > 0
+              && bounds.height > 0,
+            text: element.textContent?.trim().slice(0, 100) ?? "",
+          };
+        }),
+      ).catch(() => []);
+    }
+    inventoryAdd.cardVisibleAfterNavigation = inventoryAdd.cardTextMatches.some((match) => match.visible);
     inventoryAdd.mutationObserved = addMutation?.operation === "add_card"
       && inventoryAdd.mutationPath === "/api/mobile/v1/mutate"
       && addMutation.sourceKey === inventoryAdd.mutationSourceKey;
 
-    await page.setViewportSize({ width: 412, height: 915 });
-    await page.locator('[data-mobile-main-nav] a:visible').nth(2).click({ timeout: 10_000 });
-    await page.locator("[data-mobile-landing-dashboard]")
-      .waitFor({ state: "visible", timeout: 20_000 })
-      .catch(() => undefined);
-    await page.waitForFunction(() => {
-      const button = document.querySelector('[data-tutorial-target="start-learning"]');
-      return Boolean(button && !button.hasAttribute("disabled"));
-    }, undefined, { timeout: 20_000 }).catch(() => undefined);
-    const startLearning = page.locator('[data-tutorial-target="start-learning"]');
-    learnFlow.startLearningEnabled = await startLearning.count() > 0
-      && await startLearning.isEnabled().catch(() => false);
-    if (learnFlow.startLearningEnabled) await startLearning.click();
-    learnFlow.route = await page.evaluate(() => `${location.pathname}${location.search}`);
-    learnFlow.languageSelectionVisible = await page.locator("[data-quiz-language-selection]")
-      .waitFor({ state: "visible", timeout: 20_000 })
-      .then(() => true)
-      .catch(() => false);
-    learnFlow.presentationSelectionVisible = await page.locator("[data-quiz-presentation-selection]")
-      .waitFor({ state: "visible", timeout: 30_000 })
-      .then(() => true)
-      .catch(() => false);
-    if (learnFlow.presentationSelectionVisible) {
-      await page.locator('[data-quiz-presentation="classic"]').click();
-      learnFlow.countSelectionVisible = await page.locator("[data-quiz-count-selection]")
-        .waitFor({ state: "visible", timeout: 15_000 })
+    if (!skipLearnFlow) {
+      await page.setViewportSize({ width: 412, height: 915 });
+      await page.locator('[data-mobile-main-nav] a:visible').nth(2).click({ timeout: 10_000 });
+      await page.locator("[data-mobile-landing-dashboard]")
+        .waitFor({ state: "visible", timeout: 20_000 })
+        .catch(() => undefined);
+      await page.waitForFunction(() => {
+        const button = document.querySelector('[data-tutorial-target="start-learning"]');
+        return Boolean(button && !button.hasAttribute("disabled"));
+      }, undefined, { timeout: 20_000 }).catch(() => undefined);
+      const startLearning = page.locator('[data-tutorial-target="start-learning"]');
+      learnFlow.startLearningEnabled = await startLearning.count() > 0
+        && await startLearning.isEnabled().catch(() => false);
+      if (learnFlow.startLearningEnabled) await startLearning.click();
+      learnFlow.route = await page.evaluate(() => `${location.pathname}${location.search}`);
+      learnFlow.languageSelectionVisible = await page.locator("[data-quiz-language-selection]")
+        .waitFor({ state: "visible", timeout: 20_000 })
         .then(() => true)
         .catch(() => false);
-    }
-    if (learnFlow.countSelectionVisible) {
-      const questionStartTime = Date.now();
-      await page.locator("[data-quiz-count-selection] button:not([disabled])").first().click();
-      learnFlow.quizQuestionVisible = await page.locator("[data-quiz-question-content]:visible")
-        .first()
-        .waitFor({ state: "visible", timeout: 60_000 })
+      learnFlow.presentationSelectionVisible = await page.locator("[data-quiz-presentation-selection]")
+        .waitFor({ state: "visible", timeout: 30_000 })
         .then(() => true)
         .catch(() => false);
-      if (learnFlow.quizQuestionVisible) {
-        learnFlow.questionReadyMs = Date.now() - questionStartTime;
-        learnFlow.questionType = await page.locator("[data-quiz-question-content]:visible")
-          .first()
-          .getAttribute("data-quiz-question-content");
+      if (learnFlow.presentationSelectionVisible) {
+        await page.locator('[data-quiz-presentation="classic"]').click();
+        learnFlow.countSelectionVisible = await page.locator("[data-quiz-count-selection]")
+          .waitFor({ state: "visible", timeout: 15_000 })
+          .then(() => true)
+          .catch(() => false);
       }
+      if (learnFlow.countSelectionVisible) {
+        const questionStartTime = Date.now();
+        await page.locator("[data-quiz-count-selection] button:not([disabled])").first().click();
+        learnFlow.quizQuestionVisible = await page.locator("[data-quiz-question-content]:visible")
+          .first()
+          .waitFor({ state: "visible", timeout: 60_000 })
+          .then(() => true)
+          .catch(() => false);
+        if (learnFlow.quizQuestionVisible) {
+          learnFlow.questionReadyMs = Date.now() - questionStartTime;
+          learnFlow.questionType = await page.locator("[data-quiz-question-content]:visible")
+            .first()
+            .getAttribute("data-quiz-question-content");
+        }
+      }
+      const quizAssets = await page.evaluate(() => performance.getEntriesByType("resource")
+        .filter((entry) => new URL(entry.name, location.href).pathname.includes("quiz-pool"))
+        .map((entry) => ({ path: new URL(entry.name, location.href).pathname, transferSize: entry.transferSize })));
+      learnFlow.quizPoolWorkerLoaded = quizAssets.length > 0;
+      learnFlow.quizPoolAssets = quizAssets;
+      learnFlow.route = await page.evaluate(() => `${location.pathname}${location.search}`);
     }
-    const quizAssets = await page.evaluate(() => performance.getEntriesByType("resource")
-      .filter((entry) => new URL(entry.name, location.href).pathname.includes("quiz-pool"))
-      .map((entry) => ({ path: new URL(entry.name, location.href).pathname, transferSize: entry.transferSize })));
-    learnFlow.quizPoolWorkerLoaded = quizAssets.length > 0;
-    learnFlow.quizPoolAssets = quizAssets;
-    learnFlow.route = await page.evaluate(() => `${location.pathname}${location.search}`);
   }
 
   const { diagnostics, mockState } = await page.evaluate(() => ({
@@ -524,6 +545,7 @@ try {
 
   const report = {
     mode: "browser-local-vite-preview-with-synthetic-session-and-mocked-backend",
+    assertionScope: skipLearnFlow ? "authenticated-startup-and-inventory-only" : "authenticated-startup-inventory-and-learn-smoke",
     route: "/",
     navigationStatus: navigation?.status() ?? null,
     landingVisible,
@@ -546,12 +568,14 @@ try {
       && inventoryAdd.localInventoryPersisted
       && inventoryAdd.routeAfterNavigation === `${routerBase}/my-cards`
       && inventoryAdd.cardVisibleAfterNavigation
-      && learnFlow.startLearningEnabled
-      && learnFlow.route?.startsWith(`${routerBase}/learn`)
-      && learnFlow.presentationSelectionVisible
-      && learnFlow.countSelectionVisible
-      && learnFlow.quizQuestionVisible
-      && Boolean(learnFlow.questionType)
+      && (skipLearnFlow || (
+        learnFlow.startLearningEnabled
+        && learnFlow.route?.startsWith(`${routerBase}/learn`)
+        && learnFlow.presentationSelectionVisible
+        && learnFlow.countSelectionVisible
+        && learnFlow.quizQuestionVisible
+        && Boolean(learnFlow.questionType)
+      ))
       && pageErrors.length === 0
       && allExternalRequestOrigins.size === 0
       && mockedProfileRequest,
