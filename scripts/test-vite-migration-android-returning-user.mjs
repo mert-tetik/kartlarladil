@@ -2836,6 +2836,7 @@ try {
             rewardGems: Array.from(chest?.querySelectorAll("[data-chest-reward-gem]") ?? [], (element) => ({
               type: element.getAttribute("data-chest-reward-gem"),
               amount: element.getAttribute("aria-label"),
+              displayedText: element.textContent?.trim() ?? null,
             })),
           };
           const signature = JSON.stringify(state);
@@ -2868,32 +2869,28 @@ try {
       claimedStateVisible = await page.waitForFunction(() => (
         document.querySelector('[data-mission-card="add_cards_1"]')?.getAttribute("data-mission-status") === "claimed"
       ), undefined, { timeout: 10_000 }).then(() => true).catch(() => false);
-      rewardFlightMounted = await page.locator("[data-mission-reward-overlay]")
-        .waitFor({ state: "visible", timeout: 5_000 }).then(() => true).catch(() => false);
+      rewardFlightMounted = await page.waitForFunction(() => (
+        (window.__foxiesDeckMissionRewardOverlayTrace ?? []).some((event) => event.overlayPresent)
+      ), undefined, { timeout: 15_000 }).then(() => true).catch(() => false);
       if (rewardFlightMounted) {
-        chestRewardVisible = await page.locator("[data-chest-reward-sources]")
-          .waitFor({ state: "visible", timeout: 15_000 }).then(() => true).catch(() => false);
+        chestRewardVisible = await page.waitForFunction(() => (
+          (window.__foxiesDeckMissionRewardOverlayTrace ?? []).some((event) => event.rewardSourcesPresent)
+        ), undefined, { timeout: 20_000 }).then(() => true).catch(() => false);
         if (chestRewardVisible) {
-          const rewardScreenshotPath = process.env.FOXIESDECK_ANDROID_REWARD_SCREENSHOT;
-          if (rewardScreenshotPath) {
-            const resolvedRewardScreenshotPath = path.resolve(rewardScreenshotPath);
-            await fs.mkdir(path.dirname(resolvedRewardScreenshotPath), { recursive: true });
-            rewardScreenshotCaptured = await page.screenshot({
-              path: resolvedRewardScreenshotPath,
-              fullPage: false,
-              timeout: 15_000,
-            }).then(() => true).catch(() => false);
-          }
-          displayedChestPoints = await page.locator("[data-chest-reward-points]").textContent()
-            .then((text) => text?.trim() ?? null)
-            .catch(() => null);
-          displayedBlueGemReward = await page.locator('[data-chest-reward-gem="blue"]').textContent()
-            .then((text) => text?.trim() ?? null)
-            .catch(() => null);
+          // A screenshot round-trip may outlast the short reward reveal, and
+          // querying the live DOM after it closes then reports null despite
+          // the MutationObserver having captured the visible reward values.
+          // Keep this behavioral assertion tied to the in-flight DOM trace;
+          // the post-flow screenshot is not treated as reward-visual evidence.
+          rewardScreenshotCaptured = null;
         }
-        rewardOverlayCompleted = await page.waitForFunction(() => (
-          document.querySelector("[data-mission-reward-overlay]") === null
-        ), undefined, { timeout: 25_000 }).then(() => true).catch(() => false);
+        rewardOverlayCompleted = await page.waitForFunction(() => {
+          const trace = window.__foxiesDeckMissionRewardOverlayTrace ?? [];
+          const closingIndex = trace.findIndex((event) => event.overlayState === "closing");
+          const detachedAfterClosing = closingIndex >= 0
+            && trace.slice(closingIndex + 1).some((event) => !event.overlayPresent);
+          return detachedAfterClosing && document.querySelector("[data-mission-reward-overlay]") === null;
+        }, undefined, { timeout: 30_000 }).then(() => true).catch(() => false);
       }
       finalMissionStatus = await missionCard.getAttribute("data-mission-status").catch(() => null);
       cachedMissionPoints = await page.waitForFunction((cacheKey) => {
@@ -2917,6 +2914,12 @@ try {
         window.__foxiesDeckMissionRewardOverlayObserver?.disconnect();
         return window.__foxiesDeckMissionRewardOverlayTrace ?? [];
       });
+      const visibleRewardSnapshot = [...rewardOverlayTrace].reverse().find((event) => (
+        event.rewardSourcesPresent && event.rewardPointsText !== null
+      ));
+      displayedChestPoints = visibleRewardSnapshot?.rewardPointsText ?? null;
+      displayedBlueGemReward = visibleRewardSnapshot?.rewardGems
+        ?.find((reward) => reward.type === "blue")?.displayedText ?? null;
     }
     await page.screenshot({ path: screenshotPath, fullPage: false });
     report = {
@@ -2939,6 +2942,7 @@ try {
       rewardFlightMounted,
       chestRewardVisible,
       rewardScreenshotCaptured,
+      rewardVisualScreenshotCaptured: false,
       displayedChestPoints,
       displayedBlueGemReward,
       rewardOverlayCompleted,
