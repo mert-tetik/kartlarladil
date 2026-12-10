@@ -109,6 +109,70 @@ async function validateQuizCatalogAssets(directory, label) {
   };
 }
 
+async function validateCardGroupCatalogAssets(directory, label) {
+  const assetDirectory = path.join(directory, "assets");
+  const manifestPath = path.join(assetDirectory, "card-group-catalog-manifest.json");
+  const manifest = JSON.parse(await fs.readFile(manifestPath, "utf8"));
+  const languageEntries = Object.entries(manifest.languages ?? {});
+  if (manifest.version !== 1 || languageEntries.length !== 14) {
+    throw new Error(`${label} has an invalid card-group catalog manifest.`);
+  }
+
+  let expectedGroupIds = null;
+  let totalCards = 0;
+  let compressedBytes = 0;
+  const assetFiles = [];
+  for (const [language, url] of languageEntries) {
+    if (!/^[a-z]{2}(?:-[A-Z]{2})?$/u.test(language)
+      || typeof url !== "string"
+      || !url.startsWith(`/_vite-poc/assets/card-group-catalog-${language}-`)
+      || !/^[a-f0-9]{16}\.json\.gzbin$/u.test(url.slice(`/_vite-poc/assets/card-group-catalog-${language}-`.length))) {
+      throw new Error(`${label} contains an invalid ${language} card-group asset URL.`);
+    }
+
+    const relativePath = url.slice("/_vite-poc/".length);
+    const assetPath = path.resolve(directory, relativePath);
+    const relativeToRoot = path.relative(directory, assetPath);
+    if (!relativeToRoot || relativeToRoot.startsWith("..") || path.isAbsolute(relativeToRoot)) {
+      throw new Error(`${label} contains an unsafe card-group asset path.`);
+    }
+    const compressed = await fs.readFile(assetPath).catch(() => null);
+    if (!compressed?.byteLength) throw new Error(`${label} is missing ${relativePath}.`);
+    const catalog = JSON.parse(gunzipSync(compressed).toString("utf8"));
+    if (catalog.version !== 1 || catalog.language !== language || !catalog.groups || typeof catalog.groups !== "object") {
+      throw new Error(`${label} has invalid card-group catalog data for ${language}.`);
+    }
+
+    const groupIds = Object.keys(catalog.groups);
+    if (expectedGroupIds === null) expectedGroupIds = groupIds;
+    if (groupIds.length !== expectedGroupIds.length || groupIds.some((groupId, index) => groupId !== expectedGroupIds[index])) {
+      throw new Error(`${label} group definitions differ between language assets.`);
+    }
+    for (const cards of Object.values(catalog.groups)) {
+      if (!Array.isArray(cards)) throw new Error(`${label} has a malformed card-group entry.`);
+      for (const card of cards) {
+        if (card?.language !== language || typeof card.id !== "string" || card.id !== card.sourceKey
+          || typeof card.term !== "string" || !card.translations || !card.translationMeaningsByLocale) {
+          throw new Error(`${label} has an invalid ${language} card entry.`);
+        }
+      }
+      totalCards += cards.length;
+    }
+
+    compressedBytes += compressed.byteLength;
+    assetFiles.push(relativePath);
+  }
+
+  return {
+    manifest: "assets/card-group-catalog-manifest.json",
+    languageCount: languageEntries.length,
+    groupCount: expectedGroupIds?.length ?? 0,
+    cardCount: totalCards,
+    compressedBytes,
+    assetFiles,
+  };
+}
+
 async function remapFirebasePackageName(projectDirectory, sourcePackageName, targetPackageName) {
   const configPath = path.join(projectDirectory, "app", "google-services.json");
   const config = JSON.parse(await fs.readFile(configPath, "utf8"));
@@ -194,17 +258,23 @@ async function main() {
 
     const androidViteAssets = path.join(projectDirectory, "app", "src", "main", "assets", "foxiesdeck-vite");
     const viteCatalogValidation = await validateQuizCatalogAssets(viteOutput, "Vite build output");
+    const viteCardGroupValidation = await validateCardGroupCatalogAssets(viteOutput, "Vite build output");
     await fs.rm(androidViteAssets, { recursive: true, force: true });
     await fs.mkdir(path.dirname(androidViteAssets), { recursive: true });
     await fs.cp(viteOutput, androidViteAssets, { recursive: true });
     const androidCatalogValidation = await validateQuizCatalogAssets(androidViteAssets, "Android asset staging directory");
+    const androidCardGroupValidation = await validateCardGroupCatalogAssets(androidViteAssets, "Android asset staging directory");
     if (JSON.stringify(viteCatalogValidation) !== JSON.stringify(androidCatalogValidation)) {
       throw new Error("The packaged quiz-worker catalog changed while copying it into the Android project.");
+    }
+    if (JSON.stringify(viteCardGroupValidation) !== JSON.stringify(androidCardGroupValidation)) {
+      throw new Error("The packaged card-group catalog changed while copying it into the Android project.");
     }
     console.log(`[android-vite-assets] ${JSON.stringify({
       manifest: androidCatalogValidation.manifest,
       compressedAssetCount: androidCatalogValidation.compressedAssetCount,
       cardCount: androidCatalogValidation.cardCount,
+      cardGroups: androidCardGroupValidation,
     })}`);
 
     const buildEnvironment = {

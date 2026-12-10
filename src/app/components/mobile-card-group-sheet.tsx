@@ -2,19 +2,15 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import Image from "next/image";
-import { ChevronDown, FolderPlus } from "lucide-react";
+import { ChevronDown, FolderPlus, Loader2 } from "lucide-react";
 import { createPortal } from "react-dom";
 import { MobileBottomSheetShell } from "@/components/mobile-bottom-sheet-shell";
 import { MobileUnownedCardDisplaySheet } from "@/app/components/mobile-unowned-card-display-sheet";
 import { TIER_STYLES } from "@/data/tiers";
 import { getCardTranslation } from "@/features/cards/card-localization";
 import { useInventoryStore } from "@/features/inventory/inventory-store";
-import {
-  CARD_GROUPS,
-  CARD_GROUP_IMAGE_PATHS,
-  getCardsForGroup,
-  type CardGroupIcon,
-} from "@/features/cards/card-groups";
+import { CARD_GROUPS, CARD_GROUP_IMAGE_PATHS, type CardGroupIcon } from "@/features/cards/card-group-definitions";
+import { loadCardGroupsForLanguage, type CardGroupCatalogById } from "@/features/cards/card-group-runtime";
 import { formatNumber } from "@/i18n/labels";
 import { useLocale, useT } from "@/i18n/locale-provider";
 import { canUseSuperWater, formatSuperWaterText } from "@/lib/super-water";
@@ -60,6 +56,21 @@ export function MobileCardGroupSheet({
     cardIds: string[];
     sourceRect: DOMRect | null;
   } | null>(null);
+  const [groupCatalog, setGroupCatalog] = useState<{ language: LanguageCode; groups: CardGroupCatalogById } | null>(null);
+  const [groupCatalogError, setGroupCatalogError] = useState(false);
+
+  useEffect(() => {
+    if (!open || groupCatalog?.language === language) return;
+
+    let active = true;
+    setGroupCatalogError(false);
+    void loadCardGroupsForLanguage(language).then((loadedGroups) => {
+      if (active) setGroupCatalog({ language, groups: loadedGroups });
+    }).catch(() => {
+      if (active) setGroupCatalogError(true);
+    });
+    return () => { active = false; };
+  }, [groupCatalog?.language, language, open]);
 
   useEffect(() => {
     if (!open) return;
@@ -72,9 +83,10 @@ export function MobileCardGroupSheet({
   }, [initialExpandedGroup, open]);
 
   const inventoryIds = useMemo(() => new Set(cards.map((card) => card.cardId)), [cards]);
+  const currentGroupCatalog = groupCatalog?.language === language ? groupCatalog.groups : null;
   const groups = useMemo(
     () => CARD_GROUPS.map((definition) => {
-      const groupCards = getCardsForGroup(definition.id, language);
+      const groupCards = currentGroupCatalog?.[definition.id] ?? [];
       const newCards = groupCards.filter((card) => !inventoryIds.has(card.id) && !inventoryIds.has(card.sourceKey));
 
       return {
@@ -85,7 +97,7 @@ export function MobileCardGroupSheet({
         newCards,
       };
     }).filter((item) => item.total > 0),
-    [inventoryIds, language],
+    [currentGroupCatalog, inventoryIds],
   );
 
   async function handleAddGroup(groupId: CardGroupIcon, cardIds: string[]) {
@@ -267,7 +279,7 @@ export function MobileCardGroupSheet({
           {displayText(t("cards.groups.description"))}
         </div>
 
-        <div className="space-y-3">
+        {currentGroupCatalog ? <div className="space-y-3">
           {groups.map(({ definition, groupCards, total, owned, newCards }) => {
           const isAdding = addingGroupId === definition.id;
           const isComplete = newCards.length === 0;
@@ -413,7 +425,15 @@ export function MobileCardGroupSheet({
             </article>
             );
           })}
-        </div>
+        </div> : groupCatalogError ? (
+          <p role="alert" className="rounded-2xl bg-black/10 px-4 py-6 text-center text-sm font-medium text-lime-950/85">
+            {displayText(t("cards.groups.error"))}
+          </p>
+        ) : (
+          <div role="status" aria-label={t("common.loading")} className="flex min-h-28 items-center justify-center text-lime-950">
+            <Loader2 className="size-8 animate-spin" aria-hidden="true" />
+          </div>
+        )}
       </MobileBottomSheetShell>
       {confirmationDialog}
       {cardDisplay}

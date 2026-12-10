@@ -4672,18 +4672,22 @@ try {
   } else if (requestedSurfaceTest === "card-group-open-diagnostic") {
     const groupsTrigger = page.locator('[data-tutorial-target="landing-card-groups"]');
     await groupsTrigger.waitFor({ state: "visible", timeout: 20_000 });
+    const resourceBaselineBeforeGroupTap = await page.evaluate(() =>
+      performance.getEntriesByType("resource").map((entry) => entry.name));
     let cpuProfileSession = null;
     let cpuProfileSummary = null;
     let cpuProfileError = null;
-    try {
-      cpuProfileSession = await testContext.newCDPSession(page);
-      await cpuProfileSession.send("Profiler.enable");
-      await cpuProfileSession.send("Profiler.setSamplingInterval", { interval: 1_000 });
-      await cpuProfileSession.send("Profiler.start");
-    } catch (error) {
-      cpuProfileError = error instanceof Error ? error.message : String(error);
-      await cpuProfileSession?.detach().catch(() => undefined);
-      cpuProfileSession = null;
+    if (process.env.FOXIESDECK_ANDROID_CARD_GROUP_CPU_PROFILE === "1") {
+      try {
+        cpuProfileSession = await testContext.newCDPSession(page);
+        await cpuProfileSession.send("Profiler.enable");
+        await cpuProfileSession.send("Profiler.setSamplingInterval", { interval: 1_000 });
+        await cpuProfileSession.send("Profiler.start");
+      } catch (error) {
+        cpuProfileError = error instanceof Error ? error.message : String(error);
+        await cpuProfileSession?.detach().catch(() => undefined);
+        cpuProfileSession = null;
+      }
     }
     await groupsTrigger.evaluate((element) => {
       const diagnosticStartedAt = performance.now();
@@ -4791,7 +4795,7 @@ try {
       triggerBox.x + triggerBox.width / 2,
       triggerBox.y + triggerBox.height / 2,
     );
-    const transitionTrace = await page.evaluate(async () => {
+    const transitionTrace = await page.evaluate(async (resourceBaseline) => {
       const selector = '[data-mobile-bottom-sheet][data-tutorial-layer="card-groups"]';
       const sampleAtMs = [0, 25, 50, 100, 160, 250, 360, 500, 750, 1_000, 1_500, 2_500, 5_000, 7_500, 10_000, 12_000];
       const startedAt = performance.now();
@@ -4843,9 +4847,10 @@ try {
         mutationEvents: window.__foxiesDeckGroupOpenDiagnostic?.mutations ?? [],
         longTasks: window.__foxiesDeckGroupOpenDiagnostic?.longTasks ?? [],
         relevantResources: performance.getEntriesByType("resource")
-          .filter((entry) => /mobile-card-group-sheet-|card-group-queries-|card-group-definitions-|quiz-pool-preparation-/u.test(entry.name))
+          .filter((entry) => /mobile-card-group-sheet-|card-group-(?:queries|definitions|catalog)-|quiz-pool-preparation-|\/cards-[^/]+\.js/u.test(entry.name))
           .map((entry) => ({
             name: new URL(entry.name).pathname,
+            requestedAfterTap: !resourceBaseline.includes(entry.name),
             startTimeMs: Math.round(entry.startTime),
             startAfterDiagnosticMs: Math.round(entry.startTime - (window.__foxiesDeckGroupOpenDiagnostic?.diagnosticStartedAt ?? entry.startTime)),
             startAfterTrustedClickMs: (() => {
@@ -4862,7 +4867,7 @@ try {
           })),
         samples,
       };
-    });
+    }, resourceBaselineBeforeGroupTap);
     if (cpuProfileSession) {
       try {
         const { profile } = await cpuProfileSession.send("Profiler.stop");

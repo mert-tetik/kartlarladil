@@ -297,6 +297,8 @@ function quizWorkerCatalogAssetPlugin(command: "build" | "serve"): Plugin {
   let catalogManifestAssetName: string | undefined;
   let catalogAssets = new Map<string, string>();
   let catalogAssetsGzip = new Map<string, Buffer>();
+  let cardGroupManifestJson: string | undefined;
+  let cardGroupAssets = new Map<string, Buffer>();
 
   function getCatalogAssets() {
     if (catalogManifestJson !== undefined) {
@@ -305,6 +307,8 @@ function quizWorkerCatalogAssetPlugin(command: "build" | "serve"): Plugin {
         packagedManifest: catalogManifestPackagedJson!,
         files: catalogAssets,
         gzipFiles: catalogAssetsGzip,
+        cardGroupManifest: cardGroupManifestJson!,
+        cardGroupFiles: cardGroupAssets,
       };
     }
     const { VOCABULARY_CARDS } = loadTsModule("src/data/cards.ts") as {
@@ -329,6 +333,12 @@ function quizWorkerCatalogAssetPlugin(command: "build" | "serve"): Plugin {
         definitions: Record<string, unknown>;
         examples: Record<string, unknown>;
       };
+    };
+    const { createCardGroupCatalogAsset } = loadTsModule("src/features/cards/card-group-assets.ts") as {
+      createCardGroupCatalogAsset: (
+        language: import("./src/types/domain").LanguageCode,
+        cards: readonly import("./src/types/domain").VocabularyCard[],
+      ) => { version: 1; language: string; groups: Record<string, unknown> };
     };
     if (!Array.isArray(VOCABULARY_CARDS) || VOCABULARY_CARDS.length === 0 || !CARD_DEFINITIONS) {
       throw new Error("Cannot package the authoritative vocabulary/definition catalog for the quiz worker.");
@@ -372,6 +382,31 @@ function quizWorkerCatalogAssetPlugin(command: "build" | "serve"): Plugin {
       language,
       ...addAsset("examples", language, payload),
     }));
+    const compressedGroupFiles = new Map<string, Buffer>();
+    const groupLanguageUrls: Record<string, string> = {};
+    let groupCatalogRawBytes = 0;
+    let groupCatalogGzipBytes = 0;
+    for (const language of LANGUAGE_CODES) {
+      const body = JSON.stringify(createCardGroupCatalogAsset(language, VOCABULARY_CARDS));
+      const hash = createHash("sha256").update(body).digest("hex").slice(0, 16);
+      const fileName = `assets/card-group-catalog-${language}-${hash}.json`;
+      const compressedFileName = `${fileName}.gzbin`;
+      const compressedBody = gzipSync(body);
+      compressedGroupFiles.set(compressedFileName, compressedBody);
+      groupLanguageUrls[language] = `${viteBasePath}${compressedFileName}`;
+      groupCatalogRawBytes += Buffer.byteLength(body);
+      groupCatalogGzipBytes += compressedBody.byteLength;
+    }
+    const cardGroupManifest = {
+      version: 1,
+      languages: groupLanguageUrls,
+    };
+    cardGroupManifestJson = JSON.stringify(cardGroupManifest);
+    const maximumGroupCatalogGzipBytes = 8 * 1024 * 1024;
+    if (groupCatalogGzipBytes > maximumGroupCatalogGzipBytes) {
+      throw new Error(`Compressed card-group catalogs are ${groupCatalogGzipBytes} bytes; budget is ${maximumGroupCatalogGzipBytes} bytes.`);
+    }
+    cardGroupAssets = compressedGroupFiles;
     const manifest = {
       version: 2,
       cardCount: payloads.core.length,
@@ -412,11 +447,14 @@ function quizWorkerCatalogAssetPlugin(command: "build" | "serve"): Plugin {
     console.info(`[vite-poc-quiz-catalog:translations] ${JSON.stringify(translationStats)}`);
     console.info(`[vite-poc-quiz-catalog:definitions] ${JSON.stringify(definitionStats)}`);
     console.info(`[vite-poc-quiz-catalog:examples] ${JSON.stringify(exampleStats)}`);
+    console.info(`[vite-poc-card-groups] ${compressedGroupFiles.size} language assets; ${groupCatalogRawBytes} aggregate raw / ${groupCatalogGzipBytes} gzip bytes`);
     return {
       manifest: catalogManifestJson,
       packagedManifest: catalogManifestPackagedJson,
       files,
       gzipFiles,
+      cardGroupManifest: cardGroupManifestJson,
+      cardGroupFiles: cardGroupAssets,
     };
   }
 
@@ -435,16 +473,23 @@ function quizWorkerCatalogAssetPlugin(command: "build" | "serve"): Plugin {
     }
     const isCatalogManifest = pathname === quizWorkerCatalogDevelopmentUrl;
     const isCatalogAsset = pathname.startsWith(`${viteBasePath}assets/quiz-worker-catalog-`);
-    if (!isCatalogManifest && !isCatalogAsset) return next();
+    const isCardGroupManifest = pathname === `${viteBasePath}assets/card-group-catalog-manifest.json`;
+    const isCardGroupAsset = pathname.startsWith(`${viteBasePath}assets/card-group-catalog-`) && pathname.endsWith(".json.gzbin");
+    if (!isCatalogManifest && !isCatalogAsset && !isCardGroupManifest && !isCardGroupAsset) return next();
 
-    const { manifest, files } = getCatalogAssets();
+    const { manifest, files, cardGroupManifest, cardGroupFiles } = getCatalogAssets();
     const body = isCatalogManifest
       ? manifest
-      : files.get(pathname.slice(viteBasePath.length));
+      : isCardGroupManifest
+        ? cardGroupManifest
+        : isCardGroupAsset
+          ? cardGroupFiles.get(pathname.slice(viteBasePath.length))
+          : files.get(pathname.slice(viteBasePath.length));
     if (body === undefined) return next();
     response.statusCode = 200;
     response.setHeader("Content-Type", "application/json; charset=utf-8");
-    response.setHeader("Content-Length", Buffer.byteLength(body));
+    response.setHeader("Content-Length", typeof body === "string" ? Buffer.byteLength(body) : body.byteLength);
+    if (isCardGroupAsset) response.setHeader("Content-Encoding", "gzip");
     response.setHeader("Cache-Control", "no-store");
     response.end(body);
   };
@@ -464,7 +509,9 @@ function quizWorkerCatalogAssetPlugin(command: "build" | "serve"): Plugin {
     }
     if (!pathname.startsWith(viteBasePath)) return next();
     const relativePath = pathname.slice(viteBasePath.length);
-    if (!relativePath.startsWith("assets/quiz-worker-catalog-") || !relativePath.endsWith(".gzbin")) return next();
+    const isQuizCatalogAsset = relativePath.startsWith("assets/quiz-worker-catalog-") && relativePath.endsWith(".gzbin");
+    const isCardGroupAsset = relativePath.startsWith("assets/card-group-catalog-") && relativePath.endsWith(".json.gzbin");
+    if (!isQuizCatalogAsset && !isCardGroupAsset) return next();
 
     // The compressed catalog files are already emitted into the Vite output
     // during build. Re-serializing all 59k cards here would block the preview
@@ -501,6 +548,9 @@ function quizWorkerCatalogAssetPlugin(command: "build" | "serve"): Plugin {
       const { packagedManifest, gzipFiles } = getCatalogAssets();
       for (const [fileName, source] of gzipFiles) this.emitFile({ type: "asset", fileName, source });
       this.emitFile({ type: "asset", fileName: catalogManifestAssetName!, source: packagedManifest });
+      const { cardGroupManifest, cardGroupFiles } = getCatalogAssets();
+      for (const [fileName, source] of cardGroupFiles) this.emitFile({ type: "asset", fileName, source });
+      this.emitFile({ type: "asset", fileName: "assets/card-group-catalog-manifest.json", source: cardGroupManifest });
     },
     configureServer(server) {
       server.middlewares.use(middleware);
@@ -587,6 +637,7 @@ export default defineConfig(({ mode, command }) => {
         { find: "@/features/reviews/actions", replacement: path.join(localAppRoot, "compat/review-actions.ts") },
         { find: "@/features/themes/actions", replacement: path.join(localAppRoot, "compat/theme-actions.ts") },
         { find: "@/features/cards/image-text-translate-actions", replacement: path.join(localAppRoot, "compat/image-translation-actions.ts") },
+        { find: "@/features/cards/card-group-runtime", replacement: path.join(localAppRoot, "compat/card-group-runtime.ts") },
         { find: "@/lib/supabase/config", replacement: path.join(localAppRoot, "compat/supabase-config.ts") },
         { find: "@/components/site-footer", replacement: path.join(localAppRoot, "compat/site-footer.tsx") },
         { find: "@/components/analytics-session-tracker", replacement: path.join(localAppRoot, "compat/telemetry.tsx") },
