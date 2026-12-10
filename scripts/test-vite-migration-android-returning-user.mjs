@@ -3805,6 +3805,11 @@ try {
     };
   } else if (requestedSurfaceTest === "card-swipe-add-touch") {
     const drawTarget = page.locator('[data-tutorial-target="landing-draw-cards"]');
+    const slowConnectionPrompt = page.locator('[data-slow-connection-prompt="true"]');
+    let slowConnectionPromptObserved = false;
+    let slowConnectionPromptDismissedByTouch = false;
+    let slowConnectionPromptTouchTrace = [];
+    let slowConnectionPromptTouchPoint = null;
     let drawTargetDiagnostics = null;
     let drawTargetTrace = [];
     let openTouchPoint = null;
@@ -3812,11 +3817,51 @@ try {
     let overlayOpened = false;
     let swipeLayerIndex = null;
     let overlayLayerDiagnostics = [];
+    let overlayOpenedAfterDiagnosticWait = false;
+    let overlayWaitAfterTimeoutMs = 0;
+    let jsResourcesBeforeDrawOpen = [];
+    let jsResourcesAfterDrawOpen = [];
+    let overlayOpenTrace = { states: [], longTasks: [] };
     const swipeLayerSelector = '[data-tutorial-layer="draw-cards"]';
     let swipeLayer = page.locator(swipeLayerSelector).first();
-    if (landingDataReady) {
+    slowConnectionPromptObserved = await slowConnectionPrompt.isVisible().catch(() => false);
+    if (slowConnectionPromptObserved) {
+      const continueOnlineButton = slowConnectionPrompt.locator("button").nth(1);
+      await continueOnlineButton.waitFor({ state: "visible", timeout: 5_000 });
+      const continueOnlineBox = await continueOnlineButton.boundingBox();
+      if (!continueOnlineBox) throw new Error("Swipe flow slow-connection prompt has no Android touch bounds.");
+      await continueOnlineButton.evaluate((element) => {
+        window.__foxiesDeckSwipeSlowPromptTouchTrace = [];
+        for (const type of ["pointerdown", "pointerup", "click"]) {
+          element.addEventListener(type, (event) => window.__foxiesDeckSwipeSlowPromptTouchTrace.push({
+            type,
+            trusted: event.isTrusted,
+          }), { capture: true });
+        }
+      });
+      slowConnectionPromptTouchPoint = await dispatchAndroidTouchTap(
+        page,
+        continueOnlineBox.x + continueOnlineBox.width / 2,
+        continueOnlineBox.y + continueOnlineBox.height / 2,
+      );
+      slowConnectionPromptDismissedByTouch = await slowConnectionPrompt.waitFor({ state: "hidden", timeout: 8_000 })
+        .then(() => true)
+        .catch(() => false);
+      slowConnectionPromptTouchTrace = await page.evaluate(() => window.__foxiesDeckSwipeSlowPromptTouchTrace ?? []);
+    }
+    if (landingDataReady && (!slowConnectionPromptObserved || slowConnectionPromptDismissedByTouch)) {
       await drawTarget.waitFor({ state: "visible", timeout: 20_000 });
       await waitForStableVisibleTouchTarget(drawTarget);
+      const readLocalJavaScriptResources = () => page.evaluate(() => performance.getEntriesByType("resource")
+        .filter((entry) => entry.name.startsWith(`${location.origin}/_vite-poc/`) && /\.js(?:$|\?)/u.test(entry.name))
+        .map((entry) => ({
+          path: new URL(entry.name).pathname,
+          durationMs: Math.round(entry.duration),
+          transferSize: entry.transferSize,
+          decodedBodySize: entry.decodedBodySize,
+          initiatorType: entry.initiatorType,
+        })));
+      jsResourcesBeforeDrawOpen = await readLocalJavaScriptResources();
       const drawTargetBox = await drawTarget.boundingBox();
       if (!drawTargetBox) throw new Error("Draw-card control has no visible Android touch target.");
       drawTargetDiagnostics = await drawTarget.evaluate((element) => {
@@ -3839,17 +3884,75 @@ try {
           ariaExpanded: element.getAttribute("aria-expanded"),
         };
       });
+      await page.evaluate(() => {
+        window.__foxiesDeckSwipeOpenTrace = [];
+        window.__foxiesDeckSwipeOpenLongTasks = [];
+        const record = () => {
+          const states = Array.from(document.querySelectorAll('[data-tutorial-layer="draw-cards"]'), (layer) => {
+            const rect = layer.getBoundingClientRect();
+            const style = getComputedStyle(layer);
+            const card = layer.querySelector("[data-card-swipe-card]");
+            return {
+              ariaHidden: layer.getAttribute("aria-hidden"),
+              phase: layer.getAttribute("data-card-swipe-phase"),
+              entryComplete: layer.getAttribute("data-card-swipe-entry-complete"),
+              visibility: style.visibility,
+              display: style.display,
+              opacity: style.opacity,
+              rect: { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) },
+              cardPresent: Boolean(card),
+              cardText: card?.textContent?.trim().slice(0, 100) ?? null,
+            };
+          });
+          const signature = JSON.stringify(states);
+          const trace = window.__foxiesDeckSwipeOpenTrace;
+          if (trace.at(-1)?.signature !== signature) trace.push({ at: Math.round(performance.now()), signature, states });
+        };
+        const observer = new MutationObserver(record);
+        observer.observe(document.documentElement, {
+          subtree: true,
+          childList: true,
+          attributes: true,
+          attributeFilter: ["aria-hidden", "data-card-swipe-phase", "data-card-swipe-entry-complete", "class", "style"],
+        });
+        window.__foxiesDeckSwipeOpenMutationObserver = observer;
+        if (typeof PerformanceObserver === "function" && PerformanceObserver.supportedEntryTypes?.includes("longtask")) {
+          const longTaskObserver = new PerformanceObserver((list) => {
+            for (const entry of list.getEntries()) {
+              window.__foxiesDeckSwipeOpenLongTasks.push({
+                startTime: Math.round(entry.startTime),
+                durationMs: Math.round(entry.duration),
+                attribution: entry.attribution?.map((item) => item.name) ?? [],
+              });
+            }
+          });
+          longTaskObserver.observe({ type: "longtask", buffered: true });
+          window.__foxiesDeckSwipeOpenLongTaskObserver = longTaskObserver;
+        }
+        record();
+      });
       openTouchPoint = await dispatchAndroidTouchTap(
         page,
         drawTargetBox.x + drawTargetBox.width / 2,
         drawTargetBox.y + drawTargetBox.height / 2,
       );
-      const visibleLayer = await page.waitForFunction(() => {
+      let visibleLayer = await page.waitForFunction(() => {
         const layers = Array.from(document.querySelectorAll('[data-tutorial-layer="draw-cards"]'));
         const index = layers.findIndex((layer) => layer.getAttribute("aria-hidden") === "false"
           && layer.getAttribute("data-card-swipe-phase") === "open");
         return index >= 0 ? index + 1 : false;
       }, undefined, { timeout: 10_000, polling: 50 }).catch(() => null);
+      if (!visibleLayer) {
+        const diagnosticWaitStartedAt = Date.now();
+        visibleLayer = await page.waitForFunction(() => {
+          const layers = Array.from(document.querySelectorAll('[data-tutorial-layer="draw-cards"]'));
+          const index = layers.findIndex((layer) => layer.getAttribute("aria-hidden") === "false"
+            && layer.getAttribute("data-card-swipe-phase") === "open");
+          return index >= 0 ? index + 1 : false;
+        }, undefined, { timeout: 8_000, polling: 50 }).catch(() => null);
+        overlayWaitAfterTimeoutMs = Date.now() - diagnosticWaitStartedAt;
+        overlayOpenedAfterDiagnosticWait = Boolean(visibleLayer);
+      }
       if (visibleLayer) {
         swipeLayerIndex = (await visibleLayer.jsonValue()) - 1;
         swipeLayer = page.locator(swipeLayerSelector).nth(swipeLayerIndex);
@@ -3875,6 +3978,15 @@ try {
           };
         },
       ));
+      overlayOpenTrace = await page.evaluate(() => {
+        window.__foxiesDeckSwipeOpenMutationObserver?.disconnect();
+        window.__foxiesDeckSwipeOpenLongTaskObserver?.disconnect();
+        return {
+          states: window.__foxiesDeckSwipeOpenTrace ?? [],
+          longTasks: window.__foxiesDeckSwipeOpenLongTasks ?? [],
+        };
+      });
+      jsResourcesAfterDrawOpen = await readLocalJavaScriptResources();
       drawTargetTrace = await page.evaluate(() => window.__foxiesDeckDrawTriggerTouchTrace ?? []);
       drawStateScreenshotCaptured = await page.screenshot({ path: screenshotPath, fullPage: false, timeout: 10_000 })
         .then(() => true).catch(() => false);
@@ -3893,6 +4005,7 @@ try {
     let swipeTrace = [];
     let mutationObserved = false;
     let mutationStatus = null;
+    let mutationWaitError = null;
     let persistedLocally = false;
     let tierBehaviorRecorded = false;
     let selectedCardTier = null;
@@ -3929,14 +4042,25 @@ try {
         return url.origin === appOrigin
           && url.pathname === "/api/mobile/v1/mutate"
           && response.request().method() === "POST";
-      }, { timeout: 20_000 });
-      swipeGesture = await dispatchAndroidTouchSwipe(page, startX, startY, endX, startY, 450);
-      swipeTrace = await page.evaluate(() => window.__foxiesDeckSwipeTouchTrace ?? []);
-      const response = await mutationResponse;
-      mutationStatus = response.status();
-      mutationRequest = response.request().postDataJSON();
-      mutatedSourceKey = mutationRequest?.sourceKey ?? null;
-      mutationObserved = mutationRequest?.operation === "add_card" && typeof mutatedSourceKey === "string";
+      }, { timeout: 20_000 }).then(
+        (response) => ({ response }),
+        (error) => ({ error: error instanceof Error ? error.message : String(error) }),
+      );
+      try {
+        swipeGesture = await dispatchAndroidTouchSwipe(page, startX, startY, endX, startY, 450);
+      } catch (error) {
+        swipeGesture = { error: error instanceof Error ? error.message : String(error) };
+      }
+      swipeTrace = await page.evaluate(() => window.__foxiesDeckSwipeTouchTrace ?? []).catch(() => []);
+      const mutationResult = await mutationResponse;
+      if (mutationResult.response) {
+        mutationStatus = mutationResult.response.status();
+        mutationRequest = mutationResult.response.request().postDataJSON();
+        mutatedSourceKey = mutationRequest?.sourceKey ?? null;
+        mutationObserved = mutationRequest?.operation === "add_card" && typeof mutatedSourceKey === "string";
+      } else {
+        mutationWaitError = mutationResult.error;
+      }
       if (mutationObserved) {
         persistedLocally = await page.waitForFunction((sourceKey) => {
           try {
@@ -4028,16 +4152,25 @@ try {
       focusedSurface: requestedSurfaceTest,
       classification: "isolated real Android right-add/left-skip swipe, mocked mutation, local inventory, and tier-history probe; no live backend or visual parity",
       interactionMethod: "adb shell input swipe through Android InputManager; DOM used only to locate the card and observe state",
-      route: await page.evaluate(() => `${location.pathname}${location.search}`),
-      viewport: await page.evaluate(() => ({ width: innerWidth, height: innerHeight, devicePixelRatio })),
+      route: await page.evaluate(() => `${location.pathname}${location.search}`).catch(() => null),
+      viewport: await page.evaluate(() => ({ width: innerWidth, height: innerHeight, devicePixelRatio })).catch(() => null),
       landingVisible,
       landingDataReady,
       authenticatedAccountMenuVisible,
       accountMenuSetupSatisfied: requestedSurfaceTest === "card-swipe-add-touch" ? !authenticatedAccountMenuVisible : null,
+      slowConnectionPromptObserved,
+      slowConnectionPromptDismissedByTouch,
+      slowConnectionPromptTouchPoint,
+      slowConnectionPromptTouchTrace,
       drawTargetDiagnostics,
       drawTargetTrace,
       drawStateScreenshotCaptured,
       overlayLayerDiagnostics,
+      overlayOpenedAfterDiagnosticWait,
+      overlayWaitAfterTimeoutMs,
+      jsResourcesBeforeDrawOpen,
+      jsResourcesAfterDrawOpen,
+      overlayOpenTrace,
       swipeLayerIndex,
       openTouchPoint,
       overlayOpened,
@@ -4048,6 +4181,7 @@ try {
       swipeTrace,
       mutationObserved,
       mutationStatus,
+      mutationWaitError,
       mutatedSourceKey,
       mutationRequest: mutationRequest ? { operation: mutationRequest.operation, sourceKey: mutationRequest.sourceKey } : null,
       persistedLocally,
@@ -4066,6 +4200,8 @@ try {
       pass: landingVisible && landingDataReady && (requestedSurfaceTest === "card-swipe-add-touch"
         ? !authenticatedAccountMenuVisible
         : authenticatedAccountMenuVisible) && overlayOpened && cardReady
+        && (!slowConnectionPromptObserved || (slowConnectionPromptDismissedByTouch
+          && slowConnectionPromptTouchTrace.some((event) => event.type === "click" && event.trusted === true)))
         && drawTargetDiagnostics?.hitIsDrawTarget === true
         && drawTargetTrace.some((event) => event.type === "click" && event.trusted === true)
         && swipeTrace.includes("pointerdown") && swipeTrace.includes("pointermove") && swipeTrace.includes("pointerup")
