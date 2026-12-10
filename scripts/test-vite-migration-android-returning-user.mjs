@@ -32,6 +32,7 @@ const supportedFocusedSurfaceTests = new Set([
   "quiz-worker-timing",
   "quiz-first-answer-touch",
   "card-swipe-add-touch",
+  "card-group-open-diagnostic",
   "card-group-add-touch",
   "card-podium-touch",
   "custom-card-create-touch",
@@ -736,7 +737,7 @@ try {
         body = { accepted: false };
       } else if (url.pathname === "/api/mobile/v1/bootstrap"
         && route.request().method() === "GET"
-        && ["quiz-worker-timing", "quiz-first-answer-touch", "mission-claim-touch", "word-challenge-complete-level-touch", "memory-game-complete-level-touch", "word-match-incorrect-pair-touch", "word-match-complete-level-touch", "games-launch-touch", "word-challenge-answer-touch", "custom-card-create-touch", "missions-panel-touch", "daily-streak-calendar-touch", "leaderboard-consent-touch", "learned-review-intro-touch", "ai-practice-chat-touch", "free-card-limit-touch", "account-settings-touch", "profile-picture-picker-touch", "landing-language-selection-touch", "android-back-to-landing", "image-translate-gallery-submit-touch", "card-swipe-add-touch", "pricing-details-touch"].includes(requestedSurfaceTest)) {
+        && ["quiz-worker-timing", "quiz-first-answer-touch", "mission-claim-touch", "word-challenge-complete-level-touch", "memory-game-complete-level-touch", "word-match-incorrect-pair-touch", "word-match-complete-level-touch", "games-launch-touch", "word-challenge-answer-touch", "custom-card-create-touch", "missions-panel-touch", "daily-streak-calendar-touch", "leaderboard-consent-touch", "learned-review-intro-touch", "ai-practice-chat-touch", "free-card-limit-touch", "account-settings-touch", "profile-picture-picker-touch", "landing-language-selection-touch", "android-back-to-landing", "image-translate-gallery-submit-touch", "card-swipe-add-touch", "pricing-details-touch", "card-group-open-diagnostic"].includes(requestedSurfaceTest)) {
         // These focused probes use a synthetic authenticated account. The
         // dashboard's daily-streak client may request bootstrap in parallel;
         // return its real consumer contract instead of the generic 503 mock.
@@ -2241,6 +2242,7 @@ try {
     "leaderboard-consent-touch",
     "image-translate-gallery-submit-touch",
     "card-swipe-add-touch",
+    "card-group-open-diagnostic",
   ].includes(requestedSurfaceTest ?? "");
   if (!skipAccountMenuSetup) {
     await accountButton.first().waitFor({ state: "visible", timeout: 5_000 });
@@ -4666,6 +4668,230 @@ try {
         && generationStatus === 200 && generationRequestMatched && generatedPreviewVisible && Boolean(createTouchPoint)
         && customCreateStatus === 200 && customCreateRequestObserved && serverInventoryUpdated && localInventoryUpdated
         && sheetClosedByTouch && pageErrors.length === 0,
+    };
+  } else if (requestedSurfaceTest === "card-group-open-diagnostic") {
+    const groupsTrigger = page.locator('[data-tutorial-target="landing-card-groups"]');
+    await groupsTrigger.waitFor({ state: "visible", timeout: 20_000 });
+    let cpuProfileSession = null;
+    let cpuProfileSummary = null;
+    let cpuProfileError = null;
+    try {
+      cpuProfileSession = await testContext.newCDPSession(page);
+      await cpuProfileSession.send("Profiler.enable");
+      await cpuProfileSession.send("Profiler.setSamplingInterval", { interval: 1_000 });
+      await cpuProfileSession.send("Profiler.start");
+    } catch (error) {
+      cpuProfileError = error instanceof Error ? error.message : String(error);
+      await cpuProfileSession?.detach().catch(() => undefined);
+      cpuProfileSession = null;
+    }
+    await groupsTrigger.evaluate((element) => {
+      const diagnosticStartedAt = performance.now();
+      const sheetSelector = '[data-mobile-bottom-sheet][data-tutorial-layer="card-groups"]';
+      const mutations = [];
+      const longTasks = [];
+      let lastSheetSignature = null;
+      window.__foxiesDeckGroupOpenDiagnostic = { diagnosticStartedAt, mutations, longTasks };
+      window.__foxiesDeckGroupOpenTouchTrace = [];
+      window.__foxiesDeckGroupSheetTransitionTrace = [];
+      const captureSheetState = (source) => {
+        const sheet = document.querySelector(sheetSelector);
+        const panel = sheet?.querySelector("[data-mobile-bottom-sheet-panel]");
+        const style = panel ? getComputedStyle(panel) : null;
+        const rect = panel?.getBoundingClientRect();
+        const state = {
+          source,
+          elapsedMs: Math.round(performance.now() - diagnosticStartedAt),
+          sheetPresent: Boolean(sheet),
+          ariaHidden: sheet?.getAttribute("aria-hidden") ?? null,
+          rootVisibility: sheet ? getComputedStyle(sheet).visibility : null,
+          panelVisibility: style?.visibility ?? null,
+          inlineTransform: panel?.getAttribute("style") ?? null,
+          computedTransform: style?.transform ?? null,
+          panelRect: rect ? { y: rect.y, height: rect.height, bottom: rect.bottom } : null,
+        };
+        const signature = JSON.stringify(state);
+        if (signature !== lastSheetSignature) {
+          lastSheetSignature = signature;
+          mutations.push(state);
+        }
+      };
+      captureSheetState("before_touch");
+      if (typeof PerformanceObserver !== "undefined") {
+        try {
+          const observer = new PerformanceObserver((entries) => {
+            for (const entry of entries.getEntries()) {
+              longTasks.push({
+                elapsedMs: Math.round(entry.startTime - diagnosticStartedAt),
+                durationMs: Math.round(entry.duration),
+                name: entry.name,
+                attribution: entry.attribution?.slice(0, 3).map((item) => ({
+                  containerType: item.containerType,
+                  containerName: item.containerName,
+                  containerId: item.containerId,
+                  containerSrc: item.containerSrc,
+                })) ?? [],
+              });
+            }
+          });
+          observer.observe({ type: "longtask", buffered: true });
+          window.__foxiesDeckGroupOpenDiagnostic.longTaskObserver = observer;
+        } catch {}
+      }
+      const stateObserver = new MutationObserver((records) => {
+        const sheet = document.querySelector(sheetSelector);
+        const panel = sheet?.querySelector("[data-mobile-bottom-sheet-panel]");
+        if (records.some((record) => record.target === sheet || record.target === panel
+          || [...record.addedNodes, ...record.removedNodes].some((node) => node instanceof Element
+            && (node.matches(sheetSelector) || node.querySelector(sheetSelector))))) {
+          captureSheetState("dom_mutation");
+        }
+      });
+      stateObserver.observe(document.documentElement, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ["aria-hidden", "style", "class"],
+      });
+      window.__foxiesDeckGroupOpenDiagnostic.stateObserver = stateObserver;
+      for (const type of ["pointerdown", "pointerup", "click"]) {
+        element.addEventListener(type, (event) => window.__foxiesDeckGroupOpenTouchTrace.push({
+          type,
+          trusted: event.isTrusted,
+          pointerType: event instanceof PointerEvent ? event.pointerType : null,
+          elapsedMs: Math.round(performance.now() - diagnosticStartedAt),
+        }), { capture: true });
+      }
+
+      const observedPanels = new WeakSet();
+      const observePanel = () => {
+        const sheet = document.querySelector(sheetSelector);
+        const panel = sheet?.querySelector("[data-mobile-bottom-sheet-panel]");
+        if (!panel || observedPanels.has(panel)) return;
+        observedPanels.add(panel);
+        for (const type of ["transitionrun", "transitionstart", "transitionend", "transitioncancel"]) {
+          panel.addEventListener(type, (event) => window.__foxiesDeckGroupSheetTransitionTrace.push({
+            type,
+            propertyName: event.propertyName,
+            elapsedMs: Math.round(performance.now() - diagnosticStartedAt),
+            trusted: event.isTrusted,
+          }));
+        }
+      };
+      const observer = new MutationObserver(observePanel);
+      observer.observe(document.documentElement, { childList: true, subtree: true });
+      window.__foxiesDeckGroupSheetObserver = observer;
+      observePanel();
+    });
+
+    const triggerBox = await groupsTrigger.boundingBox();
+    if (!triggerBox) throw new Error("Card-groups trigger has no visible Android touch target.");
+    const openTouchPoint = await dispatchAndroidTouchTap(
+      page,
+      triggerBox.x + triggerBox.width / 2,
+      triggerBox.y + triggerBox.height / 2,
+    );
+    const transitionTrace = await page.evaluate(async () => {
+      const selector = '[data-mobile-bottom-sheet][data-tutorial-layer="card-groups"]';
+      const sampleAtMs = [0, 25, 50, 100, 160, 250, 360, 500, 750, 1_000, 1_500, 2_500, 5_000, 7_500, 10_000, 12_000];
+      const startedAt = performance.now();
+      const samples = [];
+      const snapshot = (scheduledAtMs) => {
+        const sheet = document.querySelector(selector);
+        const panel = sheet?.querySelector("[data-mobile-bottom-sheet-panel]");
+        const rect = panel?.getBoundingClientRect();
+        const style = panel ? getComputedStyle(panel) : null;
+        return {
+          scheduledAtMs,
+          elapsedMs: Math.round(performance.now() - startedAt),
+          visibilityState: document.visibilityState,
+          hasFocus: document.hasFocus(),
+          sheetPresent: Boolean(sheet),
+          ariaHidden: sheet?.getAttribute("aria-hidden") ?? null,
+          rootVisibility: sheet ? getComputedStyle(sheet).visibility : null,
+          rootOpacity: sheet ? getComputedStyle(sheet).opacity : null,
+          panelRect: rect ? { x: rect.x, y: rect.y, width: rect.width, height: rect.height, bottom: rect.bottom } : null,
+          panelVisibility: style?.visibility ?? null,
+          panelOpacity: style?.opacity ?? null,
+          inlineTransform: panel?.getAttribute("style") ?? null,
+          computedTransform: style?.transform ?? null,
+          transitionDuration: style?.transitionDuration ?? null,
+          animations: panel?.getAnimations().map((animation) => ({
+            playState: animation.playState,
+            currentTime: animation.currentTime,
+            transitionProperty: "transitionProperty" in animation ? animation.transitionProperty : null,
+          })) ?? [],
+        };
+      };
+
+      for (const scheduledAtMs of sampleAtMs) {
+        const remainingMs = scheduledAtMs - (performance.now() - startedAt);
+        if (remainingMs > 0) await new Promise((resolve) => window.setTimeout(resolve, remainingMs));
+        samples.push(snapshot(scheduledAtMs));
+      }
+
+      window.__foxiesDeckGroupSheetObserver?.disconnect();
+      window.__foxiesDeckGroupOpenDiagnostic?.stateObserver?.disconnect();
+      window.__foxiesDeckGroupOpenDiagnostic?.longTaskObserver?.disconnect();
+      return {
+        diagnosticStartedAt: window.__foxiesDeckGroupOpenDiagnostic?.diagnosticStartedAt ?? null,
+        trustedClickElapsedMs: (window.__foxiesDeckGroupOpenTouchTrace ?? [])
+          .find((event) => event.type === "click" && event.trusted)?.elapsedMs ?? null,
+        viewport: { width: innerWidth, height: innerHeight, devicePixelRatio },
+        triggerEvents: window.__foxiesDeckGroupOpenTouchTrace ?? [],
+        transitionEvents: window.__foxiesDeckGroupSheetTransitionTrace ?? [],
+        mutationEvents: window.__foxiesDeckGroupOpenDiagnostic?.mutations ?? [],
+        longTasks: window.__foxiesDeckGroupOpenDiagnostic?.longTasks ?? [],
+        relevantResources: performance.getEntriesByType("resource")
+          .filter((entry) => /mobile-card-group-sheet-|card-group-queries-|card-group-definitions-|quiz-pool-preparation-/u.test(entry.name))
+          .map((entry) => ({
+            name: new URL(entry.name).pathname,
+            startTimeMs: Math.round(entry.startTime),
+            startAfterDiagnosticMs: Math.round(entry.startTime - (window.__foxiesDeckGroupOpenDiagnostic?.diagnosticStartedAt ?? entry.startTime)),
+            startAfterTrustedClickMs: (() => {
+              const diagnostic = window.__foxiesDeckGroupOpenDiagnostic;
+              const click = (window.__foxiesDeckGroupOpenTouchTrace ?? [])
+                .find((event) => event.type === "click" && event.trusted);
+              return diagnostic && click ? Math.round(entry.startTime - diagnostic.diagnosticStartedAt - click.elapsedMs) : null;
+            })(),
+            durationMs: Math.round(entry.duration),
+            transferSize: entry.transferSize,
+            encodedBodySize: entry.encodedBodySize,
+            decodedBodySize: entry.decodedBodySize,
+            initiatorType: entry.initiatorType,
+          })),
+        samples,
+      };
+    });
+    if (cpuProfileSession) {
+      try {
+        const { profile } = await cpuProfileSession.send("Profiler.stop");
+        cpuProfileSummary = summarizeCpuProfile(profile);
+      } catch (error) {
+        cpuProfileError = error instanceof Error ? error.message : String(error);
+      }
+      await cpuProfileSession.send("Profiler.disable").catch(() => undefined);
+      await cpuProfileSession.detach().catch(() => undefined);
+    }
+    await page.screenshot({ path: screenshotPath, fullPage: false });
+    report = {
+      mode: "android-webview-local-vite-with-synthetic-auth-and-mocked-backend",
+      focusedSurface: requestedSurfaceTest,
+      classification: "diagnostic-only trusted Card Groups sheet opening; no add action, live persistence, or acceptance promotion",
+      interactionMethod: "single ADB shell input tap through Android InputManager; DOM used only to locate and observe the trigger and sheet",
+      route: await page.evaluate(() => `${location.pathname}${location.search}`),
+      landingVisible,
+      authenticatedAccountMenuVisible,
+      openTouchPoint,
+      transitionTrace,
+      cpuProfileSummary,
+      cpuProfileError,
+      pageErrors,
+      screenshotPath: path.relative(root, screenshotPath),
+      diagnosticCaptured: transitionTrace.triggerEvents.some((event) => event.type === "click" && event.trusted)
+        && transitionTrace.samples.some((sample) => sample.sheetPresent),
+      pass: false,
+      passReason: "This trace diagnoses opening timing only; Card Groups remains unaccepted until its full behavior and visual criteria pass.",
     };
   } else if (requestedSurfaceTest === "card-group-add-touch") {
     const groupsTrigger = page.locator('[data-tutorial-target="landing-card-groups"]');
