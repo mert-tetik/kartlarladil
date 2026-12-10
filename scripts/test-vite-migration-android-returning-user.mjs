@@ -571,6 +571,7 @@ try {
   let askChatRequest = null;
   let aiPracticeChatRequest = null;
   let aiPracticeScoreRequest = null;
+  const aiPracticeScoreRequests = [];
   const offlineRetryRequestKeys = [];
   let offlineRetryResponseDropped = false;
   let offlineRetrySucceeded = false;
@@ -924,6 +925,7 @@ try {
         responseBodyOverride = "Synthetic AI Practice reply for isolated Android QA.";
       } else if (url.pathname.endsWith("/ai-practice/score") && route.request().method() === "POST") {
         aiPracticeScoreRequest = route.request().postDataJSON();
+        aiPracticeScoreRequests.push(aiPracticeScoreRequest);
         responseStatus = 200;
         body = { points: 0 };
       } else if (url.pathname.endsWith("/custom-card") && route.request().method() === "POST") {
@@ -5380,10 +5382,20 @@ try {
       && aiPracticeChatRequest?.tier === "A1"
       && aiPracticeChatRequest?.messages?.at(-1)?.role === "user"
       && aiPracticeChatRequest?.messages?.at(-1)?.content === typedMessage;
-    const scoreRequestMatched = aiPracticeScoreRequest?.language === "de"
-      && aiPracticeScoreRequest?.characterId === characterId
-      && aiPracticeScoreRequest?.userMessage === typedMessage
-      && aiPracticeScoreRequest?.awardPoints === true;
+    const scoreRequestMatchesSharedContext = (request) => request?.language === "de"
+      && request?.characterId === characterId
+      && request?.userMessage === typedMessage;
+    const scoreAwardRequestMatched = aiPracticeScoreRequests.some((request) => (
+      scoreRequestMatchesSharedContext(request)
+      && request.awardPoints === true
+      && request.includeEvaluation === false
+    ));
+    const scoreEvaluationRequestMatched = aiPracticeScoreRequests.some((request) => (
+      scoreRequestMatchesSharedContext(request)
+      && request.awardPoints === false
+      && request.includeEvaluation === true
+    ));
+    const scoreRequestMatched = scoreAwardRequestMatched && scoreEvaluationRequestMatched;
     const route = await page.evaluate(() => `${location.pathname}${location.search}`);
     const trace = await page.evaluate(() => window.__foxiesDeckAiPracticeTouchTrace ?? []);
     const navigationDiagnostics = await page.evaluate(() => ({
@@ -5448,6 +5460,9 @@ try {
       replyVisible,
       scoreResponseObserved,
       scoreRequestMatched,
+      scoreAwardRequestMatched,
+      scoreEvaluationRequestMatched,
+      aiPracticeScoreRequests,
       scoreResponse: apiResponses.find((response) => response.path.endsWith("/ai-practice/score")) ?? null,
       touchTrace,
       navigationDiagnostics,
