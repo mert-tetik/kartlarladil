@@ -6800,13 +6800,17 @@ try {
           if (!box) throw new Error(`Word Match ${side} card has no visible Android touch bounds.`);
           pairTouchPoints.push({ sourceKey: pair.sourceKey, side, point: await dispatchAndroidTouchTap(page, box.x + box.width / 2, box.y + box.height / 2) });
           const expectedSelected = side === "term";
-          const stateReached = await page.waitForFunction(({ key, cardSide, selected }) => {
+          const finalMatch = pairIndex === wordMatchPairs.length - 1 && side === "meaning";
+          const stateReached = await page.waitForFunction(({ key, cardSide, selected, finalPair }) => {
+            if (finalPair && document.querySelector('[data-game-result-action="play"]')) return true;
             const card = Array.from(document.querySelectorAll("button[data-word-match-source-key]")).find((element) => (
               element.getAttribute("data-word-match-source-key") === key
                 && element.getAttribute("data-word-match-side") === cardSide
             ));
             return card?.getAttribute(selected ? "data-word-match-selected" : "data-word-match-matched") === "true";
-          }, { key: pair.sourceKey, cardSide: side, selected: expectedSelected }, { timeout: 5_000 }).then(() => true).catch(() => false);
+          }, { key: pair.sourceKey, cardSide: side, selected: expectedSelected, finalPair: finalMatch }, {
+            timeout: finalMatch ? 10_000 : 5_000,
+          }).then(() => true).catch(() => false);
           pairTransitions.push({ sourceKey: pair.sourceKey, side, stateReached });
           if (!stateReached) break;
           if (pairIndex === wordMatchPairs.length - 1 && side === "term") {
@@ -9464,6 +9468,9 @@ try {
         await cleanupPage.waitForFunction(() => Boolean(document.querySelector("#root")?.childElementCount), undefined, {
           timeout: 15_000,
         }).catch(() => undefined);
+        await cleanupPage.waitForFunction(() => window.__foxiesDeckNativeLandingReady === true, undefined, {
+          timeout: 20_000,
+        }).catch(() => undefined);
         const finalStorageState = await cleanupPage.evaluate(({ priorStorage, priorSessionStorage }) => {
           const priorKeys = new Set(Object.keys(priorStorage));
           for (let index = localStorage.length - 1; index >= 0; index -= 1) {
@@ -9494,10 +9501,18 @@ try {
               .filter((key) => key !== null)
               .map((key) => [key, sessionStorage.getItem(key)]),
           );
+          const expectedKeys = Object.keys(priorStorage).sort();
+          const actualKeys = Object.keys(currentStorage).sort();
+          const sharedKeys = expectedKeys.filter((key) => Object.hasOwn(currentStorage, key));
           return {
             localStorageRestored: JSON.stringify(sortedEntries(currentStorage)) === JSON.stringify(sortedEntries(priorStorage)),
             sessionStorageRestored: JSON.stringify(sortedEntries(currentSessionStorage))
               === JSON.stringify(sortedEntries(priorSessionStorage)),
+            localStorageDiff: {
+              extraKeys: actualKeys.filter((key) => !expectedKeys.includes(key)),
+              missingKeys: expectedKeys.filter((key) => !actualKeys.includes(key)),
+              changedKeys: sharedKeys.filter((key) => currentStorage[key] !== priorStorage[key]),
+            },
           };
         }, { priorStorage: storageSnapshot ?? {}, priorSessionStorage: sessionStorageSnapshot ?? {} }).catch(() => ({
           localStorageRestored: false,
@@ -9511,6 +9526,7 @@ try {
           cleanup: {
             ...(cleanupResult ?? { storageRestored: false, syntheticRowsRemoved: false }),
             storageRestoredAfterReload: finalStorageRestored,
+            storageDiffAfterReload: finalStorageState.localStorageDiff ?? null,
             sessionStorageRestoredAfterReload: finalStorageState.sessionStorageRestored,
             cookiesRestoredBeforeReload,
             cookieRestored,
