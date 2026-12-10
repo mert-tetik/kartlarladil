@@ -2084,7 +2084,7 @@ try {
           };
         })
         .filter((entry) => entry.path.includes("/_vite-poc/assets/")
-          && /quiz|worker|catalog|definition|translation|example/i.test(entry.path));
+          && /quiz|worker|catalog|definition|translation|example|\/cards-[^/]+\.js(?:$|\?)/i.test(entry.path));
       const visibleQuestion = Array.from(document.querySelectorAll("[data-quiz-question-content]"))
         .find((element) => element.getClientRects().length > 0);
       return {
@@ -8587,7 +8587,7 @@ try {
           };
         })
         .filter((entry) => entry.path.includes("/_vite-poc/assets/")
-          && /quiz|worker|catalog|card-definitions/i.test(entry.path)),
+          && /quiz|worker|catalog|card-definitions|\/cards-[^/]+\.js(?:$|\?)/i.test(entry.path)),
       workers: window.__foxiesDeckAndroidQuizWorkers ?? [],
     })).catch(() => null);
     Object.assign(failureDiagnostics, {

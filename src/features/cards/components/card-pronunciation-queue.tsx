@@ -6,8 +6,27 @@ import {
   hydrateCardPronunciationCache,
   shouldQueueCardPronunciation,
 } from "@/features/cards/card-pronunciation-client";
+import { customCardRegistry } from "@/features/cards/custom-card-registry";
 import { useAuthSession } from "@/features/auth/auth-client";
 import { useInventoryStore } from "@/features/inventory/inventory-store";
+
+export function getMissingCustomCardPronunciationSourceKeys(
+  cardIds: readonly string[],
+  pendingCardIds: ReadonlySet<string>,
+) {
+  const sourceKeys: string[] = [];
+
+  for (const cardId of cardIds) {
+    if (pendingCardIds.has(cardId)) continue;
+
+    const card = customCardRegistry.findById(cardId) ?? customCardRegistry.findBySourceKey(cardId);
+    if (card && shouldQueueCardPronunciation(card)) {
+      sourceKeys.push(card.sourceKey);
+    }
+  }
+
+  return sourceKeys;
+}
 
 export function CardPronunciationQueue() {
   const { user } = useAuthSession();
@@ -28,18 +47,11 @@ export function CardPronunciationQueue() {
 
     let cancelled = false;
     const schedule = () => {
-      void import("@/features/cards/card-repository").then(({ localCardRepository }) => {
-        if (cancelled) return;
+      if (cancelled) return;
 
-        for (const cardId of cardIds) {
-          if (pendingCardIds.has(cardId)) continue;
-
-          const card = localCardRepository.findById(cardId);
-          if (card && shouldQueueCardPronunciation(card)) {
-            enqueueCardPronunciation(card.sourceKey);
-          }
-        }
-      }).catch(() => undefined);
+      for (const sourceKey of getMissingCustomCardPronunciationSourceKeys(cardIds, pendingCardIds)) {
+        enqueueCardPronunciation(sourceKey);
+      }
     };
     const idleWindow = window as Window & {
       requestIdleCallback?: (callback: () => void, options?: { timeout: number }) => number;
