@@ -72,6 +72,7 @@ import java.util.UUID;
 public class LauncherActivity extends Activity {
     private static final String NATIVE_STARTUP_LOG_TAG = "FoxiesDeckStartup";
     private static final String NATIVE_ENTRY_LOG_TAG = "FoxiesDeckNativeEntry";
+    private static final String FILE_PICKER_LOG_TAG = "FoxiesDeckFilePicker";
     private static final int AUDIO_PERMISSION_REQUEST_CODE = 4101;
     private WebView webView;
     private FrameLayout contentRoot;
@@ -1960,6 +1961,11 @@ public class LauncherActivity extends Activity {
                     ValueCallback<Uri[]> filePathCallback,
                     FileChooserParams fileChooserParams
             ) {
+                if (LauncherActivity.this.isDebuggableBuild()) {
+                    Log.i(FILE_PICKER_LOG_TAG, "onShowFileChooser entered; capture="
+                            + fileChooserParams.isCaptureEnabled()
+                            + " acceptTypeCount=" + fileChooserParams.getAcceptTypes().length);
+                }
                 if (pendingFileChooserCallback != null) {
                     pendingFileChooserCallback.onReceiveValue(null);
                 }
@@ -1971,8 +1977,19 @@ public class LauncherActivity extends Activity {
                     chooserIntent = fileChooserParams.isCaptureEnabled() && acceptsImage(fileChooserParams)
                             ? createCameraCaptureIntent()
                             : fileChooserParams.createIntent();
+                    if (LauncherActivity.this.isDebuggableBuild()) {
+                        Log.i(FILE_PICKER_LOG_TAG, "launch action=" + chooserIntent.getAction()
+                                + " type=" + chooserIntent.getType()
+                                + " capture=" + fileChooserParams.isCaptureEnabled());
+                    }
                     startActivityForResult(chooserIntent, FILE_CHOOSER_REQUEST_CODE);
-                } catch (Exception ignored) {
+                    if (LauncherActivity.this.isDebuggableBuild()) {
+                        Log.i(FILE_PICKER_LOG_TAG, "launch accepted by ActivityManager");
+                    }
+                } catch (Exception launchError) {
+                    if (LauncherActivity.this.isDebuggableBuild()) {
+                        Log.e(FILE_PICKER_LOG_TAG, "launch failed; chooser activity unavailable or rejected", launchError);
+                    }
                     deletePendingCameraCapture();
                     pendingFileChooserCallback = null;
                     filePathCallback.onReceiveValue(null);
@@ -3683,6 +3700,10 @@ public class LauncherActivity extends Activity {
             }
         }
         return false;
+    }
+
+    private boolean isDebuggableBuild() {
+        return (getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0;
     }
 
     private void deletePendingCameraCapture() {

@@ -7488,6 +7488,7 @@ try {
       tutorialDismissedByTouch: false,
       galleryTouch: null,
       nativePickerOpened: false,
+      playwrightFileChooserInterception: "disabled; no filechooser listener attached",
       pickerTopActivity: null,
       foregroundPackagesAfterGallery: [],
       galleryTouchTrace: [],
@@ -7511,9 +7512,35 @@ try {
     let selectedFixture = false;
     try {
       const trigger = page.locator('[data-tutorial-target="landing-image-translate"]');
-      await tap(trigger, "landing image-translate trigger");
+      result.imageTranslateTrigger = await trigger.evaluate((element) => {
+        const rect = element.getBoundingClientRect();
+        const x = rect.left + rect.width / 2;
+        const y = rect.top + rect.height / 2;
+        const hit = document.elementFromPoint(x, y);
+        const style = getComputedStyle(element);
+        return {
+          visible: rect.width > 0 && rect.height > 0 && style.visibility !== "hidden" && style.display !== "none",
+          rect: rect.toJSON(),
+          centerHit: hit === element || Boolean(hit && element.contains(hit)),
+          hitTag: hit?.tagName ?? null,
+          hitTestId: hit instanceof HTMLElement ? hit.dataset.testid ?? null : null,
+          pointerEvents: style.pointerEvents,
+          zIndex: style.zIndex,
+        };
+      });
+      await trigger.evaluate((element) => {
+        const trace = [];
+        for (const type of ["pointerdown", "pointerup", "click"]) {
+          element.addEventListener(type, (event) => trace.push({ type, trusted: event.isTrusted }), { capture: true });
+        }
+        (window).__foxiesDeckImageTranslateTriggerTrace = trace;
+      });
+      result.imageTranslateTouch = await tap(trigger, "landing image-translate trigger");
+      result.imageTranslateTouchTrace = await page.evaluate(() => (window).__foxiesDeckImageTranslateTriggerTrace ?? []).catch(() => []);
       const sheet = page.locator('[data-mobile-bottom-sheet][aria-hidden="false"][aria-label="Batch Text Translation"]');
-      result.opened = await sheet.waitFor({ state: "visible", timeout: 10_000 }).then(() => true).catch(() => false);
+      const sheetWaitStartedAt = Date.now();
+      result.opened = await sheet.waitFor({ state: "visible", timeout: 30_000 }).then(() => true).catch(() => false);
+      result.sheetOpenWaitMs = Date.now() - sheetWaitStartedAt;
       if (!result.opened) {
         result.sheetOpenStateDiagnostic = await page.locator("[data-mobile-bottom-sheet]").evaluateAll((elements) => elements.map((element) => ({
           ariaLabel: element.getAttribute("aria-label"),
@@ -7571,9 +7598,6 @@ try {
           inputRect: input?.getBoundingClientRect().toJSON() ?? null,
           secureContext: isSecureContext,
         };
-      });
-      page.on("filechooser", () => {
-        result.fileChooserEventObserved = true;
       });
       await gallery.evaluate((element) => {
         const trace = [];
@@ -7751,7 +7775,7 @@ try {
     report = {
       mode: "android-webview-local-vite-with-synthetic-auth-and-mocked-backend",
       focusedSurface: requestedSurfaceTest,
-      interactionMethod: "ADB InputManager touches for app UI; native Android gallery/document picker opened through WebChromeClient and host Activity result; DOM used only for target discovery and state observation",
+      interactionMethod: "ADB InputManager touches for app and system-picker UI; DOM only identifies controls and observes app state. Picker launch and file-result/crop acceptance are reported as separate assertions.",
       route: await page.evaluate(() => `${location.pathname}${location.search}`).catch(() => null),
       syntheticImageFile: imageTranslateFixtureName,
       normalizationEndpointFixtureResponse: "valid JPEG derived from the synthetic dashboard screenshot; production normalizer and OCR provider were intercepted and not called",

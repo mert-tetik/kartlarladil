@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import { createMemoryRouter, Outlet, RouterProvider } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LocalViteRouteErrorBoundary } from "./local-vite-route-error";
@@ -36,9 +36,9 @@ describe("LocalViteRouteErrorBoundary", () => {
 
     screen.getByRole("button", { name: "Retry" }).click();
     expect(retry).toHaveBeenCalledOnce();
-    expect(errorLog).toHaveBeenCalledWith(
+    await waitFor(() => expect(errorLog).toHaveBeenCalledWith(
       "[FoxiesDeck Android] Local route failed; remote UI fallback is disabled.",
       { path: "/broken", kind: "runtime_error" },
-    );
+    ));
   });
 });
