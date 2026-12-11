@@ -29,7 +29,7 @@
     { "file": "src/features/ai-practice/components/ai-practice-character-selection.tsx", "feature": "ai-practice", "status": "pending" },
     { "file": "src/features/ask/components/ask-chat-panel.tsx", "feature": "ask", "status": "pending" },
     { "file": "src/features/ask/components/ask-overlay-provider.tsx", "feature": "ask", "status": "pending" },
-    { "file": "src/features/auth/components/account-menu.tsx", "feature": "account", "status": "accepted" },
+    { "file": "src/features/auth/components/account-menu.tsx", "feature": "account", "status": "pending" },
     { "file": "src/features/auth/components/profile-picture-picker-dialog.tsx", "feature": "account", "status": "pending" },
     { "file": "src/features/auth/components/theme-picker-dialog.tsx", "feature": "themes", "status": "pending" },
     { "file": "src/features/cards/components/card-draw-workbench.tsx", "feature": "card-draw", "status": "pending" },
