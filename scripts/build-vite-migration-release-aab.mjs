@@ -163,6 +163,9 @@ async function main() {
 
     const viteEnvironment = {
       ...process.env,
+      TEMP: tempRoot,
+      TMP: tempRoot,
+      TMPDIR: tempRoot,
       FOXIESDECK_ENV_DIR: sourceRepo,
       FOXIESDECK_VITE_OUT_DIR: path.relative(ROOT, viteOutput),
       FOXIESDECK_VITE_SOURCE_MAP: "0",
@@ -192,6 +195,9 @@ async function main() {
     await fs.mkdir(gradleCache, { recursive: true });
     const buildEnvironment = {
       ...process.env,
+      TEMP: tempRoot,
+      TMP: tempRoot,
+      TMPDIR: tempRoot,
       TWA_PROJECT_DIR: tempProject,
       TWA_KEYSTORE_PASSWORD_FILE: passwordFile,
       TWA_SKIP_WEB_BUILD: "1",
