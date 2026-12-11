@@ -1,9 +1,7 @@
-const DEFAULT_TWA_PACKAGE_NAME = "com.LigidTools.Glidecore";
-export const TWA_PACKAGE_NAME =
-  (typeof process !== "undefined" && process.env?.NEXT_PUBLIC_TWA_PACKAGE_NAME) ||
-  DEFAULT_TWA_PACKAGE_NAME;
-export const TWA_PLAY_STORE_URL =
-  `https://play.google.com/store/apps/details?id=${encodeURIComponent(TWA_PACKAGE_NAME)}`;
+import { getNativeBillingChannel } from "@/lib/native-bridge-channels";
+import { TWA_PACKAGE_NAME } from "./android-app-links";
+
+export { TWA_PACKAGE_NAME, TWA_PLAY_STORE_URL } from "./android-app-links";
 
 // Keep the old package prefix so existing installs keep working after the
 // package rename. New installs use the configured/current package name.
@@ -52,10 +50,9 @@ function detectTwaFromEnvironment(): boolean {
   // Play Store app-download fallback.
   const hasNativeBillingBridge =
     typeof window !== "undefined" &&
-    typeof (window as Window & { FoxiesDeckNativeBilling?: unknown })
-      .FoxiesDeckNativeBilling === "object" &&
-    (window as Window & { FoxiesDeckNativeBilling?: unknown })
-      .FoxiesDeckNativeBilling !== null;
+    ((typeof window.FoxiesDeckNativeBilling === "object" &&
+      window.FoxiesDeckNativeBilling !== null) ||
+      typeof getNativeBillingChannel()?.postMessage === "function");
 
   return isFromAndroidApp || hasApkOverride || hasDigitalGoodsApi || hasNativeBillingBridge;
 }

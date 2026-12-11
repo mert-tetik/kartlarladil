@@ -4,7 +4,6 @@ import { useCallback, useEffect, useMemo, useRef, useState, type AnimationEvent 
 import { flushSync } from "react-dom";
 import { Check, X } from "lucide-react";
 import { VocabularyCardView } from "@/features/cards/components/vocabulary-card-view";
-import { localCardRepository } from "@/features/cards/card-repository";
 import { takeRandomCardsInTierOrder } from "@/app/components/mobile-card-swipe-deck";
 import {
   getCardSwipeTierRepeatCounts,
@@ -165,10 +164,14 @@ export function MobileCardSwipeOverlay({ open, language, onClose, onSubscription
     return () => window.clearTimeout(timer);
   }, [completeCardEntrance, entered, language, open]);
 
-  const loadDeck = useCallback(() => {
+  const loadDeck = useCallback(async () => {
     const currentDeck = deck;
     const needed = PRELOAD_DECK_SIZE - currentDeck.length;
     if (needed <= 0) return;
+
+    const repository = await import("@/features/cards/card-repository").catch(() => null);
+    if (!repository) return;
+    const { localCardRepository } = repository;
 
     const excludedIds = new Set([
       ...usedIds,
@@ -357,7 +360,7 @@ export function MobileCardSwipeOverlay({ open, language, onClose, onSubscription
 
   useEffect(() => {
     if (!open || deck.length >= PRELOAD_DECK_SIZE || (locked && !demoActive)) return;
-    const timer = window.setTimeout(loadDeck, 0);
+    const timer = window.setTimeout(() => { void loadDeck(); }, 0);
     return () => window.clearTimeout(timer);
   }, [deck.length, demoActive, open, locked, loadDeck]);
 

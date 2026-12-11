@@ -23,6 +23,7 @@ declare global {
         entries: OfflineCardRendererEntry[],
         locale: LocaleCode,
         labels: OfflineCardRendererLabels,
+        showBack?: boolean,
       ) => string;
       fitExamples: (root: ParentNode) => () => void;
     };
@@ -53,10 +54,12 @@ function OfflineSavedCards({
   entries,
   locale,
   labels,
+  showBack = false,
 }: {
   entries: OfflineCardRendererEntry[];
   locale: LocaleCode;
   labels: OfflineCardRendererLabels;
+  showBack?: boolean;
 }) {
   return entries.map(({ card, inventory }) => {
     const requirement = TIER_REQUIREMENTS[card.tier];
@@ -75,6 +78,7 @@ function OfflineSavedCards({
       >
         <VocabularyCardDesign
           className="offline-card-design"
+          showBack={showBack}
           learningProgress={{
             current: progress,
             required: requirement,
@@ -91,8 +95,8 @@ function OfflineSavedCards({
 
 if (typeof window !== "undefined") {
   window.FoxiesDeckOfflineCardRenderer = {
-    render: (entries, locale, labels) =>
-      renderToStaticMarkup(<OfflineSavedCards entries={entries} locale={locale} labels={labels} />),
+    render: (entries, locale, labels, showBack = false) =>
+      renderToStaticMarkup(<OfflineSavedCards entries={entries} locale={locale} labels={labels} showBack={showBack} />),
     fitExamples: (root) => {
       fitCardExamples(root);
       const cards = Array.from(root.querySelectorAll<HTMLElement>(".fd-card-design"));

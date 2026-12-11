@@ -29,6 +29,7 @@ import { SERIOUS_LEARNER_EXIT_UNMOUNT_DELAY_MS } from "@/features/auth/serious-l
 import { useAuthSession } from "@/features/auth/auth-client";
 import { AUTH_ACTION_IDLE_STATE } from "@/features/auth/auth-types";
 import { completeOnboardingAction } from "@/features/auth/actions";
+import { hasNativeCapability, notifyNativeCapability } from "@/lib/native-capability-bridge";
 import {
   createMobileTutorialPath,
   getMobileTutorialPreferences,
@@ -917,14 +918,14 @@ export function MobileAuthGateway({ countryCode }: { countryCode: string | null 
 
   useEffect(() => {
     if (!mounted || bootstrapPhase !== "hidden") return;
-    window.FoxiesDeckNativeLoading?.setBootstrapReady?.();
+    notifyNativeCapability("loading", "setBootstrapReady");
   }, [bootstrapPhase, mounted]);
 
   const isInstalled = isInstalledApp() && !isTestMode;
   const isNativeShell =
     mounted &&
     typeof window !== "undefined" &&
-    Boolean((window as Window & { FoxiesDeckNativeLoading?: unknown }).FoxiesDeckNativeLoading);
+    hasNativeCapability("loading");
 
   function handleContinueOnWeb() {
     saveWebChoice();

@@ -36,6 +36,12 @@ interface Window {
     listPurchases(): string;
     purchase(itemId: string): string;
   };
+  FoxiesDeckNativeBillingAsync?: {
+    postMessage(message: string): void;
+    addEventListener?(type: "message", listener: (event: MessageEvent<string>) => void): void;
+    removeEventListener?(type: "message", listener: (event: MessageEvent<string>) => void): void;
+    onmessage?: ((event: MessageEvent<string>) => void) | null;
+  };
   FoxiesDeckNativeSpeech?: {
     speak(
       text: string,

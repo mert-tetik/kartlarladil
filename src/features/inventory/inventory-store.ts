@@ -3,9 +3,9 @@
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { customCardRegistry } from "@/features/cards/custom-card-registry";
-import { localCardRepository } from "@/features/cards/card-repository";
+import { getRegisteredVocabularyCard } from "@/features/cards/card-catalog-runtime";
 import { LOCALE_CODES } from "@/data/languages";
-import { countActiveCardsForLanguage, limitCardIdsByLanguage } from "@/features/inventory/active-card-limits";
+import { countActiveCardsForLanguage, getInventoryCardLanguage, limitCardIdsByLanguage } from "@/features/inventory/active-card-limits";
 import { FIRST_CARD_ADDED_EVENT } from "@/features/push/push-client";
 import { STORAGE_KEY } from "@/lib/constants";
 import { sendTwaAnalyticsEvent, trackTwaQualityActivation } from "@/lib/twa-analytics";
@@ -31,7 +31,7 @@ import {
   applyAnswerProgress,
   createInventoryCard,
   createPracticeAttempt,
-} from "@/features/quiz/quiz-engine";
+} from "@/features/quiz/quiz-engine-core";
 import { syncMissionsFromClientState } from "@/features/missions/mission-sync";
 import { refreshLeaderboardPositions } from "@/features/leaderboard/leaderboard-refresh";
 import { INVENTORY_BACKGROUND_ERROR_EVENT, type InventoryBackgroundErrorDetail } from "@/features/inventory/inventory-events";
@@ -102,6 +102,7 @@ interface InventoryState {
   setHydrated: (hydrated: boolean) => void;
   setCloudEnabled: (enabled: boolean) => void;
   setOwnerUserId: (userId: string | null) => void;
+  applyNativeSnapshot: (snapshot: unknown) => void;
   setActiveCardLimit: (limit: number | null) => void;
   clearLocalInventory: () => void;
   loadCloudInventory: () => Promise<void>;
@@ -273,6 +274,50 @@ export const useInventoryStore = create<InventoryState>()(
 
       setOwnerUserId(userId) {
         set({ ownerUserId: userId });
+      },
+
+      applyNativeSnapshot(snapshot) {
+        if (!isRecord(snapshot) || typeof snapshot.userId !== "string" || !Array.isArray(snapshot.cards)) {
+          return;
+        }
+
+        const current = get();
+        const incoming = snapshot.cards.flatMap((item) => {
+          if (!isRecord(item)) return [];
+          const cardId = typeof item.sourceKey === "string" && item.sourceKey.trim()
+            ? item.sourceKey
+            : typeof item.id === "string" && item.id.trim()
+              ? item.id
+              : null;
+          if (!cardId || (item.status !== "active" && item.status !== "learned")) return [];
+          return [{
+            cardId,
+            status: item.status,
+            correctCount: typeof item.correctCount === "number" && Number.isSafeInteger(item.correctCount)
+              ? Math.max(0, item.correctCount)
+              : 0,
+            addedAt: typeof item.addedAt === "string" && item.addedAt ? item.addedAt : new Date().toISOString(),
+            ...(typeof item.learnedAt === "string" && item.learnedAt ? { learnedAt: item.learnedAt } : {}),
+          } satisfies InventoryCard];
+        });
+        if (incoming.length === 0) return;
+
+        const incomingById = new Map(incoming.map((card) => [card.cardId, card]));
+        const existingIds = new Set(current.cards.map((card) => card.cardId));
+        const merged = current.cards.map((card) => incomingById.get(card.cardId) ?? card);
+        incoming.forEach((card) => {
+          if (!existingIds.has(card.cardId)) merged.push(card);
+        });
+
+        set({
+          cards: merged,
+          ownerUserId: snapshot.userId,
+          cloudEnabled: true,
+          cloudLoading: false,
+          cloudLoadComplete: true,
+          cloudError: "",
+          pendingCardIds: new Set([...current.pendingCardIds].filter((cardId) => !incomingById.has(cardId))),
+        });
       },
 
       setActiveCardLimit(limit) {
@@ -493,12 +538,12 @@ export const useInventoryStore = create<InventoryState>()(
         }
 
         const activeCardLimit = get().activeCardLimit;
-        const targetCard = activeCardLimit === null ? null : localCardRepository.findById(cardId);
+        const targetCardLanguage = activeCardLimit === null ? null : getInventoryCardLanguage(cardId);
 
         if (
           activeCardLimit !== null &&
-          targetCard &&
-          countActiveCardsForLanguage(get().cards, targetCard.language) >= activeCardLimit
+          targetCardLanguage &&
+          countActiveCardsForLanguage(get().cards, targetCardLanguage) >= activeCardLimit
         ) {
           return { ok: false, firstCardAdded: false, limitReached: true };
         }
@@ -512,7 +557,7 @@ export const useInventoryStore = create<InventoryState>()(
             cards: optimisticCards,
             pendingCardIds: new Set(state.pendingCardIds).add(cardId),
           }));
-          const addedCard = localCardRepository.findById(cardId);
+          const addedCard = getRegisteredVocabularyCard(cardId) ?? customCardRegistry.findBySourceKey(cardId);
 
           if (addedCard) {
             sendTwaAnalyticsEvent("fd_card_added", {
@@ -582,7 +627,7 @@ export const useInventoryStore = create<InventoryState>()(
         const nextCards = [...currentCards, createInventoryCard(cardId)];
         set({ cards: nextCards });
         const firstCardAdded = previousCount === 0 && nextCards.length > 0;
-        const addedCard = localCardRepository.findById(cardId);
+        const addedCard = getRegisteredVocabularyCard(cardId) ?? customCardRegistry.findBySourceKey(cardId);
 
         if (addedCard) {
           sendTwaAnalyticsEvent("fd_card_added", {
@@ -653,7 +698,7 @@ export const useInventoryStore = create<InventoryState>()(
 
           const firstCardAdded = previousCount === 0 && optimisticCardIds.length > 0;
           for (const cardId of optimisticCardIds) {
-            const addedCard = localCardRepository.findById(cardId);
+            const addedCard = getRegisteredVocabularyCard(cardId) ?? customCardRegistry.findBySourceKey(cardId);
             if (!addedCard) continue;
 
             sendTwaAnalyticsEvent("fd_card_added", {
@@ -724,7 +769,8 @@ export const useInventoryStore = create<InventoryState>()(
               });
 
               if (firstCardAdded) {
-                const firstAddedCard = localCardRepository.findById(optimisticCardIds[0]);
+                const firstAddedCard = getRegisteredVocabularyCard(optimisticCardIds[0])
+                  ?? customCardRegistry.findBySourceKey(optimisticCardIds[0]);
                 trackAnalyticsEvent("first_card_added", {
                   card_language: firstAddedCard?.language ?? "",
                   card_tier: firstAddedCard?.tier ?? "",
@@ -768,10 +814,10 @@ export const useInventoryStore = create<InventoryState>()(
           get().cards,
         );
 
-        set({ cards: nextCards });
+          set({ cards: nextCards });
 
-        for (const cardId of addedCardIds) {
-          const addedCard = localCardRepository.findById(cardId);
+          for (const cardId of addedCardIds) {
+            const addedCard = getRegisteredVocabularyCard(cardId) ?? customCardRegistry.findBySourceKey(cardId);
           if (!addedCard) continue;
 
           sendTwaAnalyticsEvent("fd_card_added", {
@@ -792,7 +838,7 @@ export const useInventoryStore = create<InventoryState>()(
         const firstCardAdded = previousCount === 0 && nextCards.length > 0;
         if (firstCardAdded) {
           const firstAddedCard = addedCardIds.length > 0
-            ? localCardRepository.findById(addedCardIds[0])
+            ? getRegisteredVocabularyCard(addedCardIds[0]) ?? customCardRegistry.findBySourceKey(addedCardIds[0])
             : null;
           trackAnalyticsEvent("first_card_added", {
             card_language: firstAddedCard?.language ?? "",
@@ -869,7 +915,7 @@ export const useInventoryStore = create<InventoryState>()(
       },
 
       async recordAnswer(input) {
-        const vocabularyCard = localCardRepository.findById(input.cardId)
+        const vocabularyCard = getRegisteredVocabularyCard(input.cardId)
           ?? customCardRegistry.findBySourceKey(input.cardId);
         const initialOwnedCard = get().cards.find((card) => card.cardId === input.cardId);
 
@@ -1268,7 +1314,7 @@ function scheduleMissionSyncFromClientState() {
 }
 
 function forgetLocalStudyForCard(cardId: string) {
-  const card = localCardRepository.findById(cardId) ?? customCardRegistry.findBySourceKey(cardId);
+  const card = getRegisteredVocabularyCard(cardId) ?? customCardRegistry.findBySourceKey(cardId);
   useLocalCardStudyStore.getState().forgetCards(
     [cardId, card?.id, card?.sourceKey].filter((value): value is string => Boolean(value)),
   );

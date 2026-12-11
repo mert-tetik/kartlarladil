@@ -17,7 +17,6 @@ import { buildPreviewVocabularyCard } from "@/features/cards/custom-card-preview
 import { createCustomCardFromGenerated } from "@/features/cards/custom-card-creation";
 import { findCustomCardMatch } from "@/features/cards/custom-card-matching";
 import { generateCardRequest } from "@/features/cards/create-card-client";
-import { localCardRepository } from "@/features/cards/card-repository";
 import { InventoryActionError, useInventoryStore } from "@/features/inventory/inventory-store";
 import { countActiveCardsForLanguage } from "@/features/inventory/active-card-limits";
 import { useLocale, useT } from "@/i18n/locale-provider";
@@ -33,7 +32,23 @@ import type { LanguageCode, LimitErrorCode, VocabularyCard } from "@/types/domai
 const PREVIEW_REVEAL_DELAY_MS = 1_170;
 const PREVIEW_EXIT_DURATION_MS = 1_080;
 
-export function MobileCustomCardSheet({ open, onClose, onSubscriptionLimitReached, landingLanguage }: { open: boolean; onClose: () => void; onSubscriptionLimitReached?: (errorCode: LimitErrorCode) => void; landingLanguage: LanguageCode }) {
+export function MobileCustomCardSheet({
+  open,
+  onClose,
+  onSubscriptionLimitReached,
+  landingLanguage,
+  initialTerm,
+  initialTargetLanguage,
+  initialDirection,
+}: {
+  open: boolean;
+  onClose: () => void;
+  onSubscriptionLimitReached?: (errorCode: LimitErrorCode) => void;
+  landingLanguage: LanguageCode;
+  initialTerm?: string;
+  initialTargetLanguage?: LanguageCode;
+  initialDirection?: CreateCardDirection;
+}) {
   const { locale } = useLocale();
   const t = useT();
   const showTutorialClosePointer = useTutorialCardCloseGuidance("custom-card");
@@ -71,11 +86,12 @@ export function MobileCustomCardSheet({ open, onClose, onSubscriptionLimitReache
     if (!open) return;
 
     const frame = window.requestAnimationFrame(() => {
-      setTargetLanguage(landingLanguage);
-      setDirection("learning-to-native");
+      setTargetLanguage(initialTargetLanguage ?? landingLanguage);
+      setDirection(initialDirection ?? "learning-to-native");
+      setTerm(initialTerm ?? "");
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [landingLanguage, open]);
+  }, [initialDirection, initialTargetLanguage, initialTerm, landingLanguage, open]);
 
   useEffect(() => {
     if (!preview || previewReturning) return;
@@ -126,6 +142,7 @@ export function MobileCustomCardSheet({ open, onClose, onSubscriptionLimitReache
     if (!normalized) return;
     setLoading(true); setPreview(null); setAiResponse(null); setPreviewEntranceReady(false); setPreviewRevealed(false); setPreviewReturning(false); setGrammarDetailsOpen(false);
     try {
+      const { localCardRepository } = await import("@/features/cards/card-repository");
       const match = findCustomCardMatch({
         cards: localCardRepository.list({ language: targetLanguage }),
         term,

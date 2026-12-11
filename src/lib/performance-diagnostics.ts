@@ -2,6 +2,11 @@ import {
   PERFORMANCE_DIAGNOSTICS_ENDPOINT,
   PERFORMANCE_DIAGNOSTICS_QUEUE_PREFIX,
 } from "@/lib/performance-diagnostics-contract";
+import {
+  hasNativeCapability,
+  notifyNativeCapability,
+  requestNativeCapability,
+} from "@/lib/native-capability-bridge";
 
 export interface PerformanceDiagnosticDevice {
   manufacturer: string;
@@ -31,17 +36,6 @@ interface NativePerformanceSnapshot extends PerformanceDiagnosticEvent {
   owner_hash?: string;
 }
 
-interface NativePerformanceBridge {
-  setPerformanceDiagnosticsContext?: (enabled: boolean, ownerHash: string) => void;
-  getPerformanceDeviceInfo?: () => string;
-  getPendingPerformanceSnapshots?: () => string;
-  acknowledgePerformanceSnapshot?: (eventId: string) => void;
-}
-
-function getPerformanceBridge() {
-  return (window as Window & { FoxiesDeckNativeLoading?: NativePerformanceBridge }).FoxiesDeckNativeLoading;
-}
-
 function createEventId(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
     return crypto.randomUUID();
@@ -68,9 +62,11 @@ export function createPerformanceDiagnosticEvent(
   };
 }
 
-export function readNativePerformanceDevice(): PerformanceDiagnosticDevice | null {
+export async function readNativePerformanceDevice(): Promise<PerformanceDiagnosticDevice | null> {
+  if (!hasNativeCapability("loading")) return null;
+
   try {
-    const value = getPerformanceBridge()?.getPerformanceDeviceInfo?.();
+    const value = await requestNativeCapability<string>("loading", "getPerformanceDeviceInfo");
     if (!value) return null;
     return JSON.parse(value) as PerformanceDiagnosticDevice;
   } catch {
@@ -79,11 +75,10 @@ export function readNativePerformanceDevice(): PerformanceDiagnosticDevice | nul
 }
 
 export async function getNativePerformanceSnapshots(): Promise<NativePerformanceSnapshot[]> {
-  const bridge = getPerformanceBridge();
-  if (!bridge?.getPendingPerformanceSnapshots) return [];
+  if (!hasNativeCapability("loading")) return [];
 
   try {
-    const raw = bridge.getPendingPerformanceSnapshots();
+    const raw = await requestNativeCapability<string>("loading", "getPendingPerformanceSnapshots");
     const snapshots = JSON.parse(raw) as NativePerformanceSnapshot[];
     if (!Array.isArray(snapshots)) return [];
     const cutoff = Date.now() - 7 * 24 * 60 * 60 * 1000;
@@ -100,11 +95,7 @@ export async function getNativePerformanceSnapshots(): Promise<NativePerformance
 }
 
 export function acknowledgeNativePerformanceSnapshot(eventId: string) {
-  try {
-    getPerformanceBridge()?.acknowledgePerformanceSnapshot?.(eventId);
-  } catch {
-    // Native queue acknowledgment is best effort; event IDs make retry safe.
-  }
+  notifyNativeCapability("loading", "acknowledgePerformanceSnapshot", eventId);
 }
 
 export async function hashPerformanceOwner(userId: string): Promise<string> {
@@ -114,11 +105,7 @@ export async function hashPerformanceOwner(userId: string): Promise<string> {
 }
 
 export function setNativePerformanceConsent(enabled: boolean, ownerHash = "") {
-  try {
-    getPerformanceBridge()?.setPerformanceDiagnosticsContext?.(enabled, ownerHash);
-  } catch {
-    // Diagnostics must never interfere with the launch bridge.
-  }
+  notifyNativeCapability("loading", "setPerformanceDiagnosticsContext", enabled, ownerHash);
 }
 
 export function readPendingPerformanceEvents(userId: string): PerformanceDiagnosticEvent[] {

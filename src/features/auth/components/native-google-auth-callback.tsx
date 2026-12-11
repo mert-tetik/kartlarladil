@@ -6,6 +6,7 @@ import { clearGoogleAuthPending, markGoogleAuthPending } from "@/features/auth/g
 import { getSafeNextPath } from "@/features/auth/auth-redirects";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { useT } from "@/i18n/locale-provider";
+import { hasLegacyNativeCapability, notifyNativeCapability } from "@/lib/native-capability-bridge";
 
 export const NATIVE_GOOGLE_AUTH_CALLBACK_EVENT = "foxiesdeck:native-google-auth-callback";
 export const NATIVE_GOOGLE_AUTH_CALLBACK_QUEUE_KEY = "__foxiesdeckNativeGoogleAuthQueue";
@@ -54,6 +55,14 @@ function getCallbackKey(payload: NativeGoogleAuthCallbackPayload) {
   return [payload.code, payload.next, payload.error, payload.errorDescription].join("|");
 }
 
+function reportNativeAuthError(message: string): boolean {
+  // The Vite shell has no legacy native-entry view to display this error.
+  // Let its React auth gateway handle failures instead of treating the
+  // generic async capability channel's successful post as UI confirmation.
+  if (!hasLegacyNativeCapability("entry")) return false;
+  return notifyNativeCapability("entry", "reportAuthError", message);
+}
+
 export function NativeGoogleAuthCallback() {
   const router = useRouter();
   const t = useT();
@@ -69,6 +78,7 @@ export function NativeGoogleAuthCallback() {
 
     if (payload.error || !code) {
       clearGoogleAuthPending();
+      if (reportNativeAuthError(t("auth.message.googleFailed"))) return;
       replaceAppUrl(
         router,
         `/?mobile-gateway-login=1&message=${encodeURIComponent(t("auth.message.googleFailed"))}`,
@@ -90,6 +100,7 @@ export function NativeGoogleAuthCallback() {
       // profile. Keeping it until then prevents the login screen from flashing.
     } catch {
       clearGoogleAuthPending();
+      if (reportNativeAuthError(t("auth.message.googleFailed"))) return;
       replaceAppUrl(
         router,
         `/?mobile-gateway-login=1&message=${encodeURIComponent(t("auth.message.googleFailed"))}`,

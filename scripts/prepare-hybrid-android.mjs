@@ -116,6 +116,8 @@ async function collectMediaFiles(directory, urlPrefix, assetPrefix = "") {
 }
 
 async function readBuildId() {
+  if (process.env.FOXIESDECK_BUILD_ID) return process.env.FOXIESDECK_BUILD_ID;
+  if (process.env.FOXIESDECK_VITE_POC_MODE === "1") return "vite-android-local-bundle";
   try {
     return (await fs.readFile(path.join(ROOT, ".next", "BUILD_ID"), "utf8")).trim();
   } catch {
@@ -134,8 +136,11 @@ async function exists(filePath) {
 
 export async function prepareHybridMedia(projectDir = process.env.TWA_PROJECT_DIR || path.join(ROOT, "com.foxiesdeck")) {
   const publicDir = path.join(ROOT, "public");
-  const nextMediaDir = path.join(ROOT, ".next", "static", "media");
-  if (!(await exists(nextMediaDir))) {
+  const vitePocMode = process.env.FOXIESDECK_VITE_POC_MODE === "1";
+  const nextMediaDir = process.env.FOXIESDECK_STATIC_MEDIA_DIR
+    ? path.resolve(process.env.FOXIESDECK_STATIC_MEDIA_DIR)
+    : path.join(ROOT, ".next", "static", "media");
+  if (!vitePocMode && !(await exists(nextMediaDir))) {
     throw new Error(
       "Missing .next/static/media. Run `npm run build` before `npm run pwa:build` so imported media can be packaged."
     );
@@ -145,8 +150,10 @@ export async function prepareHybridMedia(projectDir = process.env.TWA_PROJECT_DI
   for (const asset of await collectMediaFiles(publicDir, "/")) {
     mediaByUrl.set(asset.url, asset);
   }
-  for (const asset of await collectMediaFiles(nextMediaDir, "/_next/static/media/", "_next/static/media/")) {
-    mediaByUrl.set(asset.url, asset);
+  if (!vitePocMode) {
+    for (const asset of await collectMediaFiles(nextMediaDir, "/_next/static/media/", "_next/static/media/")) {
+      mediaByUrl.set(asset.url, asset);
+    }
   }
 
   assertRequiredOfflineMedia(mediaByUrl.keys());

@@ -1,6 +1,7 @@
-import { createTranslator } from "@/i18n/dictionaries";
-import { getServerLocale } from "@/i18n/server";
+"use client";
+
 import type { ReactNode } from "react";
+import { useT } from "@/i18n/locale-provider";
 
 interface LegalPageProps {
   titleKey: "page.terms.title" | "page.privacy.title" | "page.refund.title" | "page.cookies.title" | "page.subscriptions.title";
@@ -14,9 +15,8 @@ interface LegalPageProps {
   children: ReactNode;
 }
 
-export async function LegalPage({ titleKey, descriptionKey, lastUpdated, children }: LegalPageProps) {
-  const locale = await getServerLocale();
-  const t = createTranslator(locale);
+export function LegalPage({ titleKey, descriptionKey, lastUpdated, children }: LegalPageProps) {
+  const t = useT();
 
   return (
     <section className="mx-auto max-w-3xl px-4 py-12 sm:px-6 lg:px-8">

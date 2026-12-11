@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+    <title>FoxiesDeck minimal HTML baseline</title>
+    <style>
+      :root { color-scheme: light; font-family: Arial, sans-serif; }
+      body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #fff; color: #151515; }
+      main { padding: 24px; text-align: center; }
+      button { min-height: 48px; padding: 0 24px; border: 0; border-radius: 12px; background: #3980f6; color: #fff; font: inherit; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Minimal local HTML baseline</h1>
+      <button type="button">Interactive</button>
+    </main>
+    <script>
+      performance.mark("foxies:html_bundle_entry");
+      const report = (name) => {
+        performance.mark(`foxies:${name}`);
+        try {
+          window.FoxiesDeckNativeApp?.postMessage(JSON.stringify({
+            id: `baseline-${Date.now()}`,
+            capability: "loading",
+            method: "reportVitePocMilestone",
+            args: [name, Math.round(performance.now())],
+          }));
+        } catch {}
+      };
+      try {
+        new PerformanceObserver((entries) => {
+          if (entries.getEntries().some((entry) => entry.name === "first-contentful-paint")) report("first_contentful_paint");
+        }).observe({ type: "paint", buffered: true });
+      } catch {}
+      document.addEventListener("DOMContentLoaded", () => {
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+          report("screen_first_draw");
+          requestAnimationFrame(() => report("screen_interactive"));
+        }));
+      }, { once: true });
+    </script>
+  </body>
+</html>

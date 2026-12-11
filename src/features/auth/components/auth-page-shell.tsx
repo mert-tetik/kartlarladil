@@ -1,12 +1,13 @@
+"use client";
+
 import type { ReactNode } from "react";
 import Link from "next/link";
 import { ShieldCheck } from "lucide-react";
 import { Logo } from "@/components/logo";
-import { createTranslator } from "@/i18n/dictionaries";
-import { getServerLocale } from "@/i18n/server";
+import { useT } from "@/i18n/locale-provider";
 import { APP_NAME } from "@/lib/constants";
 
-export async function AuthPageShell({
+export function AuthPageShell({
   title,
   description,
   children,
@@ -19,7 +20,7 @@ export async function AuthPageShell({
   hideBranding?: boolean;
   hideHeader?: boolean;
 }) {
-  const t = createTranslator(await getServerLocale());
+  const t = useT();
 
   return (
     <section className="mx-auto grid min-h-0 max-w-7xl px-4 py-6 sm:px-6 sm:py-8 lg:min-h-[calc(100vh-4rem)] lg:grid-cols-[0.9fr_1.1fr] lg:px-8 lg:py-10">

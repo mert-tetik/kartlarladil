@@ -17,6 +17,7 @@ const {
   frameSequencePlayerMock,
   trackAnalyticsEventMock,
   sendTwaAnalyticsEventMock,
+  trackTwaQualityActivationMock,
 } = vi.hoisted(() => ({
   playFlowButtonSoundMock: vi.fn(),
   resetFlowButtonSoundMock: vi.fn(),
@@ -36,6 +37,7 @@ const {
   },
   trackAnalyticsEventMock: vi.fn(),
   sendTwaAnalyticsEventMock: vi.fn(),
+  trackTwaQualityActivationMock: vi.fn(),
 }));
 
 vi.mock("@/components/webp-frame-sequence-player", async () => {
@@ -99,7 +101,10 @@ vi.mock("@/i18n/locale-provider", () => ({
 
 vi.mock("@/lib/vibration", () => ({ vibrate: vi.fn() }));
 vi.mock("@/lib/analytics-events", () => ({ trackAnalyticsEvent: trackAnalyticsEventMock }));
-vi.mock("@/lib/twa-analytics", () => ({ sendTwaAnalyticsEvent: sendTwaAnalyticsEventMock }));
+vi.mock("@/lib/twa-analytics", () => ({
+  sendTwaAnalyticsEvent: sendTwaAnalyticsEventMock,
+  trackTwaQualityActivation: trackTwaQualityActivationMock,
+}));
 vi.mock("@/lib/flow-button-sound", () => ({
   playFlowButtonSound: (...args: unknown[]) => playFlowButtonSoundMock(...args),
   resetFlowButtonSoundSequence: (...args: unknown[]) => resetFlowButtonSoundMock(...args),
@@ -309,7 +314,7 @@ describe("LandingTutorial", () => {
 
     const firstNextButton = screen.getByRole("button", { name: "tutorial.next" });
     expect(frameSequencePlayerMock.preload).toHaveBeenCalledWith("tutorial-welcome", 97);
-    expect(firstNextButton).toHaveClass("text-lg", "font-super-water");
+    expect(firstNextButton).toHaveClass("text-xl", "font-super-water");
     expect(firstNextButton).toBeDisabled();
     expect(firstNextButton).toHaveAttribute("aria-busy", "true");
     expect(firstNextButton.querySelector("svg.animate-spin")).toBeInTheDocument();
@@ -348,7 +353,7 @@ describe("LandingTutorial", () => {
       expect(document.querySelector("[data-tutorial-welcome-content] [data-tutorial-welcome-step-title]")).toBe(addCardsTitle);
       expect(addCardsTitle).not.toHaveClass("absolute");
       const addCardsNextButton = screen.getByRole("button", { name: "tutorial.addCards" });
-      expect(addCardsNextButton).toHaveClass("tutorial-welcome-ui-scale-in", "text-lg", "font-super-water");
+      expect(addCardsNextButton).toHaveClass("tutorial-welcome-ui-scale-in", "text-xl", "font-super-water");
       expect(addCardsNextButton).toHaveStyle({ translate: "0 35px" });
       expect(document.querySelector('[data-webp-frame-sequence-player="tutorial-welcome"]')).toBe(framePlayer);
       expect(document.querySelector("[data-tutorial-welcome-last-frame]")).not.toBeInTheDocument();
@@ -480,7 +485,8 @@ describe("LandingTutorial", () => {
     const bubble = layerPrompt.querySelector("[data-tutorial-layer-message-bubble]");
     expect(character).toBeInTheDocument();
     expect(bubble).toBeInTheDocument();
-    expect(bubble).toHaveClass("text-lg", "font-super-water", "bg-brand", "text-white", "before:bg-brand");
+    expect(bubble).toHaveClass("text-lg", "font-super-water", "bg-brand", "text-white");
+    expect(bubble?.querySelector("[data-tutorial-message-tail] path")).toHaveAttribute("fill", "var(--brand)");
     await waitFor(() => expect(layerPrompt).toHaveAttribute("aria-busy", "true"), { timeout: 3_500 });
     expect(layerPrompt).toHaveClass("tutorial-origin-overlay--closing");
     expect(character).toBeInTheDocument();
@@ -539,6 +545,7 @@ describe("LandingTutorial", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "nested layer action" }));
     expect(screen.getByText("nested interaction")).toBeInTheDocument();
+    expect(document.querySelector("[data-landing-tutorial-starting]")).not.toBeInTheDocument();
   });
 
   it("allows the subscription details portal without completing or advancing the tutorial", async () => {
@@ -641,7 +648,8 @@ describe("LandingTutorial", () => {
     const target = document.querySelector<HTMLElement>(`[data-tutorial-target="${targetSelector}"]`);
     const callout = document.querySelector<HTMLElement>("[data-tutorial-callout-position]");
     const message = document.querySelector<HTMLElement>("[data-landing-tutorial-message]");
-    expect(message).toHaveClass("text-lg", "font-super-water", "bg-brand", "text-white", "before:bg-brand");
+    expect(message).toHaveClass("text-lg", "font-super-water", "bg-brand", "text-white");
+    expect(message?.querySelector("[data-tutorial-message-tail] path")).toHaveAttribute("fill", "var(--brand)");
     expect(message?.style.transform).toBe(step === 3 ? "translateY(-20px)" : "");
     expect(arrow).toHaveAttribute("data-tutorial-arrow-offset-x", String(expectedOffsetX));
     expect(Number.parseFloat(arrow?.style.left ?? "")).toBe((target?.getBoundingClientRect().left ?? 0) + (target?.getBoundingClientRect().width ?? 0) / 2 + expectedOffsetX);

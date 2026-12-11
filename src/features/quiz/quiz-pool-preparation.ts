@@ -6,6 +6,8 @@ import type {
 } from "@/features/quiz/quiz-pool-types";
 import type { QuizPoolWorkerRequest, QuizPoolWorkerResponse } from "@/features/quiz/quiz-pool-worker-protocol";
 import type { LocalCardStudyMap } from "@/features/inventory/local-card-study";
+import { getRegisteredVocabularyCard } from "@/features/cards/card-catalog-runtime";
+import { hydrateQuizWorkerCards } from "@/features/quiz/quiz-pool-worker-card-hydration";
 
 export interface QuizPoolRequest {
   ownerScope: string;
@@ -74,7 +76,7 @@ export function getQuizPoolKey(request: QuizPoolRequest) {
     request.normalQuestionType ?? "default",
     request.bonusAfterEachNormalQuestion ? "bonus-each" : "bonus-default",
     stableStudyState(request.studyByCardId),
-    Math.floor((request.reviewNow ?? 0) / 1000),
+    request.mode === "learned" ? Math.floor((request.reviewNow ?? 0) / 1000) : 0,
     stableCardState(request.cards),
     customCardState(request.customCards),
   ]);
@@ -129,6 +131,8 @@ function createEmptyPool(key: string): PreparedQuizPool {
     regularItems: [],
     bonusCards: [],
     bonusLearnedCards: [],
+    deckAdditionCards: [],
+    easyLearningCatalogCandidates: [],
     bonusPlans: [],
     totalCandidateCount: 0,
     metadataReady: false,
@@ -152,7 +156,9 @@ function isProgressUpdate(value: unknown): value is QuizPoolProgressUpdate {
     return Boolean(
       update.metadata &&
       Array.isArray(update.metadata.bonusCards) && update.metadata.bonusCards.length <= MAX_BONUS_CARDS &&
-      Array.isArray(update.metadata.bonusLearnedCards) && update.metadata.bonusLearnedCards.length <= MAX_BONUS_CARDS,
+      Array.isArray(update.metadata.bonusLearnedCards) && update.metadata.bonusLearnedCards.length <= MAX_BONUS_CARDS &&
+      Array.isArray(update.metadata.deckAdditionCards) && update.metadata.deckAdditionCards.length <= 10 &&
+      Array.isArray(update.metadata.easyLearningCatalogCandidates) && update.metadata.easyLearningCatalogCandidates.length <= 256,
     );
   }
 
@@ -179,6 +185,13 @@ function notifyError(active: ActivePreparation, error: Error) {
   }
 }
 
+function hydrateWorkerProgress(update: QuizPoolProgressUpdate, customCards: VocabularyCard[]) {
+  const customById = new Map(customCards.map((card) => [card.id, card]));
+  return hydrateQuizWorkerCards(update, (cardId) =>
+    customById.get(cardId) ?? getRegisteredVocabularyCard(cardId),
+  );
+}
+
 function appendProgress(active: ActivePreparation, update: QuizPoolProgressUpdate) {
   if (activePreparation !== active || !isProgressUpdate(update)) return false;
 
@@ -203,6 +216,8 @@ function appendProgress(active: ActivePreparation, update: QuizPoolProgressUpdat
     ...(update.metadata ? {
       bonusCards: update.metadata.bonusCards,
       bonusLearnedCards: update.metadata.bonusLearnedCards,
+      deckAdditionCards: update.metadata.deckAdditionCards,
+      easyLearningCatalogCandidates: update.metadata.easyLearningCatalogCandidates,
       metadataReady: true,
     } : {}),
   };
@@ -223,8 +238,11 @@ async function buildOnMainThread(
   shouldCancel: () => boolean,
   onProgress: (update: QuizPoolProgressUpdate) => void,
 ) {
-  const { buildQuizPool } = await import("@/features/quiz/quiz-pool-engine");
-  return buildQuizPool(input, shouldCancel, onProgress);
+  const [{ buildQuizPool }, { VOCABULARY_CARDS }] = await Promise.all([
+    import("@/features/quiz/quiz-pool-engine"),
+    import("@/data/cards"),
+  ]);
+  return buildQuizPool(input, VOCABULARY_CARDS, shouldCancel, onProgress);
 }
 
 export function getCachedQuizPool(key: string) {
@@ -355,7 +373,7 @@ export function prepareQuizPool(
       if ("error" in response) {
         fail(new Error(response.error || "Quiz preparation failed"));
       } else if ("update" in response) {
-        emitUpdate(response.update);
+        emitUpdate(hydrateWorkerProgress(response.update, input.customCards));
       } else if (response.complete === true) {
         finish();
       } else {

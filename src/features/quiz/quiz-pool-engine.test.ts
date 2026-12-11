@@ -1,8 +1,26 @@
 import { describe, expect, it } from "vitest";
 import { VOCABULARY_CARDS } from "@/data/cards";
-import { buildQuizPool } from "@/features/quiz/quiz-pool-engine";
+import { buildQuizPool as buildQuizPoolUsingCatalog, type QuizPoolPerformanceDiagnostics, type QuizPoolInput } from "@/features/quiz/quiz-pool-engine";
 import { buildPreparedQuizDeck } from "@/features/quiz/quiz-pool-deck";
 import type { QuizPoolProgressUpdate } from "@/features/quiz/quiz-pool-types";
+
+function buildQuizPool(
+  input: QuizPoolInput,
+  shouldCancel: () => boolean = () => false,
+  onProgress?: (update: QuizPoolProgressUpdate) => void,
+  onDiagnostics?: Parameters<typeof buildQuizPoolUsingCatalog>[4],
+  catalogCards: typeof VOCABULARY_CARDS = VOCABULARY_CARDS,
+  onPerformanceDiagnostics?: (diagnostics: QuizPoolPerformanceDiagnostics) => void,
+) {
+  return buildQuizPoolUsingCatalog(
+    input,
+    catalogCards,
+    shouldCancel,
+    onProgress,
+    onDiagnostics,
+    onPerformanceDiagnostics,
+  );
+}
 
 describe("buildQuizPool", () => {
   it("prepares a serializable question pool from the supplied inventory snapshot", async () => {
@@ -29,6 +47,147 @@ describe("buildQuizPool", () => {
     });
     expect(pool.bonusPlans).toHaveLength(1);
     expect(() => JSON.stringify(pool)).not.toThrow();
+  });
+
+  it("publishes the quick-start question batch before preparing result and easy-learning catalog candidates", async () => {
+    const cards = VOCABULARY_CARDS
+      .filter((card) => card.language === "en" && card.tier === "A1")
+      .slice(0, 3);
+    const progress: QuizPoolProgressUpdate[] = [];
+
+    const pool = await buildQuizPool({
+      key: "feature-candidates-after-quick-start",
+      seed: "feature-candidates-after-quick-start",
+      cards: cards.map((card) => ({
+        cardId: card.id,
+        status: "active" as const,
+        correctCount: 0,
+        addedAt: "2026-01-01T00:00:00.000Z",
+      })),
+      customCards: [],
+      language: "en",
+      mode: "active",
+      locale: "tr",
+      normalQuestionType: "text",
+      bonusAfterEachNormalQuestion: false,
+    }, undefined, (update) => progress.push(update));
+
+    const quickStartUpdate = progress.find((update) => update.regularItems.length >= 2);
+    const featureMetadataUpdate = [...progress].reverse().find((update) =>
+      update.metadata?.deckAdditionCards.length && update.metadata.easyLearningCatalogCandidates.length,
+    );
+
+    expect(quickStartUpdate).toBeDefined();
+    expect(quickStartUpdate?.metadata).toBeUndefined();
+    expect(featureMetadataUpdate?.metadata?.deckAdditionCards).toHaveLength(10);
+    expect(featureMetadataUpdate?.metadata?.easyLearningCatalogCandidates.length).toBeGreaterThan(0);
+    expect(pool.deckAdditionCards).toHaveLength(10);
+    expect(pool.easyLearningCatalogCandidates.length).toBeGreaterThan(0);
+  });
+
+  it("reports candidate diagnostics from the same catalog and filters used by quiz preparation", async () => {
+    const card = VOCABULARY_CARDS.find((item) => item.language === "de")!;
+    let diagnostics: Parameters<NonNullable<Parameters<typeof buildQuizPool>[3]>>[0] | undefined;
+
+    const pool = await buildQuizPool({
+      key: "candidate-diagnostics",
+      seed: "candidate-diagnostics",
+      cards: [{ cardId: card.id, status: "active", correctCount: 0, addedAt: "2026-01-01T00:00:00.000Z" }],
+      customCards: [],
+      language: "de",
+      mode: "active",
+      locale: "en",
+      normalQuestionType: "text",
+      bonusAfterEachNormalQuestion: false,
+    }, undefined, undefined, (value) => {
+      diagnostics = value;
+    });
+
+    expect(diagnostics).toMatchObject({
+      inventoryCount: 1,
+      catalogCardCount: VOCABULARY_CARDS.length,
+      joinedCatalogMatches: 1,
+      targetLanguageMatches: 1,
+      modeStatusMatches: 1,
+      afterReviewFilterCount: 1,
+      eligibleSourceCount: 1,
+      candidateInventoryMatches: 1,
+      inputLanguage: "de",
+      mode: "active",
+    });
+    expect(pool.regularItems).toHaveLength(1);
+  });
+
+  it("uses the explicitly supplied worker catalog instead of another module catalog instance", async () => {
+    const sourceCard = VOCABULARY_CARDS.find((item) => item.language === "de")!;
+    const workerCard = {
+      ...sourceCard,
+      id: "de:A1:word:worker-catalog-test:noun",
+      sourceKey: "de:A1:word:worker-catalog-test:noun",
+      term: "Worker-Katalogtest",
+    };
+    let diagnostics: Parameters<NonNullable<Parameters<typeof buildQuizPool>[3]>>[0] | undefined;
+
+    const pool = await buildQuizPool({
+      key: "explicit-worker-catalog",
+      seed: "explicit-worker-catalog",
+      cards: [{ cardId: workerCard.sourceKey, status: "active", correctCount: 0, addedAt: "2026-01-01T00:00:00.000Z" }],
+      customCards: [],
+      language: "de",
+      mode: "active",
+      locale: "en",
+      normalQuestionType: "text",
+      bonusAfterEachNormalQuestion: false,
+    }, undefined, undefined, (value) => {
+      diagnostics = value;
+    }, [workerCard]);
+
+    expect(diagnostics).toMatchObject({
+      catalogCardCount: 1,
+      joinedCatalogMatches: 1,
+      targetLanguageMatches: 1,
+      modeStatusMatches: 1,
+      candidateInventoryMatches: 1,
+    });
+    expect(pool.regularItems[0]?.card).toMatchObject({
+      id: workerCard.id,
+      term: "Worker-Katalogtest",
+    });
+  });
+
+  it("reports opt-in pool-stage timings without changing the prepared question", async () => {
+    const card = VOCABULARY_CARDS.find((item) => item.language === "de")!;
+    let performanceDiagnostics: QuizPoolPerformanceDiagnostics | undefined;
+    const pool = await buildQuizPool({
+      key: "pool-performance-diagnostics",
+      seed: "pool-performance-diagnostics",
+      cards: [{ cardId: card.id, status: "active", correctCount: 0, addedAt: "2026-01-01T00:00:00.000Z" }],
+      customCards: [],
+      language: "de",
+      mode: "active",
+      locale: "en",
+      normalQuestionType: "text",
+      bonusAfterEachNormalQuestion: false,
+    }, undefined, undefined, undefined, [card], (diagnostics) => {
+      performanceDiagnostics = diagnostics;
+    });
+
+    expect(performanceDiagnostics).toMatchObject({
+      firstQuestionType: "text",
+      candidateCount: 1,
+      builtQuestionCount: 1,
+    });
+    expect(performanceDiagnostics?.firstQuestionBuildMs).not.toBeNull();
+    expect(performanceDiagnostics?.poolTotalMs).toBeGreaterThanOrEqual(
+      performanceDiagnostics?.firstQuestionBuildMs ?? Number.POSITIVE_INFINITY,
+    );
+    expect(performanceDiagnostics?.candidateSelectionMs).toBeGreaterThanOrEqual(0);
+    expect(performanceDiagnostics?.questionConstructionMs).toBeGreaterThanOrEqual(0);
+    expect(performanceDiagnostics?.bonusConstructionMs).toBeGreaterThanOrEqual(0);
+    expect(performanceDiagnostics?.progressDispatchMs).toBeGreaterThanOrEqual(0);
+    expect(performanceDiagnostics?.eventLoopYieldMs).toBeGreaterThanOrEqual(0);
+    expect(pool.regularItems).toHaveLength(1);
+    expect(pool.regularItems[0]).toMatchObject({ card: { id: card.id }, questionType: "text" });
   });
 
   it("does not force a first active card to become learned for a new learner", async () => {

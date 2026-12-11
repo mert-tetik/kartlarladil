@@ -213,4 +213,35 @@ describe("sanitizePersistedCustomCards", () => {
     expect(stored?.state?.attempts).toEqual([attempt]);
     expect(stored?.state?.customCards?.[0]?.translation).toBe("fresh translation");
   });
+
+  it("applies a native bootstrap snapshot immediately without dropping local cards", () => {
+    useInventoryStore.setState({
+      cards: [{
+        cardId: "local-pending-card",
+        status: "active",
+        correctCount: 0,
+        addedAt: "2026-01-03T00:00:00.000Z",
+      }],
+      pendingCardIds: new Set(["server-card"]),
+    });
+
+    useInventoryStore.getState().applyNativeSnapshot({
+      schemaVersion: 2,
+      userId: "user-1",
+      cards: [{
+        id: "server-card",
+        sourceKey: "server-card",
+        status: "learned",
+        correctCount: 3,
+        addedAt: "2026-01-02T00:00:00.000Z",
+        learnedAt: "2026-01-03T00:00:00.000Z",
+      }],
+    });
+
+    expect(useInventoryStore.getState().cards).toEqual([
+      expect.objectContaining({ cardId: "local-pending-card" }),
+      expect.objectContaining({ cardId: "server-card", status: "learned", correctCount: 3 }),
+    ]);
+    expect(useInventoryStore.getState().pendingCardIds.has("server-card")).toBe(false);
+  });
 });

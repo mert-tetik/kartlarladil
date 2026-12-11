@@ -332,10 +332,15 @@ export function LandingTutorial() {
       return;
     }
 
-    setTutorialStartReady(false);
+    // Keep the one-time landing readiness gate open across internal tutorial
+    // state changes (for example, when a card-add layer finishes opening).
+    // Re-arming it here briefly puts a transparent "Starting tutorial" layer
+    // over the active sheet and blocks the user's first interaction.
+    if (tutorialStartReady) return;
+
     const startTimer = window.setTimeout(() => setTutorialStartReady(true), TUTORIAL_START_DELAY_MS);
     return () => window.clearTimeout(startTimer);
-  }, [clearTutorialTimers, isLandingReady, isMobile, isVisible, pathname, shouldHoldChoiceExit]);
+  }, [clearTutorialTimers, isLandingReady, isMobile, isVisible, pathname, shouldHoldChoiceExit, tutorialStartReady]);
 
   const updatePosition = useCallback(() => {
     const mobile = window.innerWidth <= MOBILE_BREAKPOINT;

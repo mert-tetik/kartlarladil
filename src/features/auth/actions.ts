@@ -18,9 +18,14 @@ import {
   updatePasswordSchema,
 } from "@/features/auth/auth-schemas";
 import { DEFAULT_AUTH_REDIRECT, getSafeNextPath } from "@/features/auth/auth-redirects";
-import { ensureUserProfile, getRequestOrigin } from "@/features/auth/auth-session";
+import { getRequestOrigin } from "@/features/auth/auth-session";
+import { loginWithPassword, registerWithPassword } from "@/features/auth/password-auth-service";
+import {
+  saveOnboardingProfile,
+  updateUserProfilePreference,
+  updateUserProfilePreferences,
+} from "@/features/auth/profile-service";
 import { getGoogleOAuthRedirectTo } from "@/features/auth/google-oauth-redirects";
-import { recordAppLogin } from "@/features/auth/login-events";
 import {
   getMobileTutorialPreferences,
   MOBILE_GATEWAY_LOGIN_HREF,
@@ -79,24 +84,17 @@ export async function loginAction(_state: AuthActionState, formData: FormData): 
 
   const { email, password } = parsed.data;
   const nextPath = getSafeNextPath(parsed.data.next, DEFAULT_AUTH_REDIRECT);
-  const { error } = await supabase.auth.signInWithPassword({ email, password });
+  const result = await loginWithPassword(supabase, { email, password });
 
-  if (error) {
+  if (result.kind === "invalid_credentials") {
     return {
       status: "error",
       message: t("auth.message.invalidCredentials"),
     };
   }
 
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
-  if (user) {
-    await recordAppLogin(user.id);
-    const { onboardingCompleted } = await ensureUserProfile(supabase, user, { source: "password_login" });
-
-    if (!onboardingCompleted && !getMobileTutorialPreferences(nextPath)) {
+  if (result.user) {
+    if (!result.onboardingCompleted && !getMobileTutorialPreferences(nextPath)) {
       redirect(`/register/preferences?next=${encodeURIComponent(nextPath)}`);
     }
   }
@@ -127,27 +125,23 @@ export async function registerAction(_state: AuthActionState, formData: FormData
 
   const nextPath = getSafeNextPath(parsed.data.next, DEFAULT_AUTH_REDIRECT);
   const origin = await getRequestOrigin();
-  const { data, error } = await supabase.auth.signUp({
+  const result = await registerWithPassword(supabase, {
     email: parsed.data.email,
     password: parsed.data.password,
-    options: {
-      emailRedirectTo: `${origin}/auth/callback?next=${encodeURIComponent(nextPath)}`,
-      data: { display_name: parsed.data.displayName },
-    },
+    displayName: parsed.data.displayName,
+    nextPath,
+    origin,
+    recordLogin: false,
   });
 
-  if (error) {
+  if (result.kind === "error") {
     return {
       status: "error",
       message: t("auth.message.registerFailed"),
     };
   }
 
-  if (data.session && data.user) {
-    await ensureUserProfile(supabase, data.user, {
-      displayName: parsed.data.displayName,
-      source: "password_signup",
-    });
+  if (result.kind === "created") {
     revalidatePath("/", "layout");
     if (getMobileTutorialPreferences(nextPath)) {
       redirect(nextPath);
@@ -333,10 +327,7 @@ export async function updateLanguagePreferenceAction(
       return;
     }
 
-    await supabase
-      .from("user_profiles")
-      .update({ preferred_language_code: update.value })
-      .eq("user_id", user.id);
+    await updateUserProfilePreference(supabase, user.id, update.field, update.value);
     return;
   }
 
@@ -348,10 +339,7 @@ export async function updateLanguagePreferenceAction(
     return;
   }
 
-  await supabase
-    .from("user_profiles")
-    .update({ preferred_ui_locale: update.value })
-    .eq("user_id", user.id);
+  await updateUserProfilePreference(supabase, user.id, update.field, update.value);
 }
 
 export async function updateProfilePictureAction(profilePictureIndex: number): Promise<AuthActionState> {
@@ -496,14 +484,7 @@ export async function updateThemeAction(themeId: string): Promise<AuthActionStat
     }
   }
 
-  const admin = createSupabaseAdminClient();
-  const { error } = await admin
-    .from("user_profiles")
-    .update({
-      theme: validTheme.id,
-      updated_at: new Date().toISOString(),
-    })
-    .eq("user_id", user.id);
+  const { error } = await updateUserProfilePreference(supabase, user.id, "theme", validTheme.id);
 
   if (error) {
     return {
@@ -588,18 +569,14 @@ export async function completeOnboardingAction(
   }
 
   const nextPath = getSafeNextPath(parsed.data.next, DEFAULT_AUTH_REDIRECT);
-  const { error } = await supabase.from("user_profiles").upsert(
-    {
-      user_id: user.id,
-      preferred_language_code: parsed.data.preferredLanguageCode,
-      preferred_ui_locale: parsed.data.preferredUiLocale ?? locale,
-      preferred_tier: parsed.data.preferredTier,
-      ...(parsed.data.profilePictureIndex !== undefined ? { profile_picture_index: parsed.data.profilePictureIndex } : {}),
-      onboarding_completed: true,
-      updated_at: new Date().toISOString(),
-    },
-    { onConflict: "user_id" },
-  );
+  const { error } = await saveOnboardingProfile(supabase, user.id, {
+    preferredLanguageCode: parsed.data.preferredLanguageCode,
+    preferredUiLocale: parsed.data.preferredUiLocale ?? locale,
+    preferredTier: parsed.data.preferredTier,
+    ...(parsed.data.profilePictureIndex !== undefined
+      ? { profilePictureIndex: parsed.data.profilePictureIndex }
+      : {}),
+  });
 
   if (error) {
     return {
@@ -650,16 +627,10 @@ export async function updateMobileLoginLanguagePreferencesAction(
     };
   }
 
-  const { data, error } = await supabase
-    .from("user_profiles")
-    .update({
-      preferred_language_code: parsed.data.preferredLanguageCode,
-      preferred_ui_locale: parsed.data.preferredUiLocale,
-      updated_at: new Date().toISOString(),
-    })
-    .eq("user_id", user.id)
-    .select("user_id")
-    .maybeSingle();
+  const { data, error } = await updateUserProfilePreferences(supabase, user.id, {
+    preferred_language_code: parsed.data.preferredLanguageCode,
+    preferred_ui_locale: parsed.data.preferredUiLocale,
+  }, { returnUpdatedRow: true });
 
   if (error || !data) {
     return {

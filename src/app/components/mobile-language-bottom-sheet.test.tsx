@@ -1,5 +1,5 @@
 import { fireEvent, render, screen } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { LocaleProvider } from "@/i18n/locale-provider";
 import { MobileLanguageBottomSheet } from "@/app/components/mobile-language-bottom-sheet";
 import { vibrate } from "@/lib/vibration";
@@ -9,6 +9,35 @@ vi.mock("@/lib/vibration", () => ({
 }));
 
 describe("MobileLanguageBottomSheet", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it("selects a language and requests sheet closure exactly once", async () => {
+    const onClose = vi.fn();
+    const onSelect = vi.fn();
+
+    render(
+      <LocaleProvider initialLocale="en">
+        <MobileLanguageBottomSheet
+          isOpen
+          onClose={onClose}
+          options={[{ code: "en", count: 1 }, { code: "tr", count: 0 }]}
+          selectedLanguage="en"
+          onSelect={onSelect}
+          optionStyle="navbar"
+          showCounts={false}
+        />
+      </LocaleProvider>,
+    );
+
+    const turkishOption = (await screen.findAllByRole("button"))
+      .find((button) => button.querySelector('img[src="/flags/language/tr.webp"]'));
+    expect(turkishOption).toBeDefined();
+    fireEvent.click(turkishOption!);
+
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith("tr");
+    expect(onClose).toHaveBeenCalledExactlyOnceWith();
+  });
+
   it("uses the navbar language option treatment for the mobile shared menus", async () => {
     render(
       <LocaleProvider initialLocale="en">

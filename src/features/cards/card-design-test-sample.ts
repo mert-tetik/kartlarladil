@@ -1,5 +1,5 @@
 import { LANGUAGE_CODES } from "@/data/languages";
-import { CARD_GROUP_IMAGE_PATHS, getCardGroupForCard } from "@/features/cards/card-groups";
+import { CARD_GROUP_IMAGE_PATHS, getCardGroupForCard } from "@/features/cards/card-group-definitions";
 import type { LanguageCode, LocaleCode, Tier, VocabularyCard } from "@/types/domain";
 
 export type CardDesignTestCardSource = Pick<

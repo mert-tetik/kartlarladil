@@ -8,9 +8,10 @@ import { useRouter } from "next/navigation";
 import { PageHeader } from "@/components/page-header";
 import { RouteLoadingState } from "@/components/route-loading-state";
 import { NoCardsEmptyState } from "@/features/inventory/components/no-cards-empty-state";
-import { filterInventoryCards } from "@/features/inventory/inventory-selectors";
+import { filterInventoryCardMetadata } from "@/features/inventory/inventory-selectors";
 import { useInventoryStore } from "@/features/inventory/inventory-store";
 import { useQuizInventoryCards } from "@/features/quiz/use-quiz-inventory-cards";
+import { recordQuizRouteDiagnostic } from "@/features/quiz/quiz-route-diagnostics";
 import { isInventorySnapshotSafeForSession } from "@/features/inventory/inventory-session-cache";
 import type { NormalQuizItem, QuizPhase } from "@/features/quiz/components/quiz-station";
 import { cn } from "@/lib/utils";
@@ -191,9 +192,13 @@ export function LearnQuizShell({
     && !learnedReviewEntitlementsPending
     && !hasLearnedReviewAccess;
 
+  // The full vocabulary catalog is intentionally loaded by the quiz worker,
+  // not by the landing/authenticated shell. Use stable inventory-key metadata
+  // for setup availability so a valid returning user's cards are not mistaken
+  // for an empty deck before the worker resolves their full card content.
   const availablePracticeCards = useMemo(() => ({
-    active: filterInventoryCards({ cards, status: "active" }).filter(({ card }) => card.language !== locale),
-    learned: filterInventoryCards({ cards, status: "learned" }).filter(({ card }) => card.language !== locale),
+    active: filterInventoryCardMetadata({ cards, status: "active" }).filter(({ language }) => language !== locale),
+    learned: filterInventoryCardMetadata({ cards, status: "learned" }).filter(({ language }) => language !== locale),
   }), [cards, locale]);
 
   const hasUsableCardsForMode = useCallback(
@@ -254,6 +259,23 @@ export function LearnQuizShell({
     const hasAnyUsablePracticeCards =
       hasUsableCardsForMode("active") || hasUsableCardsForMode("learned");
     const selectedModeIsUnavailable = selectedMode !== null && !hasUsableCardsForMode(selectedMode);
+    recordQuizRouteDiagnostic({
+      layer: "learn-shell",
+      phase,
+      selectedMode,
+      locale,
+      userId: authSession?.user?.id ?? null,
+      ownerUserId,
+      hydrated,
+      cloudLoading,
+      cloudInventoryReady,
+      inventoryCardCount: cards.length,
+      activeCardCount: availablePracticeCards.active.length,
+      learnedCardCount: availablePracticeCards.learned.length,
+      hasAnyUsablePracticeCards,
+      selectedModeIsUnavailable,
+      redirectStarted: redirectStartedRef.current,
+    });
 
     if (!hasAnyUsablePracticeCards || selectedModeIsUnavailable) {
       redirectToLanding();
@@ -271,6 +293,11 @@ export function LearnQuizShell({
     continuationMotivationTest,
     quizLeaderboardTest,
     phase,
+    authSession?.user?.id,
+    availablePracticeCards.active.length,
+    availablePracticeCards.learned.length,
+    cards.length,
+    locale,
     ownerUserId,
     redirectToLanding,
     selectedMode,

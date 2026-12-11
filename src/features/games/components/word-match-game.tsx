@@ -62,7 +62,6 @@ export function WordMatchGame({ initialLevel }: WordMatchGameProps) {
   const sounds = useGameSounds();
   const startLevel = useGameProgressStore((state) => state.startLevel);
   const completeLevel = useGameProgressStore((state) => state.completeLevel);
-  const addLocalPoints = useGameProgressStore((state) => state.addPoints);
   const selectedLanguage = useGameProgressStore((state) => state.selectedLanguage);
 
   const [level, setLevel] = useState(initialLevel);
@@ -200,7 +199,6 @@ export function WordMatchGame({ initialLevel }: WordMatchGameProps) {
     if (allMatched) {
       const points = getPointsForLevel(level);
       completeLevel("wordMatch", level);
-      addLocalPoints("wordMatch", points);
       if (user) {
         updateProfileField({
           gamePoints: (user.profile.gamePoints ?? 0) + points,
@@ -219,7 +217,7 @@ export function WordMatchGame({ initialLevel }: WordMatchGameProps) {
       }
       setPhase("completed");
     }
-  }, [items, phase, level, sounds, completeLevel, addLocalPoints, user, refreshProfile, refreshEntitlements, updateProfileField]);
+  }, [items, phase, level, sounds, completeLevel, user, refreshProfile, refreshEntitlements, updateProfileField]);
 
   const handleItemClick = useCallback(
     (id: string) => {
@@ -451,6 +449,10 @@ const MatchButton = ({ item, onClick, ref }: MatchButtonProps & { ref?: React.Re
       ref={ref}
       type="button"
       disabled={item.matched}
+      data-word-match-source-key={item.card.sourceKey}
+      data-word-match-side={item.side}
+      data-word-match-selected={item.selected ? "true" : "false"}
+      data-word-match-matched={item.matched ? "true" : "false"}
       onClick={onClick}
       className={cn(
         "relative z-20 w-full rounded-lg px-3 py-4 text-center text-sm font-semibold text-white transition-[background-color,box-shadow,transform] duration-300 active:scale-95 max-sm:mx-auto max-sm:max-w-[90%]",

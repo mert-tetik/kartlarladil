@@ -11,6 +11,7 @@ import { getGoogleOAuthRedirectTo } from "@/features/auth/google-oauth-redirects
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { hasSupabaseBrowserConfig } from "@/lib/supabase/config";
 import { cn } from "@/lib/utils";
+import { getNativeBillingChannel } from "@/lib/native-bridge-channels";
 import { useT } from "@/i18n/locale-provider";
 
 interface GoogleSignInButtonProps {
@@ -24,7 +25,7 @@ interface GoogleSignInButtonProps {
 function isNativeTwaRuntime() {
   if (typeof window === "undefined") return false;
 
-  if (window.FoxiesDeckNativeBilling) return true;
+  if (window.FoxiesDeckNativeBilling || getNativeBillingChannel()?.postMessage) return true;
 
   // LauncherActivity appends this marker before the WebView starts. Keep it as
   // a fallback because the JavaScript bridge can become visible one frame

@@ -6,6 +6,9 @@
 package __PACKAGE__;
 
 import android.content.Context;
+import android.content.Intent;
+import android.app.Activity;
+import android.net.Uri;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.LinearGradient;
@@ -32,14 +35,18 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.webkit.JavascriptInterface;
+import android.webkit.ConsoleMessage;
 import android.webkit.WebSettings;
+import android.webkit.WebChromeClient;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.webkit.ValueCallback;
 
 import androidx.core.graphics.PathParser;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
+import org.json.JSONTokener;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -48,10 +55,19 @@ import java.util.Locale;
 
 /**
  * Native first-frame UI for the existing mobile gateway and landing surface.
- * It deliberately owns presentation only; the web app remains the source of
- * truth for auth, inventory, subscriptions and all existing overlays.
+ * It owns the local AAB entry surface. The server remains the source of truth,
+ * but the last safe snapshot is rendered immediately and refreshed in the
+ * background by LauncherActivity.
  */
 public final class NativeEntryView extends FrameLayout {
+    public interface BackCallback {
+        void onResult(boolean handled);
+    }
+
+    public interface HandoffStateCallback {
+        void onState(JSONObject state);
+    }
+
     public interface Listener {
         void onIntroStart();
         void onIntroLogin();
@@ -61,6 +77,17 @@ public final class NativeEntryView extends FrameLayout {
         void onGoogleAuth(boolean register, String nextPath);
         void onEmailAuth(boolean register, String displayName, String email, String password, String nextPath, boolean consentAccepted);
         void onNativeIntent(String intent, JSONObject payload);
+        void onNativeMutation(JSONObject payload);
+        void onNativeDataRequest(String type);
+        void onNativeCustomCard(JSONObject payload);
+        void onNativeGemConversion(JSONObject payload);
+        void onNativeProfileMutation(JSONObject payload);
+        void onNativePurchase(String productId, JSONObject purchaseResult);
+        void onNativeImageTranslate(JSONObject payload);
+        void onNativeImageWordTranslate(JSONObject payload);
+        void onNativeImageWordAction(JSONObject payload);
+        void onNativeImageTranslationAction(JSONObject payload);
+        void onNativeMissionClaim(String missionId);
         void onBackRequested();
         void onForgotPassword();
         void onNativeEvent(String eventName);
@@ -78,17 +105,27 @@ public final class NativeEntryView extends FrameLayout {
     private static final int CARD_A1 = Color.rgb(82, 191, 112);
     private static final int CARD_A2 = Color.rgb(54, 185, 202);
     private static final int CARD_B1 = Color.rgb(177, 99, 255);
+    private static final int NATIVE_ENTRY_SCHEMA_VERSION = 2;
+    public static final int NATIVE_FILE_CHOOSER_REQUEST_CODE = 4104;
 
     private final NativeEntryCopy copy;
     private final Listener listener;
     private final WebView htmlSurface;
+    private final NativeBillingBridge htmlBillingBridge;
+    private ValueCallback<Uri[]> pendingFileChooserCallback;
     private boolean htmlSurfaceReady;
     private String pendingHtmlState = "intro";
     private final ArrayList<CardSummary> cards = new ArrayList<>();
+    private final ArrayList<CardSummary> drawCards = new ArrayList<>();
     private Typeface superWaterTypeface;
-    private String uiLocale = "en";
+    private String uiLocale = defaultNativeLanguage();
     private String learningLanguage = "en";
+    private String themeId = "default-dark";
     private String displayName = "";
+    private String email = "";
+    private String subscriptionPlan = "free";
+    private String subscriptionStatus = "inactive";
+    private String subscriptionEndsAt = "";
     private String userId = null;
     private int points;
     private int activeCount;
@@ -99,6 +136,7 @@ public final class NativeEntryView extends FrameLayout {
     private int purpleGems;
     private int medals;
     private int currentStreak;
+    private final ArrayList<String> streakDates = new ArrayList<>();
     private int waitingMissionCount;
     private int leaderboardPosition;
     private int streakPosition;
@@ -109,8 +147,9 @@ public final class NativeEntryView extends FrameLayout {
     private boolean mobileTutorial;
     private boolean registerFlow;
     private int onboardingStep;
-    private String selectedNativeLanguage = "en";
-    private String selectedLearningLanguage = "es";
+    private String selectedNativeLanguage = defaultNativeLanguage();
+    private String selectedLearningLanguage = defaultLearningLanguage(selectedNativeLanguage);
+    private boolean hasSelectedLearningLanguage;
     private int selectedProfilePicture;
     private boolean emailRegister;
     private boolean emailMode;
@@ -139,6 +178,9 @@ public final class NativeEntryView extends FrameLayout {
         this.copy = copy;
         this.listener = listener;
         htmlSurface = sharedWebView == null ? new WebView(context) : sharedWebView;
+        htmlBillingBridge = sharedWebView == null && context instanceof Activity
+                ? new NativeBillingBridge((Activity) context)
+                : null;
         configureHtmlSurface(sharedWebView != null);
         try {
             superWaterTypeface = Typeface.createFromAsset(getContext().getAssets(), "native_super_water.ttf");
@@ -175,8 +217,59 @@ public final class NativeEntryView extends FrameLayout {
                 renderHtmlState();
             }
         });
+        htmlSurface.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onShowFileChooser(
+                    WebView view,
+                    ValueCallback<Uri[]> filePathCallback,
+                    FileChooserParams fileChooserParams
+            ) {
+                if (!(getContext() instanceof Activity)) return false;
+                if (pendingFileChooserCallback != null) pendingFileChooserCallback.onReceiveValue(null);
+                pendingFileChooserCallback = filePathCallback;
+                try {
+                    ((Activity) getContext()).startActivityForResult(
+                            fileChooserParams.createIntent(),
+                            NATIVE_FILE_CHOOSER_REQUEST_CODE
+                    );
+                    return true;
+                } catch (RuntimeException ignored) {
+                    pendingFileChooserCallback = null;
+                    filePathCallback.onReceiveValue(null);
+                    return false;
+                }
+            }
+
+            @Override
+            public boolean onConsoleMessage(ConsoleMessage message) {
+                android.util.Log.e("FoxiesDeckNativeEntry", message.message()
+                        + " @" + message.sourceId() + ":" + message.lineNumber());
+                return true;
+            }
+        });
         htmlSurface.addJavascriptInterface(new NativeEntryHtmlBridge(), "FoxiesDeckNative");
+        if (htmlBillingBridge != null) {
+            htmlSurface.addJavascriptInterface(htmlBillingBridge, "FoxiesDeckNativeBilling");
+        }
         htmlSurface.loadUrl("file:///android_asset/native-entry.html");
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        if (pendingFileChooserCallback != null) {
+            pendingFileChooserCallback.onReceiveValue(null);
+            pendingFileChooserCallback = null;
+        }
+        if (htmlBillingBridge != null) htmlBillingBridge.close();
+        super.onDetachedFromWindow();
+    }
+
+    public boolean handleActivityResult(int requestCode, int resultCode, Intent data) {
+        if (requestCode != NATIVE_FILE_CHOOSER_REQUEST_CODE) return false;
+        ValueCallback<Uri[]> callback = pendingFileChooserCallback;
+        pendingFileChooserCallback = null;
+        if (callback != null) callback.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(resultCode, data));
+        return true;
     }
 
     private boolean useHtmlSurface() {
@@ -191,12 +284,27 @@ public final class NativeEntryView extends FrameLayout {
         htmlSurface.post(() -> htmlSurface.evaluateJavascript(script, null));
     }
 
+    private void pushHtmlContext() {
+        if (!htmlSurfaceReady) return;
+        String script = "window.__FoxiesDeckNativeEntryView&&window.__FoxiesDeckNativeEntryView.updateContext&&window.__FoxiesDeckNativeEntryView.updateContext("
+                + htmlContextJson().toString() + ");";
+        htmlSurface.post(() -> htmlSurface.evaluateJavascript(script, null));
+    }
+
     private JSONObject htmlContextJson() {
         JSONObject context = new JSONObject();
         try {
+            context.put("schemaVersion", NATIVE_ENTRY_SCHEMA_VERSION);
             context.put("uiLocale", uiLocale);
             context.put("learningLanguage", learningLanguage);
+            context.put("themeId", themeId);
             context.put("displayName", displayName);
+            context.put("email", email);
+            JSONObject subscription = new JSONObject();
+            subscription.put("plan", subscriptionPlan);
+            subscription.put("status", subscriptionStatus);
+            subscription.put("endsAt", subscriptionEndsAt);
+            context.put("subscription", subscription);
             context.put("points", points);
             context.put("activeCount", activeCount);
             context.put("workedCount", workedCount);
@@ -206,6 +314,9 @@ public final class NativeEntryView extends FrameLayout {
             context.put("purpleGems", purpleGems);
             context.put("medals", medals);
             context.put("currentStreak", currentStreak);
+            JSONArray streakDateArray = new JSONArray();
+            for (String date : streakDates) streakDateArray.put(date);
+            context.put("streakDates", streakDateArray);
             context.put("waitingMissionCount", waitingMissionCount);
             context.put("leaderboardPosition", leaderboardPosition > 0 ? leaderboardPosition : JSONObject.NULL);
             context.put("streakPosition", streakPosition > 0 ? streakPosition : JSONObject.NULL);
@@ -213,6 +324,7 @@ public final class NativeEntryView extends FrameLayout {
             context.put("rankIcon", rankIcon);
             context.put("rankLabel", rankLabel);
             context.put("authenticated", authenticated);
+            context.put("userId", userId == null ? JSONObject.NULL : userId);
             context.put("registerFlow", registerFlow);
             context.put("emailMode", emailMode);
             context.put("transitionMode", transitionMode);
@@ -220,8 +332,10 @@ public final class NativeEntryView extends FrameLayout {
             context.put("onboardingStep", onboardingStep);
             context.put("selectedNativeLanguage", selectedNativeLanguage);
             context.put("selectedLearningLanguage", selectedLearningLanguage);
+            context.put("hasSelectedLearningLanguage", hasSelectedLearningLanguage);
             context.put("selectedProfilePicture", selectedProfilePicture);
             context.put("hasOnboardingPreferences", hasOnboardingPreferences);
+            context.put("nextPath", buildNextPath());
             context.put("introFocus", introFocusIndex);
             context.put("usesSuperWater", canUseSuperWater(uiLocale));
             context.put("defaultLearningLanguage", defaultLearningLanguage(selectedNativeLanguage));
@@ -265,24 +379,234 @@ public final class NativeEntryView extends FrameLayout {
             labels.put("noAccount", copy.get(uiLocale, "auth.login.noAccount"));
             labels.put("leaderboard", copy.get(uiLocale, "leaderboard.open"));
             labels.put("rank", copy.get(uiLocale, "home.mobile.rankLabel"));
+            labels.put("points", copy.get(uiLocale, "home.mobile.pointsLabel"));
             labels.put("myCards", copy.get(uiLocale, "home.mobile.myCards"));
             labels.put("noCards", copy.get(uiLocale, "home.mobile.noActiveCardsTitle"));
+            labels.put("noCardsDescription", copy.get(uiLocale, "home.mobile.noActiveCardsDescription"));
+            labels.put("loading", copy.get(uiLocale, "common.loading"));
+            labels.put("loading", copy.get(uiLocale, "common.loading"));
+            labels.put("maybeLater", copy.get(uiLocale, "common.maybeLater"));
+            labels.put("activeCardLimitTitle", copy.get(uiLocale, "limit.activeCardLimitTitle"));
+            labels.put("activeCardLimitDescription", copy.get(uiLocale, "limit.activeCardLimitDescription"));
+            labels.put("activeCardLimitLearnButton", copy.get(uiLocale, "limit.activeCardLimitLearnButton"));
+            labels.put("learnedCardLimitTitle", copy.get(uiLocale, "limit.learnedCardLimitTitle"));
+            labels.put("learnedCardLimitDescription", copy.get(uiLocale, "limit.learnedCardLimitDescription"));
+            labels.put("learnedReviewSubscriptionTitle", copy.get(uiLocale, "limit.learnedReviewSubscriptionTitle"));
+            labels.put("learnedReviewSubscriptionDescription", copy.get(uiLocale, "limit.learnedReviewSubscriptionDescription"));
+            labels.put("upgradeButtonFirstMonthFree", copy.get(uiLocale, "limit.upgradeButtonFirstMonthFree"));
+            labels.put("removeLimits", copy.get(uiLocale, "limit.removeLimits"));
+            labels.put("limitDefaultTitle", copy.get(uiLocale, "limit.defaultTitle"));
+            labels.put("limitDefaultDescription", copy.get(uiLocale, "limit.defaultDescription"));
+            labels.put("pricingManage", copy.get(uiLocale, "pricing.ctaManage"));
+            labels.put("pricingSubscribe", copy.get(uiLocale, "pricing.ctaSubscribe"));
             labels.put("startLearning", copy.get(uiLocale, "home.mobile.startLearning"));
             labels.put("review", copy.get(uiLocale, "home.mobile.repeatLearned"));
             labels.put("addCard", copy.get(uiLocale, "home.mobile.addCard"));
             labels.put("drawCards", copy.get(uiLocale, "home.mobile.drawCards"));
-            labels.put("customCard", copy.get(uiLocale, "cards.createCustom"));
-            labels.put("groups", copy.get(uiLocale, "quiz.deckAdd.title"));
-            labels.put("active", copy.get(uiLocale, "cards.active"));
+            labels.put("customCard", copy.get(uiLocale, "createCard.mobileTitle"));
+            labels.put("groups", copy.get(uiLocale, "cards.groups.title"));
+            labels.put("groupsDescription", copy.get(uiLocale, "cards.groups.description"));
+            labels.put("groupsConfirmMessage", copy.get(uiLocale, "cards.groups.confirmMessage"));
+            labels.put("groupsConfirmCancel", copy.get(uiLocale, "cards.groups.confirmCancel"));
+            labels.put("groupsConfirmAdd", copy.get(uiLocale, "cards.groups.confirmAdd"));
+            labels.put("groupAdd", copy.get(uiLocale, "cards.groups.add"));
+            labels.put("addToDeck", copy.get(uiLocale, "cards.addToDeck"));
+            labels.put("skip", copy.get(uiLocale, "cards.skip"));
+            labels.put("swipeInstruction", copy.get(uiLocale, "cards.swipeInstruction"));
+            labels.put("term", copy.get(uiLocale, "createCard.term"));
+            labels.put("termPlaceholder", copy.get(uiLocale, "createCard.termPlaceholder"));
+            labels.put("generate", copy.get(uiLocale, "createCard.generate"));
+            labels.put("targetLanguageLabel", copy.get(uiLocale, "createCard.targetLanguage.label"));
+            labels.put("directionNativeToLearning", copy.get(uiLocale, "createCard.direction.nativeToLearning"));
+            labels.put("directionLearningToNative", copy.get(uiLocale, "createCard.direction.learningToNative"));
+            labels.put("back", copy.get(uiLocale, "common.back"));
+            labels.put("close", copy.get(uiLocale, "common.close"));
+            labels.put("add", copy.get(uiLocale, "createCard.add"));
+            labels.put("generating", copy.get(uiLocale, "createCard.generating"));
+            labels.put("alreadyInDeck", copy.get(uiLocale, "cards.groups.inDeck"));
+            labels.put("claim", copy.get(uiLocale, "missions.claim"));
+            labels.put("remove", copy.get(uiLocale, "common.delete"));
+            labels.put("active", copy.get(uiLocale, "home.mobile.activeCards"));
             labels.put("missions", copy.get(uiLocale, "home.mobile.missions"));
+            labels.put("missionClaimed", copy.get(uiLocale, "missions.claimed"));
+            labels.put("missionLocked", copy.get(uiLocale, "missions.locked"));
+            labels.put("missionProgressLabel", copy.get(uiLocale, "missions.progressLabel"));
+            labels.put("missionRewardChest", copy.get(uiLocale, "missions.reward.chest"));
+            labels.put("missionRewardPoints", copy.get(uiLocale, "missions.reward.points"));
+            labels.put("missionTypeAddCards", copy.get(uiLocale, "missions.type.addCards"));
+            labels.put("missionTypeLearnCards", copy.get(uiLocale, "missions.type.learnCards"));
+            labels.put("missionTypeGameLevel", copy.get(uiLocale, "missions.type.gameLevel"));
+            labels.put("missionTypeAiPractice", copy.get(uiLocale, "missions.type.aiPractice"));
+            labels.put("missionUnknownCharacter", copy.get(uiLocale, "missions.unknownCharacter"));
             labels.put("dayStreak", copy.get(uiLocale, "dayStreak.title"));
+            labels.put("dayStreakDailySeries", copy.get(uiLocale, "dayStreak.dailySeries"));
+            labels.put("dayStreakLongest", copy.get(uiLocale, "dayStreak.longestSeries"));
+            labels.put("dayStreakThisWeek", copy.get(uiLocale, "dayStreak.thisWeek"));
+            labels.put("dayStreakCalendar", copy.get(uiLocale, "dayStreak.calendar"));
+            labels.put("dayStreakComeBack", copy.get(uiLocale, "dayStreak.comeBack"));
+            labels.put("dayStreakWeekView", copy.get(uiLocale, "dayStreak.weekView"));
+            labels.put("dayStreakLoggedIn", copy.get(uiLocale, "dayStreak.loggedIn"));
+            labels.put("dayStreakNotLoggedIn", copy.get(uiLocale, "dayStreak.notLoggedIn"));
+            labels.put("dayStreakLoading", copy.get(uiLocale, "dayStreak.loading"));
+            labels.put("themeTitle", copy.get(uiLocale, "theme.title"));
+            labels.put("themeUpgradeTitle", copy.get(uiLocale, "theme.upgradeTitle"));
+            labels.put("themeUpgradeDescription", copy.get(uiLocale, "theme.upgradeDescription"));
+            labels.put("themeUpgradeCta", copy.get(uiLocale, "theme.upgradeCta"));
+            labels.put("accountTitle", copy.get(uiLocale, "page.account.title"));
+            labels.put("accountSubscription", copy.get(uiLocale, "account.subscription.title"));
+            labels.put("accountSubscriptionDetails", copy.get(uiLocale, "account.subscription.viewDetails"));
+            labels.put("purchaseLoading", copy.get(uiLocale, "common.loading"));
+            labels.put("purchaseError", copy.get(uiLocale, "account.subscription.error"));
+            labels.put("pricingTitle", copy.get(uiLocale, "pricing.title"));
+            labels.put("pricingBasic", copy.get(uiLocale, "pricing.basic"));
+            labels.put("pricingPro", copy.get(uiLocale, "pricing.pro"));
+            labels.put("pricingFree", copy.get(uiLocale, "pricing.free"));
+            labels.put("pricingMonthly", copy.get(uiLocale, "pricing.billingMonthly"));
+            labels.put("pricingYearly", copy.get(uiLocale, "pricing.billingYearly"));
+            labels.put("pricingPriceWithPeriod", copy.get(uiLocale, "pricing.ctaPriceWithPeriod"));
+            labels.put("pricingFirstMonthFree", copy.get(uiLocale, "pricing.ctaStartFirstMonthFreeTrial"));
+            labels.put("pricingTrialAfter", copy.get(uiLocale, "pricing.ctaTrialAfter"));
+            labels.put("pricingCurrentAndManage", copy.get(uiLocale, "pricing.ctaCurrentAndManage"));
+        labels.put("imageTranslateTitle", copy.get(uiLocale, "imageTranslate.title"));
+        labels.put("imageTranslateDescription", copy.get(uiLocale, "imageTranslate.description"));
+        labels.put("imageTranslateScanLanguageTitle", copy.get(uiLocale, "imageTranslate.scanLanguageTitle"));
+        labels.put("imageTranslateModeLabel", copy.get(uiLocale, "imageTranslate.modeLabel"));
+        labels.put("imageTranslateAddImage", copy.get(uiLocale, "imageTranslate.addImage"));
+        labels.put("imageTranslateImageMode", copy.get(uiLocale, "imageTranslate.imageMode"));
+        labels.put("imageTranslateTextMode", copy.get(uiLocale, "imageTranslate.textMode"));
+        labels.put("imageTranslateCamera", copy.get(uiLocale, "imageTranslate.camera"));
+        labels.put("imageTranslateGallery", copy.get(uiLocale, "imageTranslate.gallery"));
+        labels.put("imageTranslateLoadingImage", copy.get(uiLocale, "imageTranslate.loadingImage"));
+        labels.put("imageTranslateUploadedImages", copy.get(uiLocale, "imageTranslate.uploadedImages"));
+        labels.put("imageTranslateRemoveImage", copy.get(uiLocale, "imageTranslate.removeImage"));
+        labels.put("imageTranslateTextPlaceholder", copy.get(uiLocale, "imageTranslate.textPlaceholder"));
+        labels.put("imageTranslateGenerating", copy.get(uiLocale, "imageTranslate.generating"));
+        labels.put("imageTranslateGenerate", copy.get(uiLocale, "imageTranslate.generate"));
+        labels.put("imageTranslateUpgradeToPro", copy.get(uiLocale, "imageTranslate.upgradeToPro"));
+            labels.put("imageTranslateNoImages", copy.get(uiLocale, "imageTranslate.noImages"));
+            labels.put("imageTranslateNewText", copy.get(uiLocale, "imageTranslate.newText"));
+             labels.put("imageTranslateAnswerQuestions", copy.get(uiLocale, "imageTranslate.answerQuestions"));
+             labels.put("imageTranslateCropTitle", copy.get(uiLocale, "imageTranslate.cropTitle"));
+             labels.put("imageTranslateCropConfirm", copy.get(uiLocale, "imageTranslate.cropConfirm"));
+             labels.put("imageTranslateSourceText", copy.get(uiLocale, "imageTranslate.sourceText"));
+            labels.put("imageTranslateTranslatedText", copy.get(uiLocale, "imageTranslate.translatedText"));
+            labels.put("imageTranslateMyTranslations", copy.get(uiLocale, "imageTranslate.myTranslations"));
+            labels.put("imageTranslateTranslationCount", copy.get(uiLocale, "imageTranslate.translationCount"));
+            labels.put("imageTranslateTranslationDetails", copy.get(uiLocale, "imageTranslate.translationDetails"));
+            labels.put("imageTranslateNoTranslations", copy.get(uiLocale, "imageTranslate.noTranslations"));
+            labels.put("imageTranslateDeleteTranslation", copy.get(uiLocale, "imageTranslate.deleteTranslation"));
+            labels.put("imageTranslateDeleteTranslationConfirm", copy.get(uiLocale, "imageTranslate.deleteTranslationConfirm"));
+            labels.put("imageTranslateCancel", copy.get(uiLocale, "imageTranslate.cancel"));
+            labels.put("imageTranslateDelete", copy.get(uiLocale, "imageTranslate.delete"));
+            labels.put("imageTranslateLoadingTranslations", copy.get(uiLocale, "imageTranslate.loadingTranslations"));
+            labels.put("imageTranslateCopySourceText", copy.get(uiLocale, "imageTranslate.copySourceText"));
+            labels.put("imageTranslateCopyTranslation", copy.get(uiLocale, "imageTranslate.copyTranslation"));
+            labels.put("imageTranslateAdded", copy.get(uiLocale, "imageTranslate.added"));
+            labels.put("imageTranslateAdd", copy.get(uiLocale, "imageTranslate.add"));
+            labels.put("imageTranslateAdding", copy.get(uiLocale, "imageTranslate.adding"));
+            labels.put("imageTranslateWordDetails", copy.get(uiLocale, "imageTranslate.wordDetails"));
+            labels.put("imageTranslateContext", copy.get(uiLocale, "imageTranslate.context"));
+            labels.put("imageTranslateParagraph", copy.get(uiLocale, "imageTranslate.paragraph"));
+            labels.put("imageTranslateQuestion", copy.get(uiLocale, "imageTranslate.question"));
+            labels.put("imageTranslateTranslatingWord", copy.get(uiLocale, "imageTranslate.translatingWord"));
+            labels.put("imageTranslateCloseWordDetails", copy.get(uiLocale, "imageTranslate.closeWordDetails"));
+            labels.put("imageTranslateError", copy.get(uiLocale, "imageTranslate.error.upstream_error"));
+            labels.put("imageTranslateErrorImageLimit", copy.get(uiLocale, "imageTranslate.error.imageLimit"));
+            labels.put("imageTranslateErrorInvalidImage", copy.get(uiLocale, "imageTranslate.error.invalidImage"));
+            labels.put("imageTranslateErrorNoImages", copy.get(uiLocale, "imageTranslate.error.noImages"));
+            labels.put("imageTranslateErrorNoText", copy.get(uiLocale, "imageTranslate.error.noText"));
+            labels.put("imageTranslateErrorNoTextDetected", copy.get(uiLocale, "imageTranslate.error.no_text_detected"));
+            labels.put("imageTranslateErrorAuthRequired", copy.get(uiLocale, "imageTranslate.error.auth_required"));
+            labels.put("imageTranslateErrorNotConfigured", copy.get(uiLocale, "imageTranslate.error.not_configured"));
+            labels.put("imageTranslateErrorInvalidRequest", copy.get(uiLocale, "imageTranslate.error.invalid_request"));
+            labels.put("imageTranslateErrorUsageUnavailable", copy.get(uiLocale, "imageTranslate.error.usage_unavailable"));
+            labels.put("imageTranslateErrorAiDailyLimit", copy.get(uiLocale, "imageTranslate.error.ai_daily_limit"));
+            labels.put("imageTranslateErrorAiMonthlyLimit", copy.get(uiLocale, "imageTranslate.error.ai_monthly_limit"));
+            labels.put("imageTranslateErrorUnknown", copy.get(uiLocale, "imageTranslate.error.unknown"));
+            labels.put("imageTranslateErrorWordTranslationFailed", copy.get(uiLocale, "imageTranslate.error.wordTranslationFailed"));
+            labels.put("accountProfile", copy.get(uiLocale, "page.profile.title"));
+            labels.put("accountSettings", copy.get(uiLocale, "page.account.title"));
+            labels.put("logout", copy.get(uiLocale, "auth.logout"));
+            labels.put("subscriptionFree", "FREE");
+            labels.put("subscriptionBasic", "BASIC");
+            labels.put("subscriptionPro", "PRO");
             labels.put("medals", copy.get(uiLocale, "medals.name"));
+            labels.put("medalDetailsTitle", copy.get(uiLocale, "medals.detailsTitle"));
+            labels.put("medalDescription", copy.get(uiLocale, "medals.description"));
+            labels.put("leaderboardOpen", copy.get(uiLocale, "leaderboard.open"));
+            labels.put("leaderboardPosition", copy.get(uiLocale, "leaderboard.scope"));
+            labels.put("leaderboardPrivate", copy.get(uiLocale, "leaderboard.lockedDescription"));
+            labels.put("gemDetailsTitle", copy.get(uiLocale, "gems.detailsTitle"));
+            labels.put("gemBlueName", copy.get(uiLocale, "gems.blueName"));
+            labels.put("gemGreenName", copy.get(uiLocale, "gems.greenName"));
+            labels.put("gemPurpleName", copy.get(uiLocale, "gems.purpleName"));
+            labels.put("gemBlueDescription", copy.get(uiLocale, "gems.blueDescription"));
+            labels.put("gemGreenDescription", copy.get(uiLocale, "gems.greenDescription"));
+            labels.put("gemPurpleDescription", copy.get(uiLocale, "gems.purpleDescription"));
+            labels.put("gemConvert", copy.get(uiLocale, "gems.convert"));
+            labels.put("gemRemoveCard", copy.get(uiLocale, "gems.removeCard"));
+            labels.put("gemMarkLearned", copy.get(uiLocale, "gems.markLearned"));
+            labels.put("gemConfirmRemove", copy.get(uiLocale, "gems.confirmRemove"));
+            labels.put("gemConfirmLearned", copy.get(uiLocale, "gems.confirmLearned"));
+            labels.put("gemConfirm", copy.get(uiLocale, "gems.confirm"));
+            labels.put("gemCancel", copy.get(uiLocale, "gems.cancel"));
             labels.put("leaderboardStreaks", copy.get(uiLocale, "leaderboard.streaks"));
+            labels.put("cardsCenterTitle", copy.get(uiLocale, "cards.centerTitle"));
+            labels.put("cardsAll", copy.get(uiLocale, "cards.all"));
+            labels.put("cardsToLearn", copy.get(uiLocale, "cards.toLearn"));
+            labels.put("cardsLearned", copy.get(uiLocale, "cards.learned"));
+            labels.put("cardsReview", copy.get(uiLocale, "cards.review"));
+            labels.put("grammarDetails", copy.get(uiLocale, "cards.grammarDetails"));
+            labels.put("grammarUnavailable", copy.get(uiLocale, "cards.grammarUnavailable"));
+            labels.put("ask", copy.get(uiLocale, "cards.ask"));
+            labels.put("tapToContinue", copy.get(uiLocale, "cards.tapToContinue"));
+            labels.put("reviewToLearnIntro", copy.get(uiLocale, "cards.reviewToLearnIntro"));
+            labels.put("reviewLearnedIntro", copy.get(uiLocale, "cards.reviewLearnedIntro"));
+            labels.put("previousCard", copy.get(uiLocale, "cards.previousCard"));
+            labels.put("nextCard", copy.get(uiLocale, "cards.nextCard"));
+            labels.put("emptyLanguageActionsTitle", copy.get(uiLocale, "home.mobile.emptyLanguageActions.title"));
+            labels.put("noWordsInLanguage", copy.get(uiLocale, "home.mobile.noWordsInLanguage"));
+            labels.put("noLearnedCards", copy.get(uiLocale, "home.mobile.noLearnedWordsInLanguage"));
+            labels.put("noLearnedCardsTitle", copy.get(uiLocale, "home.mobile.noLearnedCardsTitle"));
+            labels.put("noLearnedCardsDescription", copy.get(uiLocale, "home.mobile.noLearnedWordsInLanguageDescription"));
+            labels.put("randomCardChoice", copy.get(uiLocale, "tutorial.cardModes.random.title"));
+            labels.put("customCardChoice", copy.get(uiLocale, "tutorial.cardModes.custom.title"));
+            labels.put("groupCardChoice", copy.get(uiLocale, "tutorial.cardModes.groups.title"));
+            labels.put("tutorialWelcome", copy.get(uiLocale, "tutorial.welcome"));
+            labels.put("tutorialWelcomeAddCards", copy.get(uiLocale, "tutorial.welcomeAddCards"));
+            labels.put("tutorialCardModesTitle", copy.get(uiLocale, "tutorial.cardModes.title"));
+            labels.put("tutorialRandomDescription", copy.get(uiLocale, "tutorial.cardModes.random.description"));
+            labels.put("tutorialCustomDescription", copy.get(uiLocale, "tutorial.cardModes.custom.description"));
+            labels.put("tutorialGroupsDescription", copy.get(uiLocale, "tutorial.cardModes.groups.description"));
+            labels.put("tutorialCardsAction", copy.get(uiLocale, "tutorial.landingCardsAction"));
+            labels.put("tutorialCardsMessage", copy.get(uiLocale, "tutorial.landingCardsMessage"));
+            labels.put("tutorialMessageButton", copy.get(uiLocale, "tutorial.collectionMessageButton"));
+            labels.put("tutorialCardCollectionPrompt", copy.get(uiLocale, "tutorial.cardCollectionPrompt"));
+            labels.put("tutorialStartLearningAction", copy.get(uiLocale, "tutorial.landingStartLearningAction"));
+            labels.put("tutorialNext", copy.get(uiLocale, "tutorial.next"));
+            labels.put("tutorialAddCards", copy.get(uiLocale, "tutorial.addCards"));
+            labels.put("tutorialSkip", copy.get(uiLocale, "tutorial.skip"));
+            labels.put("tutorialUnderstood", copy.get(uiLocale, "tutorial.understood"));
+            labels.put("navGames", copy.get(uiLocale, "nav.gamesShort"));
+            labels.put("navPractice", copy.get(uiLocale, "nav.aiPracticeShort"));
+            labels.put("navHome", copy.get(uiLocale, "nav.home"));
+            labels.put("navAsk", copy.get(uiLocale, "nav.askShort"));
+            labels.put("navPremium", copy.get(uiLocale, "nav.pricing"));
+            labels.put("navPremiumFree", "FREE");
             labels.put("activeCards", copy.get(uiLocale, "home.mobile.activeCards"));
             labels.put("workedCards", copy.get(uiLocale, "home.mobile.workedCards"));
             labels.put("learnedCards", copy.get(uiLocale, "home.mobile.learnedCards"));
             labels.put("points", copy.get(uiLocale, "home.mobile.pointsLabel"));
+            labels.put("rankInfoTitle", copy.get(uiLocale, "home.mobile.rankInfoTitle"));
+            labels.put("rankInfoProgress", copy.get(uiLocale, "home.mobile.rankInfoProgress"));
+            labels.put("rankInfoNextRank", copy.get(uiLocale, "home.mobile.rankInfoNextRank"));
+            labels.put("rankInfoRemaining", copy.get(uiLocale, "home.mobile.rankInfoRemaining"));
+            labels.put("rankInfoMaxRank", copy.get(uiLocale, "home.mobile.rankInfoMaxRank"));
             labels.put("cardLanguage", copy.get(uiLocale, "home.mobile.cardLanguage"));
+            labels.put("languageMatchTitle", copy.get(uiLocale, "locale.languageMatchTitle"));
+            labels.put("languageMatchDescription", copy.get(uiLocale, "locale.languageMatchDescription"));
+            labels.put("languageMatchSwap", copy.get(uiLocale, "locale.languageMatchSwap"));
+            labels.put("languageMatchCancel", copy.get(uiLocale, "locale.languageMatchCancel"));
             labels.put("noCards", copy.get(uiLocale, "home.mobile.noActiveCardsTitle"));
             labels.put("leaderboardBadge", copy.get(uiLocale, "home.mobile.leaderboardBadge"));
             labels.put("rankBaslangic", copy.get(uiLocale, "rank.baslangic"));
@@ -352,15 +676,12 @@ public final class NativeEntryView extends FrameLayout {
 
             JSONArray cardArray = new JSONArray();
             for (CardSummary card : cards) {
-                JSONObject serialized = new JSONObject();
-                serialized.put("id", card.id);
-                serialized.put("term", card.term);
-                serialized.put("translation", card.translation);
-                serialized.put("tier", card.tier);
-                serialized.put("status", card.status);
-                cardArray.put(serialized);
+                cardArray.put(serializeCard(card));
             }
             context.put("cards", cardArray);
+            JSONArray drawCardArray = new JSONArray();
+            for (CardSummary card : drawCards) drawCardArray.put(serializeCard(card));
+            context.put("drawCards", drawCardArray);
         } catch (Exception ignored) {
             // The optional first-frame surface can fall back to its safe defaults.
         }
@@ -371,10 +692,19 @@ public final class NativeEntryView extends FrameLayout {
         if (serialized == null || serialized.length() > 120_000) return;
         try {
             JSONObject snapshot = new JSONObject(serialized);
+            int schemaVersion = snapshot.optInt("schemaVersion", 0);
+            if (schemaVersion > NATIVE_ENTRY_SCHEMA_VERSION) return;
             authenticated = snapshot.optBoolean("authenticated", false);
             mobileTutorial = snapshot.optBoolean("mobileTutorial", false);
             userId = snapshot.optString("userId", null);
             displayName = snapshot.optString("displayName", "");
+            email = snapshot.optString("email", "");
+            JSONObject subscription = snapshot.optJSONObject("subscription");
+            if (subscription != null) {
+                subscriptionPlan = subscription.optString("plan", "free");
+                subscriptionStatus = subscription.optString("status", "inactive");
+                subscriptionEndsAt = subscription.optString("endsAt", "");
+            }
             points = Math.max(0, snapshot.optInt("points", 0));
             activeCount = Math.max(0, snapshot.optInt("activeCount", 0));
             workedCount = Math.max(0, snapshot.optInt("workedCount", 0));
@@ -384,10 +714,26 @@ public final class NativeEntryView extends FrameLayout {
             purpleGems = Math.max(0, snapshot.optInt("purpleGems", 0));
             medals = Math.max(0, snapshot.optInt("medals", 0));
             currentStreak = Math.max(0, snapshot.optInt("currentStreak", 0));
-            waitingMissionCount = Math.max(0, snapshot.optInt("waitingMissionCount", 0));
-            leaderboardPosition = Math.max(0, snapshot.optInt("leaderboardPosition", 0));
-            streakPosition = Math.max(0, snapshot.optInt("streakPosition", 0));
-            leaderboardLoading = snapshot.optBoolean("leaderboardLoading", false);
+            streakDates.clear();
+            JSONArray serializedStreakDates = snapshot.optJSONArray("streakDates");
+            if (serializedStreakDates != null) {
+                for (int index = 0; index < serializedStreakDates.length() && index < 400; index++) {
+                    String date = serializedStreakDates.optString(index, "");
+                    if (date.matches("\\d{4}-\\d{2}-\\d{2}")) streakDates.add(date);
+                }
+            }
+            if (snapshot.has("waitingMissionCount")) {
+                waitingMissionCount = Math.max(0, snapshot.optInt("waitingMissionCount", 0));
+            }
+            if (snapshot.has("leaderboardPosition")) {
+                leaderboardPosition = Math.max(0, snapshot.optInt("leaderboardPosition", 0));
+            }
+            if (snapshot.has("streakPosition")) {
+                streakPosition = Math.max(0, snapshot.optInt("streakPosition", 0));
+            }
+            if (snapshot.has("leaderboardLoading")) {
+                leaderboardLoading = snapshot.optBoolean("leaderboardLoading", false);
+            }
             rankIcon = snapshot.optString("rankIcon", "trophy");
             rankLabel = snapshot.optString("rankLabel", "baslangic");
             JSONObject rank = snapshot.optJSONObject("rank");
@@ -397,25 +743,17 @@ public final class NativeEntryView extends FrameLayout {
             }
             uiLocale = normalizeLocale(snapshot.optString("uiLocale", uiLocale));
             learningLanguage = normalizeLanguage(snapshot.optString("learningLanguage", learningLanguage));
+            themeId = snapshot.optString("themeId", themeId);
+            selectedProfilePicture = Math.max(0, Math.min(18, snapshot.optInt("profilePictureIndex", selectedProfilePicture)));
             JSONArray serializedCards = snapshot.optJSONArray("cards");
             cards.clear();
-            if (serializedCards != null) {
-                for (int index = 0; index < Math.min(serializedCards.length(), 100); index++) {
-                    JSONObject card = serializedCards.optJSONObject(index);
-                    if (card == null) continue;
-                    cards.add(new CardSummary(
-                            card.optString("id", ""),
-                            card.optString("term", ""),
-                            card.optString("translation", ""),
-                            card.optString("tier", "A1"),
-                            card.optString("status", "active")
-                    ));
-                }
-            }
+            readCardSummaries(serializedCards, cards, 100);
+            drawCards.clear();
+            readCardSummaries(snapshot.optJSONArray("drawCards"), drawCards, 100);
         } catch (Exception ignored) {
             // Local UI cache is optional; the WebView remains authoritative.
         }
-        renderHtmlState();
+        pushHtmlContext();
     }
 
     public boolean isAuthenticated() {
@@ -432,6 +770,218 @@ public final class NativeEntryView extends FrameLayout {
 
     public boolean hasOnboardingPreferences() {
         return hasOnboardingPreferences;
+    }
+
+    public boolean handleLocalIntent(String intent, JSONObject payload) {
+        if (!htmlSurfaceReady || intent == null) return false;
+        if (!isLocalLandingIntent(intent)) return false;
+        if (!authenticated && requiresAuthenticatedLandingAction(intent)) return false;
+
+        String serializedPayload = payload == null ? "null" : payload.toString();
+        htmlSurface.post(() -> htmlSurface.evaluateJavascript(
+                "window.__FoxiesDeckNativeEntryView&&window.__FoxiesDeckNativeEntryView.handleIntent("
+                        + JSONObject.quote(intent) + "," + serializedPayload + ");",
+                null
+        ));
+        if ("openCardGroups".equals(intent)) listener.onNativeDataRequest("groups");
+        if ("openMissions".equals(intent)) listener.onNativeDataRequest("missions");
+        return true;
+    }
+
+    public void handleAndroidBack(BackCallback callback) {
+        if (!htmlSurfaceReady) {
+            callback.onResult(false);
+            return;
+        }
+        htmlSurface.post(() -> {
+            try {
+                htmlSurface.evaluateJavascript(
+                        "(function(){try{return window.__foxiesDeckHandleAndroidBack ? window.__foxiesDeckHandleAndroidBack() : false;}catch(_){return false;}})()",
+                        rawResult -> post(() -> callback.onResult("true".equals(rawResult)))
+                );
+            } catch (RuntimeException ignored) {
+                post(() -> callback.onResult(false));
+            }
+        });
+    }
+
+    public String getLearningLanguage() {
+        return learningLanguage;
+    }
+
+    public String getSelectedNativeLanguage() {
+        return selectedNativeLanguage;
+    }
+
+    public String getSelectedLearningLanguage() {
+        return selectedLearningLanguage;
+    }
+
+    public int getSelectedProfilePicture() {
+        return selectedProfilePicture;
+    }
+
+    public void applyNativeData(String type, JSONObject data) {
+        if (!htmlSurfaceReady || type == null || data == null) return;
+        htmlSurface.post(() -> htmlSurface.evaluateJavascript(
+                "window.__FoxiesDeckNativeEntryView&&window.__FoxiesDeckNativeEntryView.setData("
+                        + JSONObject.quote(type) + "," + data.toString() + ");",
+                null
+        ));
+    }
+
+    private boolean isLocalLandingIntent(String intent) {
+        return "openCardCenter".equals(intent)
+                || "openCardPodium".equals(intent)
+                || "openRandomCards".equals(intent)
+                || "openCustomCards".equals(intent)
+                || "openCardGroups".equals(intent)
+                || "openImageTranslate".equals(intent);
+    }
+
+    private boolean requiresAuthenticatedLandingAction(String intent) {
+        return "openCardCenter".equals(intent)
+                || "openCardPodium".equals(intent)
+                || "openRandomCards".equals(intent)
+                || "openCustomCards".equals(intent)
+                || "openCardGroups".equals(intent)
+                || "openImageTranslate".equals(intent);
+    }
+
+    public String getContextSnapshot() {
+        return htmlContextJson().toString();
+    }
+
+    /**
+     * Return transient local landing state before the authoritative WebView
+     * landing is revealed. The HTML surface owns scroll position and open
+     * sheet state, so asking it directly avoids a second state model in Java.
+     */
+    public void getHandoffState(HandoffStateCallback callback) {
+        if (callback == null) return;
+        if (!htmlSurfaceReady) {
+            post(() -> callback.onState(null));
+            return;
+        }
+
+        htmlSurface.post(() -> {
+            try {
+                htmlSurface.evaluateJavascript(
+                        "(function(){try{return JSON.stringify(window.__FoxiesDeckNativeEntryView&&window.__FoxiesDeckNativeEntryView.getHandoffState ? window.__FoxiesDeckNativeEntryView.getHandoffState() : null);}catch(_){return 'null';}})()",
+                        raw -> {
+                            JSONObject state = null;
+                            try {
+                                Object parsed = new JSONTokener(raw == null ? "null" : raw).nextValue();
+                                if (parsed instanceof String) parsed = new JSONTokener((String) parsed).nextValue();
+                                if (parsed instanceof JSONObject) state = (JSONObject) parsed;
+                            } catch (Exception ignored) {
+                                // Handoff state is optional; the landing can
+                                // still be revealed without a transient state.
+                            }
+                            JSONObject finalState = state;
+                            post(() -> callback.onState(finalState));
+                        }
+                );
+            } catch (RuntimeException ignored) {
+                post(() -> callback.onState(null));
+            }
+        });
+    }
+
+    public void applyOptimisticMutation(JSONObject mutation) {
+        if (mutation == null) return;
+        String operation = mutation.optString("operation", "");
+        if ("add_card".equals(operation)) {
+            addOptimisticCard(mutation.optJSONObject("card"));
+        } else if ("add_cards".equals(operation)) {
+            JSONArray optimisticCards = mutation.optJSONArray("cards");
+            if (optimisticCards != null) {
+                for (int index = 0; index < optimisticCards.length(); index++) {
+                    addOptimisticCard(optimisticCards.optJSONObject(index));
+                }
+            }
+        } else if ("remove_card".equals(operation)) {
+            String sourceKey = mutation.optString("sourceKey", "");
+            cards.removeIf(card -> sourceKey.equals(card.id) || sourceKey.equals(card.sourceKey));
+        }
+        recomputeCounts();
+        pushHtmlContext();
+    }
+
+    private void addOptimisticCard(JSONObject serialized) {
+        if (serialized == null) return;
+        String id = serialized.optString("id", serialized.optString("sourceKey", ""));
+        String sourceKey = serialized.optString("sourceKey", id);
+        if (id.isEmpty() || cards.stream().anyMatch(card -> id.equals(card.id) || sourceKey.equals(card.sourceKey))) return;
+        cards.add(new CardSummary(
+                id,
+                sourceKey,
+                serialized.optString("term", ""),
+                serialized.optString("translation", ""),
+                serialized.optString("pronunciation", ""),
+                serialized.optString("example", ""),
+                serialized.optString("definition", ""),
+                serialized.optString("language", learningLanguage),
+                serialized.optString("tier", "A1"),
+                "active",
+                0
+        ));
+        drawCards.removeIf(card -> id.equals(card.id) || sourceKey.equals(card.sourceKey));
+    }
+
+    private void recomputeCounts() {
+        activeCount = 0;
+        workedCount = 0;
+        learnedCount = 0;
+        for (CardSummary card : cards) {
+            if (!learningLanguage.equals(card.language)) continue;
+            if ("learned".equals(card.status)) learnedCount++;
+            else {
+                activeCount++;
+                if (card.correctCount > 0) workedCount++;
+            }
+        }
+    }
+
+    private void readCardSummaries(JSONArray values, ArrayList<CardSummary> target, int limit) {
+        if (values == null) return;
+        for (int index = 0; index < Math.min(values.length(), limit); index++) {
+            JSONObject card = values.optJSONObject(index);
+            if (card == null) continue;
+            target.add(new CardSummary(
+                    card.optString("id", ""),
+                    card.optString("sourceKey", card.optString("id", "")),
+                    card.optString("term", ""),
+                    card.optString("translation", ""),
+                    card.optString("pronunciation", ""),
+                    card.optString("example", ""),
+                    card.optString("definition", ""),
+                    card.optString("language", learningLanguage),
+                    card.optString("tier", "A1"),
+                    card.optString("status", "active"),
+                    Math.max(0, card.optInt("correctCount", 0))
+            ));
+        }
+    }
+
+    private JSONObject serializeCard(CardSummary card) {
+        JSONObject serialized = new JSONObject();
+        try {
+            serialized.put("id", card.id);
+            serialized.put("sourceKey", card.sourceKey);
+            serialized.put("term", card.term);
+            serialized.put("translation", card.translation);
+            serialized.put("pronunciation", card.pronunciation);
+            serialized.put("example", card.example);
+            serialized.put("definition", card.definition);
+            serialized.put("language", card.language);
+            serialized.put("tier", card.tier);
+            serialized.put("status", card.status);
+            serialized.put("correctCount", card.correctCount);
+        } catch (Exception ignored) {
+            // The summary contains only primitive values.
+        }
+        return serialized;
     }
 
     public void setOnboardingStep(int step) {
@@ -475,6 +1025,10 @@ public final class NativeEntryView extends FrameLayout {
         hasOnboardingPreferences = true;
         selectedNativeLanguage = normalizeLanguage(nativeLanguage);
         selectedLearningLanguage = normalizeLanguage(learningLanguage);
+        if (selectedLearningLanguage.equals(selectedNativeLanguage)) {
+            selectedLearningLanguage = defaultLearningLanguage(selectedNativeLanguage);
+        }
+        hasSelectedLearningLanguage = true;
         selectedProfilePicture = Math.max(0, Math.min(18, profilePictureIndex));
         uiLocale = normalizeLocale(selectedNativeLanguage);
     }
@@ -613,7 +1167,9 @@ public final class NativeEntryView extends FrameLayout {
             if (onboardingStep < 2) {
                 if (onboardingStep == 0) {
                     uiLocale = selectedNativeLanguage;
-                    if (selectedLearningLanguage.equals(selectedNativeLanguage)) selectedLearningLanguage = defaultLearningLanguage(uiLocale);
+                    if (!hasSelectedLearningLanguage || selectedLearningLanguage.equals(selectedNativeLanguage)) {
+                        selectedLearningLanguage = defaultLearningLanguage(uiLocale);
+                    }
                 }
                 onboardingStep += 1;
                 showOnboarding();
@@ -909,8 +1465,15 @@ public final class NativeEntryView extends FrameLayout {
             item.setScaleX(selected ? 1.03f : 1f);
             item.setScaleY(selected ? 1.03f : 1f);
             item.setOnClickListener(view -> {
-                if (nativeStep) selectedNativeLanguage = code;
-                else if (!code.equals(selectedNativeLanguage)) selectedLearningLanguage = code;
+                if (nativeStep) {
+                    selectedNativeLanguage = code;
+                    if (!hasSelectedLearningLanguage || selectedLearningLanguage.equals(code)) {
+                        selectedLearningLanguage = defaultLearningLanguage(code);
+                    }
+                } else if (!code.equals(selectedNativeLanguage)) {
+                    selectedLearningLanguage = code;
+                    hasSelectedLearningLanguage = true;
+                }
                 showOnboarding();
             });
             GridLayout.LayoutParams params = new GridLayout.LayoutParams();
@@ -1299,9 +1862,15 @@ public final class NativeEntryView extends FrameLayout {
     }
 
     private String buildNextPath() {
+        // Existing users must return to the native landing surface after
+        // authentication. Only the registration flow needs the web tutorial
+        // handoff with onboarding parameters.
+        if (!emailRegister) {
+            return "/native-launch";
+        }
         String path = "/?mobileTutorial=1";
         if (!hasOnboardingPreferences || selectedLearningLanguage == null || selectedNativeLanguage == null) {
-            return path;
+            return "/native-launch";
         }
         return path
                 + "&onboardingUi=" + android.net.Uri.encode(selectedNativeLanguage)
@@ -1317,6 +1886,24 @@ public final class NativeEntryView extends FrameLayout {
 
     private String defaultLearningLanguage(String nativeLanguage) {
         return "en".equals(nativeLanguage) ? "es" : "en";
+    }
+
+    private String defaultNativeLanguage() {
+        String language = Locale.getDefault().getLanguage();
+        if ("de".equalsIgnoreCase(language)) return "de";
+        if ("es".equalsIgnoreCase(language)) return "es";
+        if ("fr".equalsIgnoreCase(language)) return "fr";
+        if ("it".equalsIgnoreCase(language)) return "it";
+        if ("pt".equalsIgnoreCase(language)) return "pt";
+        if ("nl".equalsIgnoreCase(language)) return "nl";
+        if ("pl".equalsIgnoreCase(language)) return "pl";
+        if ("tr".equalsIgnoreCase(language)) return "tr";
+        if ("ru".equalsIgnoreCase(language)) return "ru";
+        if ("ar".equalsIgnoreCase(language)) return "ar";
+        if ("ja".equalsIgnoreCase(language)) return "ja";
+        if ("ko".equalsIgnoreCase(language)) return "ko";
+        if ("zh".equalsIgnoreCase(language)) return "zh-CN";
+        return "en";
     }
 
     private boolean canUseSuperWater(String locale) {
@@ -1387,6 +1974,131 @@ public final class NativeEntryView extends FrameLayout {
         }
 
         @JavascriptInterface
+        public void onNativeMutation(String serializedPayload) {
+            post(() -> {
+                JSONObject payload = null;
+                if (serializedPayload != null && serializedPayload.length() <= 16_000) {
+                    try { payload = new JSONObject(serializedPayload); } catch (Exception ignored) { }
+                }
+                listener.onNativeMutation(payload);
+            });
+        }
+
+        @JavascriptInterface
+        public void onNativeDataRequest(String type) {
+            // The native landing requests the three leaderboard variants with a
+            // namespaced key. Keep this explicitly allowlisted rather than
+            // accepting arbitrary text from the local HTML bridge.
+            if (type == null || !type.matches("(?:groups|missions|leaderboard:(?:points|streaks|medals))")) return;
+            post(() -> listener.onNativeDataRequest(type));
+        }
+
+        @JavascriptInterface
+        public void onNativeCustomCard(String serializedPayload) {
+            post(() -> {
+                JSONObject payload = null;
+                if (serializedPayload != null && serializedPayload.length() <= 16_000) {
+                    try { payload = new JSONObject(serializedPayload); } catch (Exception ignored) { }
+                }
+                listener.onNativeCustomCard(payload);
+            });
+        }
+
+        @JavascriptInterface
+        public void onNativeGemConversion(String serializedPayload) {
+            post(() -> {
+                JSONObject payload = null;
+                if (serializedPayload != null && serializedPayload.length() <= 4_000) {
+                    try { payload = new JSONObject(serializedPayload); } catch (Exception ignored) { }
+                }
+                listener.onNativeGemConversion(payload);
+            });
+        }
+
+        @JavascriptInterface
+        public void onNativeProfileMutation(String serializedPayload) {
+            post(() -> {
+                JSONObject payload = null;
+                if (serializedPayload != null && serializedPayload.length() <= 4_000) {
+                    try { payload = new JSONObject(serializedPayload); } catch (Exception ignored) { }
+                }
+                listener.onNativeProfileMutation(payload);
+            });
+        }
+
+        @JavascriptInterface
+        public void onNativePurchase(String productId) {
+            if (!isNativePurchaseProduct(productId)) return;
+            if (htmlBillingBridge == null) {
+                JSONObject unavailable = new JSONObject();
+                try {
+                    unavailable.put("status", "error");
+                    unavailable.put("message", "Google Play Billing is unavailable.");
+                } catch (Exception ignored) { }
+                post(() -> listener.onNativePurchase(productId, unavailable));
+                return;
+            }
+
+            final String normalizedProductId = productId.trim();
+            new Thread(() -> {
+                JSONObject result;
+                try {
+                    result = new JSONObject(htmlBillingBridge.purchase(normalizedProductId));
+                } catch (Exception error) {
+                    result = new JSONObject();
+                    try {
+                        result.put("status", "error");
+                        result.put("message", "Google Play checkout failed.");
+                    } catch (Exception ignored) { }
+                }
+                JSONObject finalResult = result;
+                post(() -> listener.onNativePurchase(normalizedProductId, finalResult));
+            }, "foxiesdeck-native-purchase").start();
+        }
+
+        @JavascriptInterface
+        public void onNativeImageTranslate(String serializedPayload) {
+            if (serializedPayload == null || serializedPayload.length() > 4_200_000) return;
+            try {
+                JSONObject payload = new JSONObject(serializedPayload);
+                post(() -> listener.onNativeImageTranslate(payload));
+            } catch (Exception ignored) { }
+        }
+
+        @JavascriptInterface
+        public void onNativeImageWordTranslate(String serializedPayload) {
+            if (serializedPayload == null || serializedPayload.length() > 32_000) return;
+            try {
+                JSONObject payload = new JSONObject(serializedPayload);
+                post(() -> listener.onNativeImageWordTranslate(payload));
+            } catch (Exception ignored) { }
+        }
+
+        @JavascriptInterface
+        public void onNativeImageWordAction(String serializedPayload) {
+            if (serializedPayload == null || serializedPayload.length() > 32_000) return;
+            try {
+                JSONObject payload = new JSONObject(serializedPayload);
+                post(() -> listener.onNativeImageWordAction(payload));
+            } catch (Exception ignored) { }
+        }
+
+        @JavascriptInterface
+        public void onNativeImageTranslationAction(String serializedPayload) {
+            if (serializedPayload == null || serializedPayload.length() > 32_000) return;
+            try {
+                JSONObject payload = new JSONObject(serializedPayload);
+                post(() -> listener.onNativeImageTranslationAction(payload));
+            } catch (Exception ignored) { }
+        }
+
+        @JavascriptInterface
+        public void onNativeMissionClaim(String missionId) {
+            if (missionId == null || missionId.length() > 120) return;
+            post(() -> listener.onNativeMissionClaim(missionId));
+        }
+
+        @JavascriptInterface
         public void onBackRequested() {
             post(listener::onBackRequested);
         }
@@ -1395,6 +2107,13 @@ public final class NativeEntryView extends FrameLayout {
         public void onForgotPassword() {
             post(listener::onForgotPassword);
         }
+    }
+
+    private boolean isNativePurchaseProduct(String productId) {
+        return "basic_monthly".equals(productId)
+                || "basic_yearly".equals(productId)
+                || "pro_monthly".equals(productId)
+                || "pro_yearly".equals(productId);
     }
 
     private String normalizeLocale(String locale) {
@@ -1713,17 +2432,41 @@ public final class NativeEntryView extends FrameLayout {
 
     private static final class CardSummary {
         private final String id;
+        private final String sourceKey;
         private final String term;
         private final String translation;
+        private final String pronunciation;
+        private final String example;
+        private final String definition;
+        private final String language;
         private final String tier;
         private final String status;
+        private final int correctCount;
 
-        private CardSummary(String id, String term, String translation, String tier, String status) {
+        private CardSummary(
+                String id,
+                String sourceKey,
+                String term,
+                String translation,
+                String pronunciation,
+                String example,
+                String definition,
+                String language,
+                String tier,
+                String status,
+                int correctCount
+        ) {
             this.id = id;
+            this.sourceKey = sourceKey;
             this.term = term;
             this.translation = translation;
+            this.pronunciation = pronunciation;
+            this.example = example == null ? "" : example;
+            this.definition = definition == null ? "" : definition;
+            this.language = language;
             this.tier = tier;
             this.status = status;
+            this.correctCount = correctCount;
         }
     }
 }

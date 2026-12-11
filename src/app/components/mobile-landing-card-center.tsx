@@ -1,9 +1,8 @@
 "use client";
 
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Image from "next/image";
 import { ChevronDown, ScanText } from "lucide-react";
-import { MobileCardPodiumOverlay } from "@/app/components/mobile-card-podium-overlay";
 import { MobileEmptyDeckPointer } from "@/app/components/mobile-empty-deck-pointer";
 import { MobileCardStatusArtwork } from "@/app/components/mobile-card-status-artwork";
 import { MobileCardAddActionButtons } from "@/app/components/mobile-card-add-action-buttons";
@@ -16,6 +15,12 @@ import { canUseSuperWater, formatSuperWaterText } from "@/lib/super-water";
 import { cn } from "@/lib/utils";
 import type { InventoryCardView } from "@/features/inventory/inventory-selectors";
 import type { LanguageCode } from "@/types/domain";
+
+const MobileCardPodiumOverlay = lazy(() =>
+  import("@/app/components/mobile-card-podium-overlay").then((module) => ({
+    default: module.MobileCardPodiumOverlay,
+  })),
+);
 
 type CardStatusFilter = "all" | "active" | "learned";
 
@@ -225,6 +230,7 @@ export function MobileLandingCardCenter({
   const useSuperWater = canUseSuperWater(locale);
   const [selectedCardId, setSelectedCardId] = useState<string | null>(null);
   const [podiumOpen, setPodiumOpen] = useState(false);
+  const [podiumMounted, setPodiumMounted] = useState(false);
   const [podiumMode, setPodiumMode] = useState<"collection" | "review">("collection");
   const drawActionRef = useRef<HTMLDivElement>(null);
   const cards = useMemo(
@@ -243,6 +249,7 @@ export function MobileLandingCardCenter({
     if (!initialCard) return;
 
     const frame = window.requestAnimationFrame(() => {
+      setPodiumMounted(true);
       setPodiumMode("collection");
       setSelectedCardId(initialCard.card.id);
       setPodiumOpen(true);
@@ -252,6 +259,7 @@ export function MobileLandingCardCenter({
   }, [cards, initialCardId, isOpen, onInitialCardOpened]);
 
   function handleToggle() {
+    if (!isOpen) setPodiumMounted(true);
     onOpenChange(!isOpen);
   }
 
@@ -260,6 +268,7 @@ export function MobileLandingCardCenter({
     if (!firstCard) return;
 
     trackAnalyticsEvent("landing_review_opened");
+    setPodiumMounted(true);
     setPodiumMode("review");
     setSelectedCardId(firstCard.id);
     setPodiumOpen(true);
@@ -267,6 +276,7 @@ export function MobileLandingCardCenter({
 
   const handleCardSelect = useCallback((cardId: string) => {
     trackAnalyticsEvent("landing_card_podium_opened");
+    setPodiumMounted(true);
     setPodiumMode("collection");
     setSelectedCardId(cardId);
     setPodiumOpen(true);
@@ -386,20 +396,24 @@ export function MobileLandingCardCenter({
           )}
         </div>
       ) : null}
-      <MobileCardPodiumOverlay
-        items={cards}
-        reviewActiveItems={activeCards}
-        reviewLearnedItems={learnedCards}
-        selectedCardId={selectedCardId}
-        isOpen={podiumOpen}
-        onSelectedCardChange={setSelectedCardId}
-        onClose={() => {
-          // Keep the selected card id stable while the close animation runs.
-          // Clearing it here remounts the overlay against the first review card.
-          setPodiumOpen(false);
-        }}
-        mode={podiumMode}
-      />
+      {podiumMounted ? (
+        <Suspense fallback={null}>
+          <MobileCardPodiumOverlay
+            items={cards}
+            reviewActiveItems={activeCards}
+            reviewLearnedItems={learnedCards}
+            selectedCardId={selectedCardId}
+            isOpen={podiumOpen}
+            onSelectedCardChange={setSelectedCardId}
+            onClose={() => {
+              // Keep the selected card id stable while the close animation runs.
+              // Clearing it here remounts the overlay against the first review card.
+              setPodiumOpen(false);
+            }}
+            mode={podiumMode}
+          />
+        </Suspense>
+      ) : null}
     </section>
   );
 }

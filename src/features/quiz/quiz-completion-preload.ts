@@ -1,4 +1,4 @@
-import { CARD_GROUP_IMAGE_PATHS } from "@/features/cards/card-groups";
+import { CARD_GROUP_IMAGE_PATHS } from "@/features/cards/card-group-definitions";
 import { RESULT_BUTTON_IMAGES } from "@/components/image-action-button";
 import { CHEST_TIER_ARTWORK, CHEST_TIER_OPENING_AUDIO, CHEST_TIER_PREVIEW_ARTWORK, type ChestTier } from "@/features/quiz/chest-rewards";
 import { preloadChestOpeningFrames } from "@/features/quiz/chest-opening-frames";

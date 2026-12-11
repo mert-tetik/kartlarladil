@@ -1,6 +1,7 @@
 "use client";
 
 import { PUSH_APP_SURFACE, type PushPermissionState, type WebPushSubscriptionJson } from "@/features/push/push-types";
+import { hasNativeCapability, requestNativeCapability } from "@/lib/native-capability-bridge";
 
 export const FIRST_CARD_ADDED_EVENT = "foxiesdeck:first-card-added";
 export const POST_PRACTICE_TUTORIAL_COMPLETED_EVENT = "foxiesdeck:post-practice-tutorial-completed";
@@ -12,14 +13,21 @@ export const PUSH_PROMPT_DISMISS_MS = 14 * 24 * 60 * 60 * 1000;
 
 export function isPushSupported() {
   return (
+    isNativeFcmPushAvailable() || (
     typeof window !== "undefined" &&
     "Notification" in window &&
     "serviceWorker" in navigator &&
     "PushManager" in window
+    )
   );
 }
 
+export function isNativeFcmPushAvailable() {
+  return hasNativeCapability("push");
+}
+
 export function getCurrentPushPermission(): PushPermissionState {
+  if (isNativeFcmPushAvailable()) return "default";
   if (!isPushSupported()) {
     return "default";
   }
@@ -27,12 +35,49 @@ export function getCurrentPushPermission(): PushPermissionState {
   return Notification.permission;
 }
 
+export async function getNativePushPermission(): Promise<PushPermissionState> {
+  const permission = await requestNativeCapability<unknown>("push", "getPermission");
+  return permission === "granted" || permission === "denied" ? permission : "default";
+}
+
+export async function requestNativePushPermission(): Promise<PushPermissionState> {
+  const permission = await requestNativeCapability<unknown>("push", "requestPermission");
+  return permission === "granted" || permission === "denied" ? permission : "default";
+}
+
+export async function getNativeFcmToken(): Promise<string> {
+  const token = await requestNativeCapability<unknown>("push", "getToken");
+  if (typeof token !== "string" || token.length < 20 || token.length > 4_096) {
+    throw new Error("Native push registration is unavailable.");
+  }
+  return token;
+}
+
+export async function disableNativeFcmPush(): Promise<void> {
+  await requestNativeCapability("push", "disable");
+}
+
+export function getLocalPushWorkerScope(pathname: string, origin: string) {
+  if (!pathname.startsWith("/_vite-poc/")) return null;
+  return new URL("/_vite-poc/", origin).toString();
+}
+
+async function getPushServiceWorkerRegistration() {
+  const localScope = getLocalPushWorkerScope(window.location.pathname, window.location.origin);
+  if (!localScope) return navigator.serviceWorker.ready;
+
+  const existing = await navigator.serviceWorker.getRegistration(localScope);
+  if (existing) return existing;
+
+  return navigator.serviceWorker.register(`${localScope}push-service-worker.js`, { scope: localScope });
+}
+
 export async function getCurrentBrowserPushSubscription() {
   if (!isPushSupported()) {
     return null;
   }
 
-  const registration = await navigator.serviceWorker.ready;
+  const registration = await getPushServiceWorkerRegistration();
   return registration.pushManager.getSubscription();
 }
 
@@ -43,7 +88,7 @@ export async function ensureBrowserPushSubscription(publicKey: string) {
     return existing;
   }
 
-  const registration = await navigator.serviceWorker.ready;
+  const registration = await getPushServiceWorkerRegistration();
 
   return registration.pushManager.subscribe({
     userVisibleOnly: true,

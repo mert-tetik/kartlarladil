@@ -21,13 +21,10 @@ import { QuizPoolAuthBoundary } from "@/features/quiz/components/quiz-pool-auth-
 import { SubscriptionProvider } from "@/features/subscriptions/subscription-client";
 import { LandingTutorial } from "@/features/tutorial/landing-tutorial";
 import { GameLaunchCover } from "@/features/games/components/game-launch-cover";
-import { CardPronunciationQueue } from "@/features/cards/components/card-pronunciation-queue";
 import { LocaleProvider } from "@/i18n/locale-provider";
 import { DailyStreakProvider } from "@/features/daily-streak/daily-streak-client";
 import { MobileDayStreakOverlayProvider } from "@/app/components/mobile-day-streak-overlay-provider";
 import { AppMessageProvider } from "@/components/app-message-provider";
-import { OfflineInventorySync } from "@/features/inventory/offline-inventory-sync";
-import { OfflineNotesConversionOverlay } from "@/features/inventory/components/offline-notes-conversion-overlay";
 import { OfflineRouteOverlay } from "@/app/offline/offline-route-overlay";
 import { SlowConnectionMonitor } from "@/components/slow-connection-monitor";
 import { MobileBackNavigation } from "@/components/mobile-back-navigation";
@@ -35,6 +32,9 @@ import { NativeLoadingCardsBridge } from "@/components/native-loading-cards-brid
 import { NativeEntryBridge } from "@/components/native-entry-bridge";
 import { AnalyticsSessionTracker } from "@/components/analytics-session-tracker";
 import { PerformanceDiagnosticsProvider } from "@/components/performance-diagnostics-provider";
+import { CardPronunciationQueue } from "@/features/cards/components/card-pronunciation-queue";
+import { OfflineInventorySync } from "@/features/inventory/offline-inventory-sync";
+import { OfflineNotesConversionOverlay } from "@/features/inventory/components/offline-notes-conversion-overlay";
 
 import type { AuthShellUser } from "@/features/auth/auth-types";
 import type { LocaleCode } from "@/types/domain";

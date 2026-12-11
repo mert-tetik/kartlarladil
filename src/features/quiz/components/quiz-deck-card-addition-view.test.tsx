@@ -4,6 +4,7 @@ import { VOCABULARY_CARDS } from "@/data/cards";
 import { LocaleProvider } from "@/i18n/locale-provider";
 import { QuizDeckCardAdditionView } from "@/features/quiz/components/quiz-deck-card-addition-view";
 import { QUIZ_END_ACTION_TAP_GUARD_GRACE_MS } from "@/features/quiz/quiz-end-triple-tap";
+import type { VocabularyCard } from "@/types/domain";
 
 const inventoryMock = vi.hoisted(() => ({
   state: { cards: [] as unknown[], activeCardLimit: null as number | null, addCard: vi.fn() },
@@ -92,6 +93,7 @@ describe("QuizDeckCardAdditionView transitions", () => {
       <LocaleProvider initialLocale="en">
         <QuizDeckCardAdditionView
           language="en"
+          candidateCards={cardRepositoryMock.cards as VocabularyCard[]}
           onContinue={onContinue}
           onActionPress={onActionPress}
         />
@@ -172,7 +174,7 @@ describe("QuizDeckCardAdditionView transitions", () => {
 
     const { container, rerender } = render(
       <LocaleProvider initialLocale="en">
-        <QuizDeckCardAdditionView language="en" onContinue={vi.fn()} onActionPress={vi.fn()} />
+        <QuizDeckCardAdditionView language="en" candidateCards={cardRepositoryMock.cards as VocabularyCard[]} onContinue={vi.fn()} onActionPress={vi.fn()} />
       </LocaleProvider>,
     );
 
@@ -202,7 +204,7 @@ describe("QuizDeckCardAdditionView transitions", () => {
       await Promise.resolve();
       rerender(
         <LocaleProvider initialLocale="en">
-          <QuizDeckCardAdditionView language="en" onContinue={vi.fn()} onActionPress={vi.fn()} />
+          <QuizDeckCardAdditionView language="en" candidateCards={cardRepositoryMock.cards as VocabularyCard[]} onContinue={vi.fn()} onActionPress={vi.fn()} />
         </LocaleProvider>,
       );
     });
@@ -227,7 +229,7 @@ describe("QuizDeckCardAdditionView transitions", () => {
 
     const { container } = render(
       <LocaleProvider initialLocale="en">
-        <QuizDeckCardAdditionView language="en" onContinue={vi.fn()} onActionPress={vi.fn()} />
+        <QuizDeckCardAdditionView language="en" candidateCards={cardRepositoryMock.cards as VocabularyCard[]} onContinue={vi.fn()} onActionPress={vi.fn()} />
       </LocaleProvider>,
     );
 
@@ -261,7 +263,7 @@ describe("QuizDeckCardAdditionView transitions", () => {
 
     render(
       <LocaleProvider initialLocale="en">
-        <QuizDeckCardAdditionView language="en" onContinue={vi.fn()} onActionPress={vi.fn()} />
+        <QuizDeckCardAdditionView language="en" candidateCards={cardRepositoryMock.cards as VocabularyCard[]} onContinue={vi.fn()} onActionPress={vi.fn()} />
       </LocaleProvider>,
     );
 
@@ -283,7 +285,7 @@ describe("QuizDeckCardAdditionView transitions", () => {
 
     render(
       <LocaleProvider initialLocale="en">
-        <QuizDeckCardAdditionView language="en" onContinue={vi.fn()} onActionPress={vi.fn()} />
+        <QuizDeckCardAdditionView language="en" candidateCards={cardRepositoryMock.cards as VocabularyCard[]} onContinue={vi.fn()} onActionPress={vi.fn()} />
       </LocaleProvider>,
     );
 

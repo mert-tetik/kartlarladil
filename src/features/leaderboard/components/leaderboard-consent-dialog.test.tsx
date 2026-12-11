@@ -32,4 +32,37 @@ describe("LeaderboardConsentDialog", () => {
     expect(joinButton.querySelector(".font-super-water")).toHaveTextContent("Join leaderboard");
     expect(cancelButton).toHaveClass("rounded-full");
   });
+
+  it("keeps accessible title IDs unique when closed and open instances coexist", () => {
+    render(
+      <LocaleProvider initialLocale="en">
+        <>
+          <LeaderboardConsentDialog
+            open={false}
+            busy={false}
+            onClose={vi.fn()}
+            onConfirm={vi.fn()}
+          />
+          <LeaderboardConsentDialog
+            open
+            busy={false}
+            onClose={vi.fn()}
+            onConfirm={vi.fn()}
+          />
+        </>
+      </LocaleProvider>,
+    );
+
+    const dialogs = [...document.querySelectorAll<HTMLElement>('[role="dialog"][aria-labelledby]')];
+    const titleIds = dialogs.map((dialog) => dialog.getAttribute("aria-labelledby"));
+
+    expect(dialogs).toHaveLength(2);
+    expect(new Set(titleIds).size).toBe(2);
+    for (const [index, dialog] of dialogs.entries()) {
+      const titleId = titleIds[index];
+      expect(titleId).toBeTruthy();
+      expect(document.getElementById(titleId!)).toBe(dialog.querySelector("h2"));
+    }
+    expect(screen.getByRole("dialog", { name: "Join the leaderboard?" })).toBeVisible();
+  });
 });

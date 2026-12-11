@@ -37,6 +37,24 @@ describe("MobileBackNavigation", () => {
     expect(routerPush).not.toHaveBeenCalled();
   });
 
+  it("uses the visible authentication back button before allowing Android to close the app", async () => {
+    vi.mocked(usePathname).mockReturnValue("/");
+    vi.mocked(useRouter).mockReturnValue({ push: routerPush } as never);
+    const onBack = vi.fn();
+
+    render(
+      <>
+        <MobileBackNavigation />
+        <button type="button" data-mobile-auth-back onClick={onBack} />
+      </>,
+    );
+
+    await waitFor(() => expect(window.__foxiesDeckHandleAndroidBack).toBeTypeOf("function"));
+    expect(window.__foxiesDeckHandleAndroidBack?.()).toBe(true);
+    expect(onBack).toHaveBeenCalledTimes(1);
+    expect(routerPush).not.toHaveBeenCalled();
+  });
+
   it("sends non-landing routes to the landing page when no surface is open", async () => {
     vi.mocked(usePathname).mockReturnValue("/learn");
     vi.mocked(useRouter).mockReturnValue({ push: routerPush } as never);

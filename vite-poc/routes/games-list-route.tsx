@@ -1,0 +1,22 @@
+import { Suspense } from "react";
+import { GamesList } from "@/features/games/components/games-list";
+
+export function GamesListRoute() {
+  return (
+    <div
+      data-games-active
+      className="relative flex h-[calc(100dvh-var(--mobile-nav-bar-height))] flex-col overflow-hidden bg-[#090909] lg:h-dvh"
+    >
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 bg-[url('/game-backgrounds/games-page-colorful-shapes.webp')] bg-cover bg-center bg-no-repeat"
+      />
+      <div aria-hidden="true" className="pointer-events-none absolute inset-0 bg-[#090909]/20" />
+      <div className="relative z-10 flex min-h-0 flex-1">
+        <Suspense fallback={null}>
+          <GamesList />
+        </Suspense>
+      </div>
+    </div>
+  );
+}

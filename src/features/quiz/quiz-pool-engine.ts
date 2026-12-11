@@ -1,4 +1,3 @@
-import { VOCABULARY_CARDS } from "@/data/cards";
 import { getStudyLocale } from "@/features/cards/card-localization";
 import {
   buildQuizQuestion,
@@ -40,6 +39,11 @@ import type {
   QuizItem,
   QuizPoolProgressUpdate,
 } from "@/features/quiz/quiz-pool-types";
+import {
+  createQuizFeatureRandom,
+  selectDeckAdditionCards,
+  selectEasyLearningCatalogCandidates,
+} from "@/features/quiz/quiz-pool-feature-cards";
 
 export type NormalQuestionType =
   | "choice"
@@ -63,6 +67,32 @@ export interface QuizPoolInput {
   bonusAfterEachNormalQuestion: boolean;
   studyByCardId?: LocalCardStudyMap;
   reviewNow?: number;
+}
+
+export interface QuizPoolCandidateDiagnostics {
+  inventoryCount: number;
+  catalogCardCount: number;
+  joinedCatalogMatches: number;
+  targetLanguageMatches: number;
+  modeStatusMatches: number;
+  afterReviewFilterCount: number;
+  eligibleSourceCount: number;
+  candidateInventoryMatches: number;
+  inputLanguage: LanguageCode;
+  mode: PracticeMode;
+}
+
+export interface QuizPoolPerformanceDiagnostics {
+  candidateSelectionMs: number;
+  questionConstructionMs: number;
+  bonusConstructionMs: number;
+  progressDispatchMs: number;
+  eventLoopYieldMs: number;
+  poolTotalMs: number;
+  firstQuestionBuildMs: number | null;
+  firstQuestionType: string | null;
+  candidateCount: number;
+  builtQuestionCount: number;
 }
 
 const BONUS_QUESTION_KINDS: readonly BonusQuestionKind[] = [
@@ -115,18 +145,19 @@ function buildFallbackBonusQuestion(
   language: LanguageCode,
   locale: LocaleCode,
   seed: string,
+  catalogCards: readonly VocabularyCard[],
   learnedCards: VocabularyCard[] = [],
 ): BonusQuestion | null {
   if (kind === "matching") return buildMatchingBonusQuestion(cards, locale, seed, learnedCards);
-  if (kind === "sentence-order") return buildFallbackSentenceOrderQuestion(cards, seed, locale);
-  if (kind === "category-sort") return buildFallbackCategoryBonusQuestion(language, seed, cards);
-  return buildImposterBonusQuestion(language, seed, cards);
+  if (kind === "sentence-order") return buildFallbackSentenceOrderQuestion(cards, seed, catalogCards, locale);
+  if (kind === "category-sort") return buildFallbackCategoryBonusQuestion(language, seed, catalogCards, cards);
+  return buildImposterBonusQuestion(language, seed, catalogCards, cards);
 }
 
-function getCardMap(customCards: VocabularyCard[]) {
+function getCardMap(customCards: VocabularyCard[], catalogCards: readonly VocabularyCard[]) {
   const customBySourceKey = new Map(customCards.map((card) => [card.sourceKey, card]));
   const cards = [
-    ...VOCABULARY_CARDS.filter((card) => !customBySourceKey.has(card.sourceKey)),
+    ...catalogCards.filter((card) => !customBySourceKey.has(card.sourceKey)),
     ...customCards,
   ];
   return new Map(cards.flatMap((card) => [[card.id, card] as const, [card.sourceKey, card] as const]));
@@ -151,9 +182,23 @@ const QUIZ_POOL_PROGRESS_BATCH_SIZE = 2;
 
 export async function buildQuizPool(
   input: QuizPoolInput,
+  catalogCards: VocabularyCard[],
   shouldCancel: () => boolean = () => false,
   onProgress?: (update: QuizPoolProgressUpdate) => void,
+  onDiagnostics?: (diagnostics: QuizPoolCandidateDiagnostics) => void,
+  onPerformanceDiagnostics?: (diagnostics: QuizPoolPerformanceDiagnostics) => void,
 ): Promise<PreparedQuizPool> {
+  const profilingEnabled = Boolean(onPerformanceDiagnostics);
+  const now = () => profilingEnabled ? performance.now() : 0;
+  const poolStartedAt = now();
+  let candidateSelectionMs = 0;
+  let questionConstructionMs = 0;
+  let bonusConstructionMs = 0;
+  let progressDispatchMs = 0;
+  let eventLoopYieldMs = 0;
+  let firstQuestionBuildMs: number | null = null;
+  let firstQuestionType: string | null = null;
+  let builtQuestionCount = 0;
   const {
     key,
     seed,
@@ -167,21 +212,21 @@ export async function buildQuizPool(
     studyByCardId = {},
     reviewNow = Date.now(),
   } = input;
-  const cardById = getCardMap(customCards);
+  const cardById = getCardMap(customCards, catalogCards);
   const inventoryById = new Map(cards.map((item) => [item.cardId, item]));
   const joined = cards.flatMap((inventory) => {
     const card = cardById.get(inventory.cardId);
     return card ? [{ inventory, card }] : [];
   });
-  const sourceEntries = joined
-    .filter(({ inventory, card }) =>
-      card.language === language && inventory.status.trim().toLowerCase() === mode,
-    )
-    .filter(({ inventory, card }) => {
-      if (mode !== "learned") return true;
-      const study = getLocalCardStudyRecord(studyByCardId, inventory.cardId, card.id, card.sourceKey);
-      return isLearnedCardDue(study, reviewNow);
-    });
+  const targetLanguageEntries = joined.filter(({ card }) => card.language === language);
+  const modeStatusEntries = targetLanguageEntries.filter(({ inventory }) =>
+    inventory.status.trim().toLowerCase() === mode,
+  );
+  const sourceEntries = modeStatusEntries.filter(({ inventory, card }) => {
+    if (mode !== "learned") return true;
+    const study = getLocalCardStudyRecord(studyByCardId, inventory.cardId, card.id, card.sourceKey);
+    return isLearnedCardDue(study, reviewNow);
+  });
   const randomizedSource = shuffle(sourceEntries);
   const prioritizedSource = randomizedSource.sort((left, right) => {
     if (mode === "active") {
@@ -206,7 +251,7 @@ export async function buildQuizPool(
   });
   const source = prioritizedSource.map(({ card }) => card);
   const maxRegularCount = Math.min(50, source.length);
-  const listeningCards = [...VOCABULARY_CARDS, ...source];
+  const listeningCards = [...catalogCards, ...source];
   const shuffled = source.slice(0, maxRegularCount);
   const candidates = shuffled.flatMap((card): QuizPoolCandidate[] => {
     const inventoryCard = inventoryById.get(card.id) ?? inventoryById.get(card.sourceKey);
@@ -218,6 +263,19 @@ export async function buildQuizPool(
 
     return [{ card, inventoryCard, willLearn }];
   });
+  onDiagnostics?.({
+    inventoryCount: cards.length,
+    catalogCardCount: catalogCards.length,
+    joinedCatalogMatches: joined.length,
+    targetLanguageMatches: targetLanguageEntries.length,
+    modeStatusMatches: modeStatusEntries.length,
+    afterReviewFilterCount: sourceEntries.length,
+    eligibleSourceCount: source.length,
+    candidateInventoryMatches: candidates.length,
+    inputLanguage: language,
+    mode,
+  });
+  if (profilingEnabled) candidateSelectionMs = now() - poolStartedAt;
   const orderedCandidates = moveLearningQuestionsToEnd(candidates);
   const bonusInventoryCards = joined.filter(({ inventory, card }) =>
     card.language === language && (mode !== "learned" || isLearnedCardDue(
@@ -229,6 +287,9 @@ export async function buildQuizPool(
   const bonusLearnedCards = bonusInventoryCards
     .filter(({ inventory }) => inventory.status.trim().toLowerCase() === "learned")
     .map(({ card }) => card);
+  let deckAdditionCards: VocabularyCard[] = [];
+  let easyLearningCatalogCandidates: VocabularyCard[] = [];
+  let featureCardsPrepared = false;
   const forceBonusAfterEachQuestion = bonusAfterEachNormalQuestion && !normalQuestionType;
   const usedNonMatchingBonusKinds = new Set<BonusQuestionKind>();
   const regularItems: QuizItem[] = [];
@@ -240,16 +301,44 @@ export async function buildQuizPool(
   const emitProgress = (includeMetadata: boolean) => {
     if (!onProgress) return;
 
+    const dispatchStartedAt = now();
     const update: QuizPoolProgressUpdate = {
       totalCandidateCount: candidates.length,
       regularItems: pendingRegularItems,
       bonusPlans: pendingBonusPlans,
-      ...(includeMetadata ? { metadata: { bonusCards, bonusLearnedCards } } : {}),
+      ...(includeMetadata ? {
+        metadata: {
+          bonusCards,
+          bonusLearnedCards,
+          deckAdditionCards,
+          easyLearningCatalogCandidates,
+        },
+      } : {}),
     };
     onProgress(update);
     pendingRegularItems = [];
     pendingBonusPlans = [];
     metadataSent = true;
+    if (profilingEnabled) progressDispatchMs += now() - dispatchStartedAt;
+  };
+
+  const prepareFeatureCards = () => {
+    if (featureCardsPrepared) return;
+    const featureRandomSeed = `${seed}:${Date.now()}`;
+    deckAdditionCards = selectDeckAdditionCards(
+      cards,
+      language,
+      catalogCards,
+      customCards,
+      createQuizFeatureRandom(`${featureRandomSeed}:deck-addition`),
+    );
+    easyLearningCatalogCandidates = selectEasyLearningCatalogCandidates(
+      cards,
+      language,
+      catalogCards,
+      createQuizFeatureRandom(`${featureRandomSeed}:easy-learning`),
+    );
+    featureCardsPrepared = true;
   };
 
   emitProgress(true);
@@ -259,11 +348,12 @@ export async function buildQuizPool(
     const { card, inventoryCard, willLearn } = candidate;
     const answerLocale = getStudyLocale(card.language, locale);
     let built: QuizItem | null = null;
+    const questionStartedAt = now();
 
     if (normalQuestionType) {
       switch (normalQuestionType) {
         case "choice":
-          built = { card, inventoryCard, questionType: "choice", question: buildQuizQuestion(card, VOCABULARY_CARDS, answerLocale), willLearn };
+          built = { card, inventoryCard, questionType: "choice", question: buildQuizQuestion(card, catalogCards, answerLocale), willLearn };
           break;
         case "listening": {
           const question = buildListeningQuizQuestion(card, listeningCards);
@@ -271,7 +361,7 @@ export async function buildQuizPool(
           break;
         }
         case "definition": {
-          const question = buildDefinitionQuizQuestion(card, VOCABULARY_CARDS, answerLocale);
+          const question = buildDefinitionQuizQuestion(card, catalogCards, answerLocale);
           built = question ? { card, inventoryCard, questionType: "definition", question, willLearn } : null;
           break;
         }
@@ -279,15 +369,15 @@ export async function buildQuizPool(
           built = { card, inventoryCard, questionType: "text", question: { correctAnswer: card.term }, willLearn };
           break;
         case "true-false":
-          built = { card, inventoryCard, questionType: "true-false", question: buildTrueFalseQuizQuestion(card, VOCABULARY_CARDS, answerLocale), willLearn };
+          built = { card, inventoryCard, questionType: "true-false", question: buildTrueFalseQuizQuestion(card, catalogCards, answerLocale), willLearn };
           break;
         case "sentence-completion": {
-          const question = buildSentenceCompletionQuizQuestion(card, VOCABULARY_CARDS);
+          const question = buildSentenceCompletionQuizQuestion(card, catalogCards);
           built = question ? { card, inventoryCard, questionType: "sentence-completion", question, character: getRandomCharacter(), willLearn } : null;
           break;
         }
         case "group": {
-          const question = buildGroupQuestion(card, createSeededRandom(`${seed}-group-${card.id}`));
+          const question = buildGroupQuestion(card, catalogCards, createSeededRandom(`${seed}-group-${card.id}`));
           built = question ? { card, inventoryCard, questionType: "group", question, character: getRandomCharacter(), willLearn } : null;
           break;
         }
@@ -295,7 +385,7 @@ export async function buildQuizPool(
     } else {
       const isLearningQuestion = mode === "active" && willLearn;
       if (isLearningQuestion && shouldUseDefinitionQuestion()) {
-        const question = buildDefinitionQuizQuestion(card, VOCABULARY_CARDS, answerLocale);
+        const question = buildDefinitionQuizQuestion(card, catalogCards, answerLocale);
         if (question) built = { card, inventoryCard, questionType: "definition", question, willLearn: true };
       }
       if (!built && isLearningQuestion) {
@@ -303,7 +393,7 @@ export async function buildQuizPool(
       }
       if (!built) {
         const question = shouldUseSentenceCompletionQuestion(isLearningQuestion)
-          ? buildSentenceCompletionQuizQuestion(card, VOCABULARY_CARDS)
+          ? buildSentenceCompletionQuizQuestion(card, catalogCards)
           : null;
         if (question) {
           built = { card, inventoryCard, questionType: "sentence-completion", question, character: getRandomCharacter(), willLearn: false };
@@ -311,25 +401,32 @@ export async function buildQuizPool(
       }
       if (!built) {
         const groupRandom = createSeededRandom(`${seed}-group-${card.id}`);
-        const question = shouldUseGroupQuestion(groupRandom) ? buildGroupQuestion(card, groupRandom) : null;
+        const question = shouldUseGroupQuestion(groupRandom) ? buildGroupQuestion(card, catalogCards, groupRandom) : null;
         if (question) built = { card, inventoryCard, questionType: "group", question, character: getRandomCharacter(), willLearn: false };
       }
       if (!built && shouldUseTrueFalseQuestion(inventoryCard, mode)) {
-        built = { card, inventoryCard, questionType: "true-false", question: buildTrueFalseQuizQuestion(card, VOCABULARY_CARDS, answerLocale), willLearn: false };
+        built = { card, inventoryCard, questionType: "true-false", question: buildTrueFalseQuizQuestion(card, catalogCards, answerLocale), willLearn: false };
       }
       if (!built && shouldUseListeningQuestion()) {
         const question = buildListeningQuizQuestion(card, listeningCards);
         if (question) built = { card, inventoryCard, questionType: "listening", question, willLearn: false };
       }
       if (!built) {
-        built = { card, inventoryCard, questionType: "choice", question: buildQuizQuestion(card, VOCABULARY_CARDS, answerLocale), willLearn: false };
+        built = { card, inventoryCard, questionType: "choice", question: buildQuizQuestion(card, catalogCards, answerLocale), willLearn: false };
       }
     }
+    if (profilingEnabled) questionConstructionMs += now() - questionStartedAt;
     if (built) {
+      if (firstQuestionBuildMs === null && profilingEnabled) {
+        firstQuestionBuildMs = now() - poolStartedAt;
+        firstQuestionType = built.questionType;
+      }
+      builtQuestionCount += 1;
       const index = regularItems.length;
       regularItems.push(built);
       pendingRegularItems.push(built);
 
+      const bonusStartedAt = now();
       const preferredKind = getBonusKind(usedNonMatchingBonusKinds);
       const candidateKinds = [
         preferredKind,
@@ -344,6 +441,7 @@ export async function buildQuizPool(
           language,
           locale,
           `${seed}-bonus-${candidateKind}-${index}`,
+          catalogCards,
           bonusLearnedCards,
         );
         if (fallback) {
@@ -359,22 +457,56 @@ export async function buildQuizPool(
       const bonusPlan = { index, kind: selectedKind, fallback: selectedFallback, selectedForMaxDeck };
       bonusPlans.push(bonusPlan);
       pendingBonusPlans.push(bonusPlan);
+      if (profilingEnabled) bonusConstructionMs += now() - bonusStartedAt;
 
       if (pendingRegularItems.length >= QUIZ_POOL_PROGRESS_BATCH_SIZE) {
         emitProgress(false);
+        // The first complete question batch is enough to start a quiz. Keep
+        // result-only/easy-learning candidate scans behind that quick-start
+        // boundary, then publish their metadata as a separate worker update.
+        if (!featureCardsPrepared) {
+          prepareFeatureCards();
+          emitProgress(true);
+        }
       }
     }
+    const yieldStartedAt = now();
     await yieldToEventLoop();
+    if (profilingEnabled) eventLoopYieldMs += now() - yieldStartedAt;
   }
 
   if (!metadataSent || pendingRegularItems.length > 0) emitProgress(false);
+  if (!featureCardsPrepared) {
+    prepareFeatureCards();
+    emitProgress(true);
+  }
 
   if (shouldCancel()) throw new DOMException("Quiz preparation cancelled", "AbortError");
+  if (onPerformanceDiagnostics) {
+    try {
+      onPerformanceDiagnostics({
+        candidateSelectionMs,
+        questionConstructionMs,
+        bonusConstructionMs,
+        progressDispatchMs,
+        eventLoopYieldMs,
+        poolTotalMs: now() - poolStartedAt,
+        firstQuestionBuildMs,
+        firstQuestionType,
+        candidateCount: candidates.length,
+        builtQuestionCount,
+      });
+    } catch {
+      // Optional profiling must never fail quiz preparation.
+    }
+  }
   return {
     key,
     regularItems,
     bonusCards,
     bonusLearnedCards,
+    deckAdditionCards,
+    easyLearningCatalogCandidates,
     bonusPlans,
     totalCandidateCount: candidates.length,
     metadataReady: true,

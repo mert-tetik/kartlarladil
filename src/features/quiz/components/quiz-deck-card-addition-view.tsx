@@ -4,7 +4,6 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useAppMessage } from "@/components/app-message-provider";
 import { countActiveCardsForLanguage } from "@/features/inventory/active-card-limits";
 import { useInventoryStore } from "@/features/inventory/inventory-store";
-import { localCardRepository } from "@/features/cards/card-repository";
 import { AchievementCardSection } from "@/features/quiz/components/quiz-achievement-card-section";
 import { UpgradeDialog, type UpgradeDialogErrorCode } from "@/features/subscriptions/components/upgrade-dialog";
 import { formatNumber } from "@/i18n/labels";
@@ -12,20 +11,18 @@ import { useLocale, useT } from "@/i18n/locale-provider";
 import { canUseSuperWater, formatSuperWaterText } from "@/lib/super-water";
 import { playSoundEffect } from "@/lib/sound-effects";
 import { cn } from "@/lib/utils";
-import type { InventoryCard, LanguageCode, Tier, VocabularyCard } from "@/types/domain";
+import type { LanguageCode, VocabularyCard } from "@/types/domain";
 import {
   QUIZ_END_ACTION_TAP_GUARD_GRACE_MS,
   QUIZ_END_CONTINUE_TRIPLE_TAP_WINDOW_MS,
 } from "@/features/quiz/quiz-end-triple-tap";
 
-const DECK_CARD_ADD_COUNT = 10;
 const CARD_ADD_SINGLE_TAP_SETTLE_GRACE_MS = 50;
 const QUIZ_FLOW_TRANSITION_MS = 360;
 const QUIZ_FLOW_ENTER_DURATION_MS = 320;
 const QUIZ_FLOW_EXIT_DURATION_MS = 160;
 const QUIZ_FLOW_STAGGER_MS = 55;
 const QUIZ_FLOW_SCALE_EASING = "cubic-bezier(0.85, 0, 0.15, 1)";
-const CARD_TIERS: readonly Tier[] = ["A1", "A2", "B1", "B2", "C1"];
 
 type CardTapSequence = {
   card: VocabularyCard;
@@ -63,12 +60,14 @@ function animateScaleSequence(elements: readonly HTMLElement[], direction: "ente
 
 interface QuizDeckCardAdditionViewProps {
   language: LanguageCode;
+  candidateCards: VocabularyCard[];
   onContinue: () => void;
   onActionPress: () => void;
 }
 
 export function QuizDeckCardAdditionView({
   language,
+  candidateCards,
   onContinue,
   onActionPress,
 }: QuizDeckCardAdditionViewProps) {
@@ -77,7 +76,7 @@ export function QuizDeckCardAdditionView({
   const { showMessage } = useAppMessage();
   const addCard = useInventoryStore((state) => state.addCard);
   const [inventoryAtEntry] = useState(() => useInventoryStore.getState().cards);
-  const [cards] = useState(() => selectDeckAdditionCards(inventoryAtEntry, language));
+  const [cards] = useState(() => candidateCards);
   const [exiting, setExiting] = useState(false);
   const [limitError, setLimitError] = useState<UpgradeDialogErrorCode | null>(null);
   const continueConsumedRef = useRef(false);
@@ -105,10 +104,21 @@ export function QuizDeckCardAdditionView({
 
   useLayoutEffect(() => {
     cardTapGuardStartedAtRef.current = Date.now();
+    let effectActive = true;
+    let completionFrame: number | null = null;
+    const scheduleEntryCompletion = () => {
+      completionFrame = window.requestAnimationFrame(() => {
+        if (effectActive) setEntryAnimationComplete(true);
+      });
+    };
+    const cancelScheduledCompletion = () => {
+      effectActive = false;
+      if (completionFrame !== null) window.cancelAnimationFrame(completionFrame);
+    };
 
     if (prefersReducedMotion()) {
-      setEntryAnimationComplete(true);
-      return;
+      scheduleEntryCompletion();
+      return cancelScheduledCompletion;
     }
 
     const items = Array.from(
@@ -116,12 +126,11 @@ export function QuizDeckCardAdditionView({
     );
     const animations = animateScaleSequence(items, "enter");
     if (animations.length === 0) {
-      setEntryAnimationComplete(true);
-      return;
+      scheduleEntryCompletion();
+      return cancelScheduledCompletion;
     }
 
     activeAnimationsRef.current = animations;
-    let effectActive = true;
     void Promise.all(animations.map((animation) => animation.finished))
       .then(() => {
         if (!effectActive) return;
@@ -134,7 +143,7 @@ export function QuizDeckCardAdditionView({
       });
 
     return () => {
-      effectActive = false;
+      cancelScheduledCompletion();
       animations.forEach((animation) => animation.cancel());
       activeAnimationsRef.current = [];
     };
@@ -393,71 +402,4 @@ export function QuizDeckCardAdditionView({
       />
     </section>
   );
-}
-
-function selectDeckAdditionCards(
-  inventory: readonly InventoryCard[],
-  language: LanguageCode,
-) {
-  const ownedSourceKeys = new Set<string>();
-  const ownedTierCounts: Record<Tier, number> = { A1: 0, A2: 0, B1: 0, B2: 0, C1: 0 };
-  const languageCards = localCardRepository.list({ language });
-  const cardsByInventoryId = new Map<string, VocabularyCard>();
-
-  for (const card of languageCards) {
-    cardsByInventoryId.set(card.id, card);
-    cardsByInventoryId.set(card.sourceKey, card);
-  }
-
-  for (const inventoryCard of inventory) {
-    ownedSourceKeys.add(inventoryCard.cardId);
-    const ownedCard = cardsByInventoryId.get(inventoryCard.cardId);
-    if (ownedCard) {
-      ownedSourceKeys.add(ownedCard.id);
-      ownedSourceKeys.add(ownedCard.sourceKey);
-    }
-    if (!ownedCard) continue;
-    ownedTierCounts[ownedCard.tier] += 1;
-  }
-
-  const hasOwnedTierWeights = CARD_TIERS.some((tier) => ownedTierCounts[tier] > 0);
-  const allowedTiers = hasOwnedTierWeights
-    ? CARD_TIERS.filter((tier) => ownedTierCounts[tier] > 0)
-    : CARD_TIERS;
-  const candidatesByTier = new Map<Tier, VocabularyCard[]>(
-    allowedTiers.map((tier) => [tier, []]),
-  );
-
-  for (const card of languageCards) {
-    if (card.termKind !== "word" || ownedSourceKeys.has(card.id) || ownedSourceKeys.has(card.sourceKey)) {
-      continue;
-    }
-    candidatesByTier.get(card.tier)?.push(card);
-  }
-
-  const selected: VocabularyCard[] = [];
-  while (selected.length < DECK_CARD_ADD_COUNT) {
-    const availableTiers = allowedTiers.filter((tier) => (candidatesByTier.get(tier)?.length ?? 0) > 0);
-    if (availableTiers.length === 0) break;
-
-    const totalWeight = availableTiers.reduce(
-      (total, tier) => total + (hasOwnedTierWeights ? ownedTierCounts[tier] : 1),
-      0,
-    );
-    let weightedChoice = Math.random() * totalWeight;
-    let selectedTier = availableTiers[availableTiers.length - 1];
-    for (const tier of availableTiers) {
-      weightedChoice -= hasOwnedTierWeights ? ownedTierCounts[tier] : 1;
-      if (weightedChoice < 0) {
-        selectedTier = tier;
-        break;
-      }
-    }
-
-    const tierCards = candidatesByTier.get(selectedTier)!;
-    const cardIndex = Math.min(tierCards.length - 1, Math.floor(Math.random() * tierCards.length));
-    selected.push(tierCards.splice(cardIndex, 1)[0]);
-  }
-
-  return selected;
 }

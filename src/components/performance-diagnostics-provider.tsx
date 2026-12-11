@@ -79,7 +79,7 @@ export function PerformanceDiagnosticsProvider() {
     const ownerHashPromise = hashPerformanceOwner(userId).catch(() => "");
     const activate = async () => {
       const ownerHash = await ownerHashPromise;
-      const device = readNativePerformanceDevice();
+      const device = await readNativePerformanceDevice();
       if (!ownerHash || !device || disposed) return;
       enabledRef.current = true;
       setIsDiagnosticsEnabled(true);

@@ -1,7 +1,7 @@
 "use client";
 
 import { getCardTranslationMeanings } from "@/features/cards/card-localization";
-import { CARD_GROUP_IMAGE_PATHS, getCardGroupForCard } from "@/features/cards/card-groups";
+import { CARD_GROUP_IMAGE_PATHS, getCardGroupForCard } from "@/features/cards/card-group-definitions";
 import { VocabularyCardDesign } from "@/features/cards/components/card-design-reference-preview";
 import type { CardDesignTestSample } from "@/features/cards/card-design-test-sample";
 import { cn } from "@/lib/utils";

@@ -20,6 +20,7 @@ import { getNativeLoadingStatuses, getNativeLoadingTitle } from "@/features/inve
 import { useInventoryStore } from "@/features/inventory/inventory-store";
 import { formatSuperWaterText, formatSuperWaterUppercaseText } from "@/lib/super-water";
 import { markNativeStartupReady } from "@/lib/startup-idle-work";
+import { hasNativeCapability, notifyNativeCapability } from "@/lib/native-capability-bridge";
 
 declare global {
     interface Window {
@@ -35,8 +36,6 @@ declare global {
       setProfileDataReady?: () => void;
       setPerformanceDiagnosticsContext?: (enabled: boolean, ownerHash: string) => void;
       setWebNavigationTiming?: (payload: string) => void;
-      setEntryContext?: (payload: string) => void;
-      setEntryReady?: () => void;
       getPerformanceDeviceInfo?: () => string;
       getPendingPerformanceSnapshots?: () => string;
       acknowledgePerformanceSnapshot?: (eventId: string) => void;
@@ -61,9 +60,7 @@ export function NativeLoadingCardsBridge() {
   );
 
   useEffect(() => {
-    const nativeLoading = window.FoxiesDeckNativeLoading;
-    if (!nativeLoading?.setWebNavigationTiming) return;
-    const setWebNavigationTiming = nativeLoading.setWebNavigationTiming;
+    if (!hasNativeCapability("loading")) return;
 
     const finiteTimingValue = (value: number | undefined) => (
       typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined
@@ -75,7 +72,7 @@ export function NativeLoadingCardsBridge() {
       const firstContentfulPaint = paints.find((entry) => entry.name === "first-contentful-paint");
       if (!navigation) return;
 
-      setWebNavigationTiming(JSON.stringify({
+      notifyNativeCapability("loading", "setWebNavigationTiming", JSON.stringify({
         request_start_ms: finiteTimingValue(navigation.requestStart),
         response_start_ms: finiteTimingValue(navigation.responseStart),
         response_end_ms: finiteTimingValue(navigation.responseEnd),
@@ -92,15 +89,14 @@ export function NativeLoadingCardsBridge() {
   }, []);
 
   useEffect(() => {
-    const nativeLoading = window.FoxiesDeckNativeLoading;
-    if (!nativeLoading) return;
-    nativeLoading.logStage?.(isSessionReady ? "session_ready" : "session_waiting");
-    nativeLoading.logStage?.(inventoryHydrated ? "inventory_hydrated" : "inventory_waiting");
+    if (!hasNativeCapability("loading")) return;
+    notifyNativeCapability("loading", "logStage", isSessionReady ? "session_ready" : "session_waiting");
+    notifyNativeCapability("loading", "logStage", inventoryHydrated ? "inventory_hydrated" : "inventory_waiting");
 
-    nativeLoading.setPreferences?.(learningLanguage, locale);
-    if (user?.id) nativeLoading.setProfileDataReady?.();
-    nativeLoading.setTitle?.(formatSuperWaterUppercaseText(locale, getNativeLoadingTitle(locale)));
-    nativeLoading.setStatusTexts?.(JSON.stringify(localizedStatusTexts));
+    notifyNativeCapability("loading", "setPreferences", learningLanguage, locale);
+    if (user?.id) notifyNativeCapability("loading", "setProfileDataReady");
+    notifyNativeCapability("loading", "setTitle", formatSuperWaterUppercaseText(locale, getNativeLoadingTitle(locale)));
+    notifyNativeCapability("loading", "setStatusTexts", JSON.stringify(localizedStatusTexts));
     const dateKey = getNativeLoadingDateKey();
     const cacheIdentity = {
       // Until Supabase confirms the current identity, only the guest cache is
@@ -111,10 +107,10 @@ export function NativeLoadingCardsBridge() {
       dateKey,
     };
     const cachedDeckCards = readNativeLoadingDailyDeckCards(cacheIdentity);
-    nativeLoading.logStage?.(cachedDeckCards === null ? "cached_cards_absent" : "cached_cards_present");
+    notifyNativeCapability("loading", "logStage", cachedDeckCards === null ? "cached_cards_absent" : "cached_cards_present");
     const sendDeckCards = (deckCards: ReturnType<typeof selectNativeLoadingDeckCards>) => {
-      nativeLoading.logStage?.("cards_send_started");
-      nativeLoading.setCards(JSON.stringify(
+      notifyNativeCapability("loading", "logStage", "cards_send_started");
+      notifyNativeCapability("loading", "setCards", JSON.stringify(
         completeNativeLoadingCards(deckCards, learningLanguage, locale, dateKey),
       ));
     };
@@ -136,7 +132,7 @@ export function NativeLoadingCardsBridge() {
       inventoryHydrated,
       ownerUserId,
     });
-    nativeLoading.logStage?.(launchDataReady ? "launch_data_ready" : "launch_data_waiting");
+    notifyNativeCapability("loading", "logStage", launchDataReady ? "launch_data_ready" : "launch_data_waiting");
 
     if (launchDataReady) {
       const dailyDeckCards = getOrCreateNativeLoadingDailyDeckCards(cacheIdentity, () =>
@@ -150,30 +146,28 @@ export function NativeLoadingCardsBridge() {
       );
       sendDeckCards(dailyDeckCards);
       markNativeStartupReady();
-      nativeLoading.setEssentialDataReady?.();
+      notifyNativeCapability("loading", "setEssentialDataReady");
       return;
     }
 
     // Release the native loader from a local-safe snapshot immediately. The
     // authoritative account inventory continues to reconcile in the
     // background and never travels through this readiness signal.
-    nativeLoading.logStage?.("local_data_ready");
-    if (nativeLoading.setLocalDataReady) {
-      nativeLoading.setLocalDataReady();
-    } else {
-      // Backward compatibility for an older installed shell.
-      nativeLoading.setEssentialDataReady?.();
+    notifyNativeCapability("loading", "logStage", "local_data_ready");
+    if (!notifyNativeCapability("loading", "setLocalDataReady")) {
+      // Backward compatibility for older installed shells.
+      notifyNativeCapability("loading", "setEssentialDataReady");
     }
 
     if (cachedDeckCards !== null) return;
 
     let cancelled = false;
-    nativeLoading.logStage?.("offline_snapshot_started");
+    notifyNativeCapability("loading", "logStage", "offline_snapshot_started");
     void listOfflineInventorySnapshot(cacheIdentity.profileId)
       .catch(() => null)
       .then((offlineEntries) => {
         if (cancelled) return;
-        nativeLoading.logStage?.("offline_snapshot_resolved");
+        notifyNativeCapability("loading", "logStage", "offline_snapshot_resolved");
         const offlineDeckCards = offlineEntries?.length
           ? selectNativeLoadingOfflineDeckCards(
             offlineEntries,

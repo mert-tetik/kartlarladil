@@ -257,4 +257,15 @@ describe("AuthSessionProvider", () => {
     expect(screen.getByTestId("session-state")).toHaveTextContent(initialUser.email);
     expect(screen.getByTestId("session-ready")).toHaveTextContent("true");
   });
+
+  it("can start the public guest flow immediately when the local shell confirms no stored auth", () => {
+    render(
+      <AuthSessionProvider user={null} initialSessionReady>
+        <SessionStateProbe />
+      </AuthSessionProvider>,
+    );
+
+    expect(screen.getByTestId("session-state")).toHaveTextContent("signed-out");
+    expect(screen.getByTestId("session-ready")).toHaveTextContent("true");
+  });
 });

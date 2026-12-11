@@ -94,7 +94,26 @@ export function GameStartSplash({ onComplete, onExited, game, level, tier }: Gam
   useEffect(() => {
     if (!mounted) return;
 
-    if (isHandledGameLaunch || !isGameLaunchSequence) {
+    if (isHandledGameLaunch) {
+      const completeAfterLaunchCoverCloses = () => {
+        if (document.querySelector("[data-game-launch-cover]")) return false;
+
+        onCompleteRef.current();
+        onExitedRef.current?.();
+        return true;
+      };
+
+      if (completeAfterLaunchCoverCloses()) return;
+
+      const observer = new MutationObserver(() => {
+        if (completeAfterLaunchCoverCloses()) observer.disconnect();
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
+
+      return () => observer.disconnect();
+    }
+
+    if (!isGameLaunchSequence) {
       onCompleteRef.current();
       onExitedRef.current?.();
       return;

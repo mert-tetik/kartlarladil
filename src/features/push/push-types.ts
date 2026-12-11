@@ -17,11 +17,18 @@ export interface WebPushSubscriptionJson {
   };
 }
 
+export interface FirebasePushSubscriptionJson {
+  provider: "fcm";
+  token: string;
+}
+
+export type PushSubscriptionJson = WebPushSubscriptionJson | FirebasePushSubscriptionJson;
+
 export interface PushSubscriptionRecord {
   id: string;
   user_id: string;
   endpoint: string;
-  subscription: WebPushSubscriptionJson;
+  subscription: PushSubscriptionJson;
   app_surface: PushAppSurface;
   permission_state: PushPermissionState;
   is_active: boolean;

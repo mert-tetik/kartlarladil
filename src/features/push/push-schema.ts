@@ -25,6 +25,10 @@ export const pushSubscriptionDeleteSchema = z
   .optional()
   .default({});
 
+export const firebasePushSubscriptionSchema = z.object({
+  token: z.string().trim().min(20).max(4_096).regex(/^[A-Za-z0-9:_-]+$/u),
+}).strict();
+
 export const pushActivitySchema = z
   .object({
     app_surface: z.literal(PUSH_APP_SURFACE).optional(),

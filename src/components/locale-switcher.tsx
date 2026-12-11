@@ -56,6 +56,12 @@ export function LocaleSwitcher({ navbar = false }: { navbar?: boolean }) {
     return () => window.removeEventListener("pointerdown", closeOnOutsideClick);
   }, [open]);
 
+  useEffect(() => {
+    const openFromNativeEntry = () => setOpen(true);
+    window.addEventListener("foxiesdeck:native-open-locale", openFromNativeEntry);
+    return () => window.removeEventListener("foxiesdeck:native-open-locale", openFromNativeEntry);
+  }, []);
+
   function selectLocale(nextLocale: LocaleCode) {
     if (shouldBlockLocaleChange(pathname, locale, nextLocale)) {
       setDialogError("learn_locale_locked");

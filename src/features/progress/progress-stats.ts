@@ -1,6 +1,7 @@
 import { LANGUAGES } from "@/data/languages";
 import { TIERS } from "@/data/tiers";
-import type { InventoryCardView } from "@/features/inventory/inventory-selectors";
+import { getInventoryCardMetadata, type InventoryCardView } from "@/features/inventory/inventory-selectors";
+import type { InventoryCard } from "@/types/domain";
 import type {
   LanguageCode,
   ProgressStats,
@@ -79,7 +80,30 @@ export function getNextRankProgress(points: number) {
 }
 
 export function calculateProgressStats(items: InventoryCardView[]): ProgressStats {
-  const uniqueCards = uniqueInventoryCards(items);
+  return calculateProgressStatsByMetadata(uniqueInventoryCards(items).map(({ inventory, card }) => ({
+    id: card.id,
+    language: card.language,
+    tier: card.tier,
+    status: inventory.status,
+  })));
+}
+
+export function calculateProgressStatsFromInventory(cards: readonly InventoryCard[]): ProgressStats {
+  return calculateProgressStatsByMetadata(getInventoryCardMetadata(cards).map(({ inventory, id, language, tier }) => ({
+    id,
+    language,
+    tier,
+    status: inventory.status,
+  })));
+}
+
+function calculateProgressStatsByMetadata(items: Array<{
+  id: string;
+  language: LanguageCode;
+  tier: Tier;
+  status: InventoryCardView["inventory"]["status"];
+}>): ProgressStats {
+  const uniqueCards = uniqueInventoryMetadata(items);
   const tierStats = TIERS.map((tier) => ({ tier, total: 0, learned: 0, points: 0 }));
   const languageStats = LANGUAGES.map((language) => ({
     language: language.code,
@@ -92,17 +116,17 @@ export function calculateProgressStats(items: InventoryCardView[]): ProgressStat
   let learnedCards = 0;
 
   for (const item of uniqueCards) {
-    const tierStat = tierStats.find((stat) => stat.tier === item.card.tier);
-    const languageStat = languageStats.find((stat) => stat.language === item.card.language);
+    const tierStat = tierStats.find((stat) => stat.tier === item.tier);
+    const languageStat = languageStats.find((stat) => stat.language === item.language);
 
     tierStat!.total += 1;
     languageStat!.total += 1;
 
-    if (item.inventory.status !== "learned") {
+    if (item.status !== "learned") {
       continue;
     }
 
-    const points = getPointsForTier(item.card.tier);
+    const points = getPointsForTier(item.tier);
     learnedCards += 1;
     totalPoints += points;
     tierStat!.learned += 1;
@@ -153,6 +177,21 @@ function uniqueInventoryCards(items: InventoryCardView[]) {
     }
 
     seen.add(item.card.id);
+    return true;
+  });
+}
+
+function uniqueInventoryMetadata(items: Array<{
+  id: string;
+  language: LanguageCode;
+  tier: Tier;
+  status: InventoryCardView["inventory"]["status"];
+}>) {
+  const seen = new Set<string>();
+
+  return items.filter((item) => {
+    if (seen.has(item.id)) return false;
+    seen.add(item.id);
     return true;
   });
 }

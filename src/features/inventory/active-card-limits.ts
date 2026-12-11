@@ -1,5 +1,6 @@
 import { isLanguageCode } from "@/data/languages";
-import { localCardRepository } from "@/features/cards/card-repository";
+import { customCardRegistry } from "@/features/cards/custom-card-registry";
+import { getVocabularyCardMetadata } from "@/features/cards/card-catalog-runtime";
 import type { InventoryCard, LanguageCode } from "@/types/domain";
 
 export function getInventoryCardLanguage(cardId: string): LanguageCode | null {
@@ -10,7 +11,10 @@ export function getInventoryCardLanguage(cardId: string): LanguageCode | null {
     return sourceLanguage;
   }
 
-  return localCardRepository.findById(cardId)?.language ?? null;
+  return customCardRegistry.findBySourceKey(cardId)?.language
+    ?? customCardRegistry.findById(cardId)?.language
+    ?? getVocabularyCardMetadata(cardId)?.language
+    ?? null;
 }
 
 export function countActiveCardsForLanguage(

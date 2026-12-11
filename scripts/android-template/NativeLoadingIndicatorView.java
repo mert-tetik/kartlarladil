@@ -40,6 +40,7 @@ public final class NativeLoadingIndicatorView extends View {
     private final Paint shadowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint titlePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint statusPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint detailPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF progressBounds = new RectF();
     private final RectF shadowBounds = new RectF();
     private final RectF cardBounds = new RectF();
@@ -52,6 +53,7 @@ public final class NativeLoadingIndicatorView extends View {
     private String superWaterLocale = "en";
     private String loadingTitle = "WORDS OF THE DAY";
     private String loadingStatus = "Foxies are stretching their tails...";
+    private String loadingDetail = "";
     private String[] loadingCardTerms = {"learn", "play", "word", "card", "about", "able", "abandon", "ability"};
     private String[] loadingCardTranslations = {"learn", "play", "word", "card", "about", "able", "abandon", "ability"};
     private String[] loadingCardPronunciations = {"learn", "play", "word", "card", "about", "able", "abandon", "ability"};
@@ -68,6 +70,9 @@ public final class NativeLoadingIndicatorView extends View {
         titlePaint.setTextAlign(Paint.Align.CENTER);
         statusPaint.setColor(0xF2FFFFFF);
         statusPaint.setTextAlign(Paint.Align.CENTER);
+        detailPaint.setColor(0xE6FFFFFF);
+        detailPaint.setTextAlign(Paint.Align.CENTER);
+        detailPaint.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
         superWaterTypeface = loadSuperWaterTypeface(context);
         titlePaint.setTypeface(superWaterTypeface);
         statusPaint.setTypeface(superWaterTypeface);
@@ -90,6 +95,13 @@ public final class NativeLoadingIndicatorView extends View {
 
     public void setLoadingTitle(String title) {
         loadingTitle = formatSuperWaterText(safeText(title, "WORDS OF THE DAY"));
+        postInvalidateOnAnimation();
+    }
+
+    public void setLoadingDetail(String detail) {
+        loadingDetail = safeText(detail).trim();
+        setContentDescription(loadingStatus + ". " + loadingDetail + " "
+                + Math.round(loadingProgress * 100f) + "%");
         postInvalidateOnAnimation();
     }
 
@@ -429,6 +441,18 @@ public final class NativeLoadingIndicatorView extends View {
         canvas.drawRoundRect(progressBounds, progressHeight / 2f, progressHeight / 2f, progressTrack);
         progressBounds.right = progressLeft + progressWidth * loadingProgress;
         canvas.drawRoundRect(progressBounds, progressHeight / 2f, progressHeight / 2f, progressFill);
+
+        if (!loadingDetail.isEmpty()) {
+            detailPaint.setTextSize(12f * density);
+            drawExampleText(
+                    canvas,
+                    loadingDetail,
+                    centerX,
+                    lowerCenterY + 52f * density,
+                    detailPaint,
+                    getWidth() - 48f * density
+            );
+        }
     }
 
     private void drawLoadingCardAt(Canvas canvas, RectF bounds, int index, float translateX) {

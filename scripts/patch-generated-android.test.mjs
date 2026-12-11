@@ -103,6 +103,8 @@ describe("reproducible Android Firebase bootstrap", () => {
     expect(patcherSource).toMatch(/ANDROID_JAVA_TEMPLATE_FILES\s*=\s*\[[\s\S]*?"Application\.java"/u);
     expect(patcherSource).toContain('"NativeMetaAnalytics.java"');
     expect(patcherSource).toContain('"NativeWebViewStartup.java"');
+    expect(patcherSource).toContain('"NativeBillingAsyncBridge.java"');
+    expect(patcherSource).toContain('"NativeCapabilitiesAsyncBridge.java"');
 
     const applicationTemplate = fs.readFileSync(
       path.join(PROJECT_ROOT, "scripts", "android-template", "Application.java"),
@@ -114,7 +116,7 @@ describe("reproducible Android Firebase bootstrap", () => {
     expect(applicationTemplate).toContain("FirebaseAnalytics.getInstance(this)");
     expect(applicationTemplate).toContain("FirebaseAnalytics.Event.APP_OPEN");
     expect(applicationTemplate).toContain("ProcessLifecycleOwner.get().getLifecycle().addObserver");
-    expect(applicationTemplate).toContain("NativeWebViewStartup.initializeAtProcessStart(this);");
+    expect(applicationTemplate).toContain("NativeWebViewStartup.initializeAtProcessStart(this, shouldPreloadWebViewProvider());");
     expect(applicationTemplate).not.toContain("NativeMetaAnalytics.initialize(this);");
 
     const metaTemplate = fs.readFileSync(
@@ -123,7 +125,7 @@ describe("reproducible Android Firebase bootstrap", () => {
     );
     expect(metaTemplate).toContain("fb_mobile_purchase");
     expect(metaTemplate).toContain('case "fd_login":');
-    expect(metaTemplate).toContain('case "fd_login":\n                return sourceEvent;');
+    expect(metaTemplate).toMatch(/case "fd_login":\s+return sourceEvent;/u);
     expect(metaTemplate).toContain('case "fd_card_added":');
     expect(metaTemplate).toContain('return sourceEvent;');
     expect(metaTemplate).toContain('"fd_play_review_requested"');
@@ -177,6 +179,9 @@ describe("reproducible Android Firebase bootstrap", () => {
     expect(webViewClientSource).toContain("window.__foxiesDeckNativeMediaDiagnostics");
     expect(webViewClientSource).toContain("createServiceWorkerClient()");
     expect(webViewClientSource).toContain("return intercept(");
+    expect(webViewClientSource).toContain("isViteServerAuthCallback(uri)");
+    expect(webViewClientSource).toContain("OAuth/email verification must execute the existing server-side");
+    expect(webViewClientSource).toContain("if (isViteServerAuthCallback(uri)) return false;");
 
     const mediaStoreSource = fs.readFileSync(
       path.join(PROJECT_ROOT, "scripts", "android-template", "NativeMediaStore.java"),
@@ -197,6 +202,75 @@ describe("reproducible Android Firebase bootstrap", () => {
     expect(serviceWorkerSetupIndex).toBeGreaterThanOrEqual(0);
     expect(serviceWorkerSetupIndex).toBeLessThan(webViewConstructionIndex);
     expect(launcherActivitySource).toContain("mediaWebViewClient.attachWebView(webView)");
+    const cookieFlushPauseStart = launcherActivitySource.indexOf("protected void onPause()");
+    const cookieFlushPauseEnd = launcherActivitySource.indexOf("private boolean isOfflineScreenVisible()", cookieFlushPauseStart);
+    const cookieFlushPauseSource = launcherActivitySource.slice(cookieFlushPauseStart, cookieFlushPauseEnd);
+    expect(cookieFlushPauseStart).toBeGreaterThanOrEqual(0);
+    expect(cookieFlushPauseEnd).toBeGreaterThan(cookieFlushPauseStart);
+    expect(cookieFlushPauseSource).toContain("super.onPause();");
+    expect(cookieFlushPauseSource).toContain("CookieManager.getInstance().flush();");
+    const bridgeSetupStart = launcherActivitySource.indexOf('Trace.beginSection("FD:WebView.javascriptBridges")');
+    const bridgeSetupEnd = launcherActivitySource.indexOf("Trace.endSection();", bridgeSetupStart);
+    const bridgeSetupSource = launcherActivitySource.slice(bridgeSetupStart, bridgeSetupEnd);
+    const legacyBridgeBranch = bridgeSetupSource.indexOf("Existing installed Next.js shells retain");
+    expect(bridgeSetupSource).toContain("WebViewCompat.addWebMessageListener(");
+    expect(bridgeSetupSource.slice(0, legacyBridgeBranch)).not.toContain("addJavascriptInterface(");
+    expect(bridgeSetupSource.slice(legacyBridgeBranch)).toContain("addJavascriptInterface(");
+    const nativeEntrySurfaceMatch = launcherActivitySource.match(
+      /private void showNativeEntrySurface\(WebView sharedWebView\)\s*\{([\s\S]*?)\n    \}/u,
+    );
+    expect(nativeEntrySurfaceMatch?.[1]).toBeDefined();
+    expect(nativeEntrySurfaceMatch?.[1]).not.toMatch(/new\s+NativeEntryView\s*\(/u);
+    expect(nativeEntrySurfaceMatch?.[1]).not.toMatch(/\.addView\s*\(/u);
+    const androidTemplateSources = readTextFilesRecursively(
+      path.join(PROJECT_ROOT, "scripts", "android-template"),
+    );
+    expect(androidTemplateSources.some((source) => /\bnew\s+NativeEntryView\s*\(/u.test(source))).toBe(false);
+    const nativeEntryAssignments = Array.from(
+      launcherActivitySource.matchAll(/\bnativeEntryView\s*=(?!=)\s*([^;]+);/gu),
+      (match) => match[1].trim(),
+    );
+    expect(nativeEntryAssignments.every((value) => value === "null")).toBe(true);
+    expect(launcherActivitySource).toMatch(/private boolean isNativeEntryEnabled\(\)\s*\{\s*\/\/[\s\S]*?\breturn false;\s*\}/u);
+    expect(launcherActivitySource).not.toContain("native_entry_enabled");
+    expect(launcherActivitySource).not.toContain("FOXIESDECK_NATIVE_ENTRY_ENABLED");
+    expect(launcherActivitySource).toContain("dispatchViteNativeCapability");
+    expect(launcherActivitySource).toContain("FoxiesDeckNativeApp");
+    expect(launcherActivitySource).toContain("showViteBridgeCompatibilityError");
+
+    const capabilitiesBridgeSource = fs.readFileSync(
+      path.join(PROJECT_ROOT, "scripts", "android-template", "NativeCapabilitiesAsyncBridge.java"),
+      "utf8",
+    );
+    expect(capabilitiesBridgeSource).toContain("isMainFrame");
+    expect(capabilitiesBridgeSource).toContain('"www.foxiesdeck.com"');
+    expect(capabilitiesBridgeSource).toContain('"foxiesdeck.com"');
+    expect(capabilitiesBridgeSource).toContain('"https".equalsIgnoreCase(scheme)');
+    expect(capabilitiesBridgeSource).toContain("!isMainFrame");
+    expect(capabilitiesBridgeSource).toContain("isVerifiedPackagedViteDocument");
+    expect(capabilitiesBridgeSource).toContain("MAX_MESSAGE_CHARS = 128_000");
+    expect(capabilitiesBridgeSource).toContain("args.length() > 8");
+    expect(capabilitiesBridgeSource).toContain("new ArrayBlockingQueue<>(32)");
+    expect(capabilitiesBridgeSource).toContain("new ThreadPoolExecutor.AbortPolicy()");
+    expect(capabilitiesBridgeSource).toContain("replyProxy.postMessage(response.toString())");
+    const dispatchStart = launcherActivitySource.indexOf("private Object dispatchViteNativeCapability(");
+    const dispatchEnd = launcherActivitySource.indexOf("private static void requireArgCount(", dispatchStart);
+    const dispatcherSource = launcherActivitySource.slice(dispatchStart, dispatchEnd);
+    expect(dispatchStart).toBeGreaterThanOrEqual(0);
+    expect(dispatchEnd).toBeGreaterThan(dispatchStart);
+    expect(dispatcherSource).toContain('startupPreflight && (!"loading".equals(capability)');
+    expect(dispatcherSource).toContain('case "loading":');
+    expect(dispatcherSource).toContain('case "entry":');
+    expect(dispatcherSource).toContain('case "speech":');
+    expect(dispatcherSource).toContain('case "vibration":');
+    expect(dispatcherSource).toMatch(/default:\s*throw new IllegalArgumentException\("Unsupported native capability\."\)/u);
+
+    const ttsBridgeSource = fs.readFileSync(
+      path.join(PROJECT_ROOT, "scripts", "android-template", "NativeTextToSpeechBridge.java"),
+      "utf8",
+    );
+    expect(ttsBridgeSource).toContain("requireVerifiedLocalPage");
+    expect(ttsBridgeSource).toContain("isVerifiedPackagedVitePage(webView.getUrl())");
 
     const reviewActivitySource = fs.readFileSync(
       path.join(PROJECT_ROOT, "scripts", "android-template", "EventReceiverActivity.java"),
@@ -263,6 +337,10 @@ describe("reproducible Android Firebase bootstrap", () => {
         path.join(packageJavaDir, "NativeLoadingCatalog.java"),
         "utf8",
       );
+      const capabilitiesBridgeSource = fs.readFileSync(
+        path.join(packageJavaDir, "NativeCapabilitiesAsyncBridge.java"),
+        "utf8",
+      );
       const patchedGradle = fs.readFileSync(path.join(projectDir, "app", "build.gradle"), "utf8");
       const patchedManifest = fs.readFileSync(
         path.join(projectDir, "app", "src", "main", "AndroidManifest.xml"),
@@ -272,6 +350,15 @@ describe("reproducible Android Firebase bootstrap", () => {
         path.join(projectDir, "app", "src", "main", "res", "xml", "file_paths.xml"),
         "utf8",
       );
+      const notificationIcon = fs.readFileSync(
+        path.join(projectDir, "app", "src", "main", "res", "drawable", "ic_notification.xml"),
+        "utf8",
+      );
+      const proguardRules = fs.readFileSync(path.join(projectDir, "app", "proguard-rules.pro"), "utf8");
+      const pushMessagingService = fs.readFileSync(
+        path.join(packageJavaDir, "NativePushMessagingService.java"),
+        "utf8",
+      );
 
       expect(applicationSource).toContain("package com.example.app;");
       expect(applicationSource).toContain("FirebaseApp.initializeApp(this);");
@@ -279,8 +366,11 @@ describe("reproducible Android Firebase bootstrap", () => {
       expect(nativeLoadingCatalogSource).toContain("random.nextInt(index + 1)");
       expect(nativeLoadingCatalogSource).toContain("Foxy is getting ready to open");
       expect(nativeLoadingCatalogSource).toContain("new String[Math.min(8, candidates.length)]");
+      expect(capabilitiesBridgeSource).toContain("package com.example.app;");
       expect(patchedGradle).toContain("id 'com.google.gms.google-services'");
       expect(patchedGradle).toContain("implementation 'com.google.firebase:firebase-analytics'");
+      expect(patchedGradle).toContain("implementation 'com.google.firebase:firebase-messaging'");
+      expect(patchedGradle).toContain("implementation platform('com.google.firebase:firebase-bom:35.2.0')");
       expect(patchedGradle).toContain("implementation 'com.facebook.android:facebook-core:19.0.1'");
       expect(patchedGradle).toContain("implementation 'androidx.webkit:webkit:1.17.1'");
       expect(patchedGradle).toContain('resValue "string", "meta_analytics_enabled", "false"');
@@ -288,6 +378,13 @@ describe("reproducible Android Firebase bootstrap", () => {
       expect(fs.readFileSync(path.join(projectDir, "build.gradle"), "utf8")).toContain("mavenCentral()");
       expect(patchedManifest).toContain('android:name="com.example.app.Application"');
       expect(patchedManifest).toContain('android:name="com.example.app.NativeAnalyticsReceiver"');
+      expect(patchedManifest).toContain('android:name="com.example.app.NativePushMessagingService"');
+      expect(patchedManifest).toContain('android:name="com.google.firebase.MESSAGING_EVENT"');
+      expect(patchedManifest).toContain('android:name="firebase_messaging_auto_init_enabled"');
+      expect(patchedManifest).toContain('android:value="false"');
+      expect(pushMessagingService).toContain("R.drawable.ic_notification");
+      expect(notificationIcon).toContain('<vector xmlns:android=');
+      expect(proguardRules).toContain("-keep class com.example.app.NativePushMessagingService { *; }");
       expect(patchedManifest).toContain('android:exported="false"');
       expect(patchedManifest).not.toContain('android:host="event"');
       expect(patchedManifest).not.toContain('android:name="com.facebook.sdk.ApplicationId"');
@@ -367,7 +464,8 @@ describe("reproducible Android Firebase bootstrap", () => {
       expect(patchedManifest).toContain('android:name="com.facebook.sdk.AutoInitEnabled"');
       expect(patchedManifest).toContain('android:value="false"');
       expect(patchedManifest).toContain('android:name="com.google.android.gms.permission.AD_ID" />');
-      expect(patchedManifest).not.toContain('android:name="com.facebook.internal.FacebookInitProvider"');
+      expect(patchedManifest).toContain('android:name="com.facebook.internal.FacebookInitProvider"');
+      expect(patchedManifest).toContain('tools:node="remove"');
       expect(patcherOutput).toContain('"metaAnalyticsConfigured": true');
       expect(patcherOutput).not.toContain(appId);
       expect(patcherOutput).not.toContain(clientToken);
@@ -379,6 +477,61 @@ describe("reproducible Android Firebase bootstrap", () => {
       fs.rmSync(resolvedProjectDir, { recursive: true, force: true });
     }
   }, 60_000);
+});
+
+describe("packaged Vite startup failure handling", () => {
+  it("shows a retryable local error for failed critical bundle loads without remote UI fallback", () => {
+    const webViewClient = fs.readFileSync(
+      path.join(PROJECT_ROOT, "scripts", "android-template", "LocalMediaWebViewClient.java"),
+      "utf8",
+    );
+    const launcherActivity = fs.readFileSync(
+      path.join(PROJECT_ROOT, "scripts", "android-template", "LauncherActivity.java"),
+      "utf8",
+    );
+
+    expect(webViewClient).toContain("onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse errorResponse)");
+    expect(webViewClient).toContain('path.startsWith("/_vite-poc/assets/")');
+    expect(webViewClient).toContain("isVitePocUiDocumentUrl(uri.toString())");
+    expect(webViewClient).toContain("showVitePocStartupFailure(failedPath, statusOrErrorCode)");
+    expect(launcherActivity).toContain("no remote UI fallback will be attempted.");
+    expect(launcherActivity).toContain('.setPositiveButton("Retry"');
+    expect(launcherActivity).toContain("webView.reload();");
+    expect(launcherActivity).toContain('.setNegativeButton("Close"');
+    expect(launcherActivity).toContain("vitePocHandoffCompleted || vitePocStartupFailureDialogVisible");
+  });
+});
+
+describe("legacy service worker upgrade safety", () => {
+  it("retires stale workers in the APK-served preflight before opening the packaged Vite UI", () => {
+    const launcher = fs.readFileSync(
+      path.join(PROJECT_ROOT, "scripts", "android-template", "LauncherActivity.java"),
+      "utf8",
+    );
+    const webViewClient = fs.readFileSync(
+      path.join(PROJECT_ROOT, "scripts", "android-template", "LocalMediaWebViewClient.java"),
+      "utf8",
+    );
+    const loadStartUrl = launcher.match(/private void loadStartUrl\(Intent intent\)\s*\{([\s\S]*?)\n    \}/u)?.[1] ?? "";
+    const preflight = launcher.match(/private void loadViteBundleAfterServiceWorkerPreflight\(Uri launch\)\s*\{([\s\S]*?)\n    \}/u)?.[1] ?? "";
+    const preflightScript = preflight.match(/String script = ([\s\S]*?);\s*String html =/u)?.[1] ?? "";
+    const completion = launcher.match(/completeVitePocServiceWorkerPreflight\(\)\s*\{([\s\S]*?)\n        \}/u)?.[1] ?? "";
+
+    expect(loadStartUrl).toContain("loadViteBundleAfterServiceWorkerPreflight(launch);");
+    expect(preflight).toContain('appOrigin + "/_vite-poc/"');
+    expect(preflightScript).toContain("registration.scope!==localScope");
+    expect(preflightScript).toContain("registration.unregister()");
+    expect(preflightScript).toContain("workers.getRegistrations()");
+    expect(preflightScript).toContain("legacy_worker_remains");
+    expect(preflightScript).toContain("legacy_sw_preflight_failed");
+    expect(preflightScript).not.toMatch(/localStorage\.clear|caches\.delete|indexedDB\.deleteDatabase/u);
+    expect(preflight).toContain('webView.loadUrl(appOrigin + "/_vite-poc/__native_preflight__.html");');
+    expect(webViewClient).toContain('if ("/_vite-poc/__native_preflight__.html".equals(path))');
+    expect(webViewClient).toContain('String assetPath = "foxiesdeck-vite/" + relativePath;');
+    expect(completion).toContain(".putInt(VITE_LEGACY_SW_PREFLIGHT_VERSION_KEY, VITE_LEGACY_SW_PREFLIGHT_VERSION)");
+    expect(completion).toContain(".commit();");
+    expect(completion).toContain("restartWebViewAfterViteServiceWorkerCleanup");
+  });
 });
 
 describe("Android WebView file input support", () => {

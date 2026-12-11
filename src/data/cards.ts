@@ -6,6 +6,8 @@ import { CARD_EXAMPLE_SENTENCES } from "./card-examples.generated";
 import { CARD_PRONUNCIATIONS } from "./card-pronunciations.generated";
 import { CARD_TRANSLATION_MEANINGS } from "./card-translation-meanings.generated";
 import { LANGUAGE_CODES, LOCALE_CODES } from "./languages";
+import { registerVocabularyCatalog } from "@/features/cards/card-catalog-runtime";
+import { createCardSourceKey } from "./card-source-key";
 import type {
   CardExample,
   GrammarGuide,
@@ -15,6 +17,8 @@ import type {
   Tier,
   VocabularyCard,
 } from "@/types/domain";
+
+export { createCardSourceKey } from "./card-source-key";
 
 type PartOfSpeechGroup = "word" | "phrase";
 
@@ -110,16 +114,6 @@ export function isFixedPhraseTerm(term: string): boolean {
 
 export function isValidCardTerm(term: string, termKind: TermKind): boolean {
   return termKind === "word" ? WORD_PATTERN.test(term.normalize("NFC")) : FIXED_PHRASE_PATTERN.test(term.normalize("NFC"));
-}
-
-export function createCardSourceKey(
-  language: LanguageCode,
-  tier: Tier,
-  term: string,
-  partOfSpeech: string,
-  termKind: TermKind = "word",
-) {
-  return [language, tier, termKind, encodeKeyPart(term), encodeKeyPart(partOfSpeech)].join(":");
 }
 
 export function getCatalogReport(cards: VocabularyCard[]): CatalogReport {
@@ -742,10 +736,6 @@ function genericGrammar(
   return guide;
 }
 
-function encodeKeyPart(value: string) {
-  return encodeURIComponent(value.normalize("NFC").toLocaleLowerCase("en"));
-}
-
 function stableIndex(value: string, size: number) {
   let hash = 0;
 
@@ -772,4 +762,5 @@ function emptyTierCount(): Record<Tier, number> {
 }
 
 export const VOCABULARY_CARDS: VocabularyCard[] = buildCatalog();
+registerVocabularyCatalog(VOCABULARY_CARDS);
 export const CATALOG_REPORT = getCatalogReport(VOCABULARY_CARDS);

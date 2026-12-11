@@ -5,6 +5,8 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  lazy,
+  Suspense,
   useMemo,
   useRef,
   useState,
@@ -30,12 +32,10 @@ import {
   XCircle,
   Zap,
 } from "lucide-react";
-import { VOCABULARY_CARDS } from "@/data/cards";
 import { LANGUAGES } from "@/data/languages";
 import { TIER_REQUIREMENTS, TIER_STYLES } from "@/data/tiers";
 import { VocabularyCardView } from "@/features/cards/components/vocabulary-card-view";
-import { localCardRepository } from "@/features/cards/card-repository";
-import { CARD_GROUP_IMAGE_PATHS } from "@/features/cards/card-groups";
+import { CARD_GROUP_IMAGE_PATHS } from "@/features/cards/card-group-definitions";
 import {
   preloadTextQuizFeedbackMascots,
   preloadQuizFeedbackMascotAnimation,
@@ -57,7 +57,10 @@ import {
   getCharacterName,
   getCharacterVoiceProfile,
 } from "@/features/ai-practice/ai-practice-data";
-import { filterInventoryCards } from "@/features/inventory/inventory-selectors";
+import {
+  countInventoryCards,
+  filterInventoryCardMetadata,
+} from "@/features/inventory/inventory-selectors";
 import { InventoryActionError, useInventoryStore } from "@/features/inventory/inventory-store";
 import {
   getLearnedCardNextReviewAt,
@@ -66,6 +69,7 @@ import {
 } from "@/features/inventory/local-card-study-scheduler";
 import { useLocalCardStudyStore } from "@/features/inventory/local-card-study";
 import { useQuizInventoryCards } from "@/features/quiz/use-quiz-inventory-cards";
+import { recordQuizRouteDiagnostic } from "@/features/quiz/quiz-route-diagnostics";
 import { customCardRegistry } from "@/features/cards/custom-card-registry";
 import {
   getTierRequirement,
@@ -193,7 +197,6 @@ import { ChestIcon } from "@/features/quiz/components/chest-icon";
 import { QuizChestRewardGate } from "@/features/quiz/components/quiz-chest-reward-gate";
 import { QuizContinuationMotivationView } from "@/features/quiz/components/quiz-continuation-motivation-view";
 import { QuizMissionRewardsView } from "@/features/quiz/components/quiz-mission-rewards-view";
-import { QuizDeckCardAdditionView } from "@/features/quiz/components/quiz-deck-card-addition-view";
 import { QuizLeaderboardProgressView } from "@/features/quiz/components/quiz-leaderboard-progress-view";
 import type { QuizContinuationMotivationInput } from "@/features/quiz/quiz-continuation-motivations";
 import { QuizStartSplash } from "@/features/quiz/components/quiz-start-splash";
@@ -333,9 +336,18 @@ type ActiveQuizPoolSession = {
   complete: boolean;
   deckToken: number;
   generatedCategoryBonusIds: Set<string>;
+  bonusCards: VocabularyCard[];
+  deckAdditionCards: VocabularyCard[];
+  easyLearningCatalogCandidates: VocabularyCard[];
 };
 
 const QUIZ_POOL_QUICK_START_COUNT = 2;
+
+const QuizDeckCardAdditionView = lazy(() =>
+  import("@/features/quiz/components/quiz-deck-card-addition-view").then((module) => ({
+    default: module.QuizDeckCardAdditionView,
+  })),
+);
 
 function isQuizPoolReadyToStart(pool: PreparedQuizPool, hasFixedQuestionType: boolean) {
   if (pool.complete) return true;
@@ -345,7 +357,10 @@ function isQuizPoolReadyToStart(pool: PreparedQuizPool, hasFixedQuestionType: bo
 }
 
 type QuizViewTransitionDocument = Document & {
-  startViewTransition?: (update: () => void) => { finished: Promise<void> };
+  startViewTransition?: (update: () => void) => {
+    ready: Promise<void>;
+    finished: Promise<void>;
+  };
 };
 
 type PendingQuizTransition = {
@@ -464,6 +479,8 @@ const QUIZ_CARD_LEVEL_UP_ANIMATION_FALLBACK_BUFFER_MS = 40;
 const QUIZ_CARD_PROGRESS_IDLE_ROTATION_DURATION_MS = 800;
 const QUIZ_QUESTION_ENTRY_DURATION_MS = 360;
 const QUIZ_FLOW_TRANSITION_DURATION_MS = 360;
+const BONUS_REWARD_REQUEST_FALLBACK_MS = 8_000;
+const BONUS_REWARD_FLIGHT_FALLBACK_MS = 4_000;
 // The real completion signal is animationend. This small buffer is used only
 // when a WebView drops that event, so its timer cannot win the race and start
 // the transition before the final animation frame.
@@ -794,6 +811,7 @@ export function QuizStation({
     incorrect: [],
     learned: [],
   });
+  const [quizFlowTestCardsState, setQuizFlowTestCardsState] = useState<VocabularyCard[]>([]);
   const [easyLearningQuestion, setEasyLearningQuestion] = useState<MatchingBonusQuestion | null>(null);
   const [easyLearningCandidates, setEasyLearningCandidates] = useState<EasyLearningCandidate[]>([]);
   const [easyLearningCelebrationCards, setEasyLearningCelebrationCards] = useState<VocabularyCard[]>([]);
@@ -891,6 +909,7 @@ export function QuizStation({
   });
   const preparedQuizPoolRef = useRef<PreparedQuizPool | null>(null);
   const activeQuizPoolSessionRef = useRef<ActiveQuizPoolSession | null>(null);
+  const deckAdditionCandidateCards = activeQuizPoolSessionRef.current?.deckAdditionCards ?? [];
   const quizPoolPreparationTokenRef = useRef(0);
   const quizStartPreparationRef = useRef(false);
   const currentIndexRef = useRef(0);
@@ -935,6 +954,29 @@ export function QuizStation({
   }, []);
 
   useEffect(() => {
+    if (!quizFlowTest) {
+      setQuizFlowTestCardsState([]);
+      return;
+    }
+
+    let active = true;
+    void import("@/data/cards").then(({ VOCABULARY_CARDS }) => {
+      if (!active) return;
+      setQuizFlowTestCardsState(
+        VOCABULARY_CARDS
+          .filter((card) => card.language === (selectedLanguage ?? "en"))
+          .slice(0, 20),
+      );
+    }).catch(() => {
+      if (active) setQuizFlowTestCardsState([]);
+    });
+
+    return () => {
+      active = false;
+    };
+  }, [quizFlowTest, selectedLanguage]);
+
+  useEffect(() => {
     return () => {
       // Never leave a fixed snapshot or a promoted count screen behind when
       // Learn unmounts (navigation, auth redirect, or a fast route change).
@@ -942,6 +984,10 @@ export function QuizStation({
       // unmounting, so there is no next quiz screen to mount anymore.
       pendingQuizTransitionRef.current?.cancel();
       pendingQuizTransitionRef.current = null;
+      if (bonusRewardAutoAdvanceTimeoutRef.current !== null) {
+        window.clearTimeout(bonusRewardAutoAdvanceTimeoutRef.current);
+        bonusRewardAutoAdvanceTimeoutRef.current = null;
+      }
       if (bonusRewardHudExitTimeoutRef.current !== null) {
         window.clearTimeout(bonusRewardHudExitTimeoutRef.current);
       }
@@ -1417,8 +1463,11 @@ export function QuizStation({
         const transition = transitionDocument.startViewTransition!(() => {
           flushSync(update);
         });
-        // A rejected native transition must not become an unhandled promise
-        // rejection. Its update callback has already committed the state.
+        // The browser may abort the visual transition (for example after a
+        // viewport resize) even though its synchronous state update committed.
+        // Handle both native promises so that an animation-only abort cannot
+        // surface as an unhandled page error or undo the quiz state.
+        void transition.ready.catch(() => undefined);
         void transition.finished.catch(() => undefined);
         return;
       } catch {
@@ -1884,21 +1933,21 @@ export function QuizStation({
   }, [refreshEntitlements]);
 
   const eligibleInventoryCards = useMemo(
-    () => filterInventoryCards({ cards, status: mode }).filter(({ inventory, card }) =>
+    () => filterInventoryCardMetadata({ cards, status: mode }).filter(({ inventory, id, sourceKey }) =>
       mode !== "learned" || isLearnedCardDue(
-        getLocalCardStudyRecord(localStudyByCardId, inventory.cardId, card.id, card.sourceKey),
+        getLocalCardStudyRecord(localStudyByCardId, inventory.cardId, id, sourceKey),
       ),
     ),
     [cards, localStudyByCardId, mode],
   );
   const allLearnedPracticeCards = useMemo(
-    () => filterInventoryCards({ cards, status: "learned" }).filter(({ card }) => card.language !== locale),
+    () => filterInventoryCardMetadata({ cards, status: "learned" }).filter(({ language }) => language !== locale),
     [cards, locale],
   );
   const languageStats = useMemo(
     () => LANGUAGES.map((language) => ({
       ...language,
-      count: eligibleInventoryCards.filter(({ card }) => card.language === language.code).length,
+      count: eligibleInventoryCards.filter((card) => card.language === language.code).length,
     })).filter((language) => language.count > 0),
     [eligibleInventoryCards],
   );
@@ -1914,12 +1963,11 @@ export function QuizStation({
   const availableCards = useMemo(() => {
     if (!selectedLanguage) return [];
     return eligibleInventoryCards
-      .filter(({ card }) => card.language === selectedLanguage)
-      .map((item) => item.card);
+      .filter((card) => card.language === selectedLanguage);
   }, [eligibleInventoryCards, selectedLanguage]);
   const selectedLearnedPracticeCards = useMemo(
     () => selectedLanguage
-      ? filterInventoryCards({ cards, language: selectedLanguage, status: "learned" })
+      ? filterInventoryCardMetadata({ cards, language: selectedLanguage, status: "learned" })
       : allLearnedPracticeCards,
     [allLearnedPracticeCards, cards, selectedLanguage],
   );
@@ -1928,8 +1976,8 @@ export function QuizStation({
       ? selectedLearnedPracticeCards
       : allLearnedPracticeCards;
     const nextDates = languageScopedCards
-      .map(({ inventory, card }) => getLearnedCardNextReviewAt(
-        getLocalCardStudyRecord(localStudyByCardId, inventory.cardId, card.id, card.sourceKey),
+      .map(({ inventory, id, sourceKey }) => getLearnedCardNextReviewAt(
+        getLocalCardStudyRecord(localStudyByCardId, inventory.cardId, id, sourceKey),
       ))
       .filter((timestamp): timestamp is number => timestamp !== null && timestamp > Date.now());
     return nextDates.length > 0 ? Math.min(...nextDates) : null;
@@ -1945,6 +1993,26 @@ export function QuizStation({
     const hasQuizCardsForCurrentSetup =
       practiceLanguageStats.length > 0 &&
       (!selectedLanguage || (selectedLanguage !== locale && availableCards.length > 0));
+    recordQuizRouteDiagnostic({
+      layer: "quiz-station",
+      mode,
+      phase,
+      selectedLanguage,
+      locale,
+      hydrated,
+      cloudEnabled,
+      cloudLoading,
+      cloudLoadComplete,
+      cloudInventoryReady,
+      rawInventoryCardCount: cards.length,
+      eligibleInventoryCardCount: eligibleInventoryCards.length,
+      languageStats: languageStats.map(({ code, count }) => ({ code, count })),
+      practiceLanguageStats: practiceLanguageStats.map(({ code, count }) => ({ code, count })),
+      availableCardCount: availableCards.length,
+      hasQuizCardsForCurrentSetup,
+      learnedReviewNotDue,
+      redirectStarted: redirectStartedRef.current,
+    });
 
     if (learnedReviewNotDue) return;
 
@@ -2030,6 +2098,9 @@ export function QuizStation({
       return;
     }
 
+    session.bonusCards = pool.bonusCards;
+    session.deckAdditionCards = pool.deckAdditionCards;
+    session.easyLearningCatalogCandidates = pool.easyLearningCatalogCandidates;
     session.items = nextDeck.items;
     session.preparedRegularCount = Math.min(session.targetRegularCount, pool.regularItems.length);
     if (pool.complete) session.targetRegularCount = session.preparedRegularCount;
@@ -2115,6 +2186,9 @@ export function QuizStation({
         complete: pool.complete || preparedRegularCount >= targetRegularCount,
         deckToken,
         generatedCategoryBonusIds: new Set(preparedDeck.categoryBonusIds),
+        bonusCards: pool.bonusCards,
+        deckAdditionCards: pool.deckAdditionCards,
+        easyLearningCatalogCandidates: pool.easyLearningCatalogCandidates,
       };
       const repetitionCards = getUniqueCardsForRepetition(
         orderedItems
@@ -2328,7 +2402,7 @@ export function QuizStation({
     bonusRewardClaimedRef.current = false;
   }, [clearCardProgressFeedback, clearNormalAnswerAdvance]);
 
-  function handleRerollQuestion() {
+  async function handleRerollQuestion() {
     const item = deck[currentIndex];
     const cost = GEM_COSTS.rerollQuestion.amount;
 
@@ -2350,6 +2424,22 @@ export function QuizStation({
     }
 
     const rerollIndex = currentIndex;
+    setRerollingQuestion(true);
+    let catalogCards: VocabularyCard[];
+    try {
+      ({ VOCABULARY_CARDS: catalogCards } = await import("@/data/cards"));
+    } catch {
+      rollbackGemSpend(reservation);
+      setRerollingQuestion(false);
+      showMessage(t("inventory.error.operationFailed"), "error");
+      return;
+    }
+    if (currentIndexRef.current !== rerollIndex || showingAnswerRef.current) {
+      rollbackGemSpend(reservation);
+      setRerollingQuestion(false);
+      return;
+    }
+
     const preparedPool = selectedLanguage && preparedQuizPoolRef.current?.key === getQuizPoolKey(selectedLanguage)
       ? preparedQuizPoolRef.current
       : selectedLanguage
@@ -2374,6 +2464,7 @@ export function QuizStation({
         selectedLanguage ?? item.card.language,
         locale,
         `${bonusSeed}-${candidateKind}`,
+        catalogCards,
         bonusLearnedCards,
       );
       if (bonusQuestion) break;
@@ -2381,6 +2472,7 @@ export function QuizStation({
 
     if (!bonusQuestion) {
       rollbackGemSpend(reservation);
+      setRerollingQuestion(false);
       showMessage(t("inventory.error.operationFailed"), "error");
       return;
     }
@@ -2456,9 +2548,14 @@ export function QuizStation({
     const selected: EasyLearningCandidate[] = pendingCandidates.slice(0, EASY_LEARNING_BATCH_SIZE);
     const seenCardIds = new Set(selected.map(({ card }) => card.id));
     const seenTerms = new Set(selected.map(({ card }) => card.term.trim().normalize("NFKC").toLocaleLowerCase()));
+    const activePoolSession = activeQuizPoolSessionRef.current;
+    const poolCardsByInventoryId = new Map<string, VocabularyCard>();
+    for (const card of activePoolSession?.bonusCards ?? []) {
+      poolCardsByInventoryId.set(card.id, card);
+      poolCardsByInventoryId.set(card.sourceKey, card);
+    }
     const inventoryCandidates = cards.flatMap((inventoryCard): EasyLearningCandidate[] => {
-      const card = localCardRepository.findById(inventoryCard.cardId)
-        ?? customCardRegistry.findBySourceKey(inventoryCard.cardId);
+      const card = poolCardsByInventoryId.get(inventoryCard.cardId);
       if (!card || card.language !== selectedLanguage) return [];
       return [{ card, inventoryCard, source: inventoryCard.status === "learned" ? "learned" : "active" }];
     });
@@ -2483,9 +2580,9 @@ export function QuizStation({
       return rightTime - leftTime;
     });
     const ownedIds = new Set(inventoryCandidates.map(({ card }) => card.id));
-    const catalogCandidates = shuffle(VOCABULARY_CARDS
-      .filter((card) => card.language === selectedLanguage && !ownedIds.has(card.id))
-      .map((card) => ({ card, inventoryCard: null, source: "catalog" as const })));
+    const catalogCandidates = shuffle(activePoolSession?.easyLearningCatalogCandidates ?? [])
+      .filter((card) => !ownedIds.has(card.id))
+      .map((card) => ({ card, inventoryCard: null, source: "catalog" as const }));
 
     let question: MatchingBonusQuestion | null = null;
     const fillerPriority = [...learnedCandidates, ...activeCandidates, ...catalogCandidates];
@@ -3108,6 +3205,7 @@ export function QuizStation({
   const finishBonusRewardFlow = useCallback(() => {
     if (
       bonusRewardFlowCompletedRef.current ||
+      !bonusRewardServerSettledRef.current ||
       !bonusPointFlightDoneRef.current ||
       !bonusGemFlightDoneRef.current
     ) {
@@ -3140,6 +3238,30 @@ export function QuizStation({
     advanceQuizRef.current({ skipRankUpCheck: true });
   }, [deferPendingRankCheck, pendingStreak, refreshStats, transitionToStreakCelebration]);
 
+  function scheduleBonusRewardFlowWatchdog(requestId: number, delayMs: number) {
+    if (bonusRewardAutoAdvanceTimeoutRef.current !== null) {
+      window.clearTimeout(bonusRewardAutoAdvanceTimeoutRef.current);
+    }
+
+    bonusRewardAutoAdvanceTimeoutRef.current = window.setTimeout(() => {
+      bonusRewardAutoAdvanceTimeoutRef.current = null;
+      if (
+        requestId !== bonusRewardRequestRef.current ||
+        bonusRewardFlowCompletedRef.current
+      ) {
+        return;
+      }
+
+      // WebViews can drop animation callbacks and requests can stall. Neither
+      // is allowed to strand the learner on the collected-reward overlay.
+      bonusRewardServerSettledRef.current = true;
+      bonusPointFlightDoneRef.current = true;
+      bonusGemFlightDoneRef.current = true;
+      finishBonusGemDisplay(bonusGemFinalBalancesRef.current);
+      finishBonusRewardFlow();
+    }, delayMs);
+  }
+
   function handleBonusRewardCollect() {
     if (bonusRewardClaimedRef.current) return;
 
@@ -3158,6 +3280,7 @@ export function QuizStation({
     bonusGemFlightDoneRef.current = false;
     bonusRewardFlowCompletedRef.current = false;
     const rewardRequestId = ++bonusRewardRequestRef.current;
+    scheduleBonusRewardFlowWatchdog(rewardRequestId, BONUS_REWARD_REQUEST_FALLBACK_MS);
 
     if (quizSessionId) {
       void awardQuizBonusPoints(quizSessionId, item.bonusId)
@@ -3190,6 +3313,8 @@ export function QuizStation({
             return;
           }
 
+          scheduleBonusRewardFlowWatchdog(rewardRequestId, BONUS_REWARD_FLIGHT_FALLBACK_MS);
+
           if (!awarded && result.success) {
             bonusPointFlightDoneRef.current = true;
           }
@@ -3213,6 +3338,8 @@ export function QuizStation({
             return;
           }
 
+          scheduleBonusRewardFlowWatchdog(rewardRequestId, BONUS_REWARD_FLIGHT_FALLBACK_MS);
+
           const pointFlightWasDone = bonusPointFlightDoneRef.current;
           bonusPointFlightDoneRef.current = pointFlightWasDone;
           bonusGemFlightDoneRef.current = true;
@@ -3226,6 +3353,7 @@ export function QuizStation({
       bonusGemFlightDoneRef.current = true;
       setBonusPointFlightEnabled(true);
       setBonusRewardReady(true);
+      scheduleBonusRewardFlowWatchdog(rewardRequestId, BONUS_REWARD_FLIGHT_FALLBACK_MS);
     }
   }
 
@@ -4436,9 +4564,7 @@ export function QuizStation({
       currentQuizResultPoints: user?.profile.quizResultPoints ?? quizResultPointsBaseRef.current,
       startingQuizResultPoints: quizResultPointsBaseRef.current,
     });
-    const quizFlowTestCards = VOCABULARY_CARDS.filter(
-      (card) => card.language === (selectedLanguage ?? "en"),
-    ).slice(0, 20);
+    const quizFlowTestCards = quizFlowTestCardsState;
     const quizFlowTestResults: QuizResult = {
       correct: quizFlowTestCards.slice(0, 10),
       incorrect: [],
@@ -4468,11 +4594,11 @@ export function QuizStation({
         .map((item) => item.card.id),
     ).size;
     const remainingActiveCards = selectedLanguage
-      ? filterInventoryCards({
+      ? countInventoryCards({
           cards,
           language: selectedLanguage,
           status: "active",
-        }).length
+        })
       : 0;
     const advancedCardProgress = Object.fromEntries(
       resultAchievementCards.advancedCards.map((card) => {
@@ -4494,6 +4620,7 @@ export function QuizStation({
             mode={mode}
             presentationMode={quizPresentationMode}
             selectedLanguage={selectedLanguage}
+            deckAdditionCandidateCards={deckAdditionCandidateCards}
             results={quizFlowTest ? quizFlowTestResults : results}
             earnedPoints={earnedPoints}
             selectedCount={quizFlowTest ? 10 : selectedCount}
@@ -5443,6 +5570,7 @@ function buildFallbackBonusQuestion(
   language: LanguageCode,
   locale: LocaleCode,
   seed: string,
+  catalogCards: readonly VocabularyCard[],
   learnedCards: VocabularyCard[] = [],
 ): BonusQuestion | null {
   if (kind === "matching") {
@@ -5450,14 +5578,14 @@ function buildFallbackBonusQuestion(
   }
 
   if (kind === "sentence-order") {
-    return buildFallbackSentenceOrderQuestion(cards, seed, locale);
+    return buildFallbackSentenceOrderQuestion(cards, seed, catalogCards, locale);
   }
 
   if (kind === "category-sort") {
-    return buildFallbackCategoryBonusQuestion(language, seed, cards);
+    return buildFallbackCategoryBonusQuestion(language, seed, catalogCards, cards);
   }
 
-  return buildImposterBonusQuestion(language, seed, cards);
+  return buildImposterBonusQuestion(language, seed, catalogCards, cards);
 }
 
 function isBonusQuizItem(item: QuizItem): item is BonusQuizItem {
@@ -8006,6 +8134,7 @@ type ResultFlowViewProps = {
   mode: PracticeMode;
   presentationMode?: QuizPresentationMode;
   selectedLanguage: LanguageCode | null;
+  deckAdditionCandidateCards?: VocabularyCard[];
   results: QuizResult;
   earnedPoints?: number;
   selectedCount: number | null;
@@ -8053,6 +8182,7 @@ type ResultFlowViewProps = {
 
 export function ResultFlowView({
   selectedLanguage,
+  deckAdditionCandidateCards = [],
   presentationMode = "classic",
   ownedCardCount = 0,
   showResultMessage = false,
@@ -8454,12 +8584,15 @@ export function ResultFlowView({
           />
         ) : null}
         {resultStageVisible && deckCardAdditionVisible ? (
-          <QuizDeckCardAdditionView
-            key={selectedLanguage ?? "en"}
-            language={selectedLanguage ?? "en"}
-            onContinue={handleDeckCardAdditionContinue}
-            onActionPress={playResultActionPress}
-          />
+          <Suspense fallback={null}>
+            <QuizDeckCardAdditionView
+              key={selectedLanguage ?? "en"}
+              language={selectedLanguage ?? "en"}
+              candidateCards={deckAdditionCandidateCards}
+              onContinue={handleDeckCardAdditionContinue}
+              onActionPress={playResultActionPress}
+            />
+          </Suspense>
         ) : null}
         {resultStageVisible && leaderboardProgressVisible ? (
           <QuizLeaderboardProgressView
@@ -8524,12 +8657,15 @@ export function ResultFlowView({
         />
       ) : null}
       {deckCardAdditionVisible ? (
-        <QuizDeckCardAdditionView
-          key={selectedLanguage ?? "en"}
-          language={selectedLanguage ?? "en"}
-          onContinue={handleDeckCardAdditionContinue}
-          onActionPress={playResultActionPress}
-        />
+        <Suspense fallback={null}>
+          <QuizDeckCardAdditionView
+            key={selectedLanguage ?? "en"}
+            language={selectedLanguage ?? "en"}
+            candidateCards={deckAdditionCandidateCards}
+            onContinue={handleDeckCardAdditionContinue}
+            onActionPress={playResultActionPress}
+          />
+        </Suspense>
       ) : null}
       {leaderboardProgressVisible ? (
         <QuizLeaderboardProgressView

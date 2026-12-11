@@ -21,7 +21,9 @@ const ROOT = path.resolve(__dirname, "..");
 const PROJECT_DIR = path.resolve(
   process.env.TWA_PROJECT_DIR || path.join(ROOT, "com.foxiesdeck")
 );
-const PASSWORD_FILE = path.join(PROJECT_DIR, ".keystore-passwords");
+const PASSWORD_FILE = process.env.TWA_KEYSTORE_PASSWORD_FILE
+  ? path.resolve(process.env.TWA_KEYSTORE_PASSWORD_FILE)
+  : path.join(PROJECT_DIR, ".keystore-passwords");
 const CONFIG_FILE = path.join(os.homedir(), ".bubblewrap", "config.json");
 const CANONICAL_KEYSTORE_PATH = path.resolve("C:/Users/CASPER/user.keystore");
 const CANONICAL_KEYSTORE_ALIAS = "yeiexl";
@@ -140,6 +142,7 @@ function findBundletoolJar() {
   const candidates = [
     process.env.BUNDLETOOL_JAR,
     path.join(ROOT, "bundletool-all-1.18.3.jar"),
+    path.join(ROOT, ".android-migration-tools", "bundletool-all-1.18.3.jar"),
     path.join(os.tmpdir(), "bundletool-all-1.18.3.jar"),
   ].filter(Boolean);
 

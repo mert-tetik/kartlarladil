@@ -4,6 +4,8 @@ import { z } from "zod";
 import { getCurrentAuthUser } from "@/features/auth/auth-session";
 import { isLanguageCode, isLocaleCode } from "@/data/languages";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { PREFERRED_TIERS } from "@/features/auth/preferred-tier";
+import { saveOnboardingProfile } from "@/features/auth/profile-service";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -11,6 +13,7 @@ export const dynamic = "force-dynamic";
 const inputSchema = z.object({
   uiLocale: z.string().max(16),
   learningLanguage: z.string().max(16),
+  preferredTier: z.enum(PREFERRED_TIERS).optional(),
   profilePictureIndex: z.number().int().min(0).max(18),
 }).strict();
 
@@ -22,13 +25,12 @@ export async function POST(request: Request) {
     return NextResponse.json({ status: "error", errorCode: "invalid_request" }, { status: 400 });
   }
   const supabase = await createSupabaseServerClient();
-  const { error } = await supabase.from("user_profiles").update({
-    preferred_ui_locale: parsed.data.uiLocale,
-    preferred_language_code: parsed.data.learningLanguage,
-    profile_picture_index: parsed.data.profilePictureIndex,
-    onboarding_completed: true,
-    updated_at: new Date().toISOString(),
-  }).eq("user_id", user.id);
+  const { error } = await saveOnboardingProfile(supabase, user.id, {
+    preferredUiLocale: parsed.data.uiLocale,
+    preferredLanguageCode: parsed.data.learningLanguage,
+    ...(parsed.data.preferredTier !== undefined ? { preferredTier: parsed.data.preferredTier } : {}),
+    profilePictureIndex: parsed.data.profilePictureIndex,
+  });
   if (error) return NextResponse.json({ status: "error", errorCode: "onboarding_save_failed" }, { status: 500 });
   const response = NextResponse.json({ status: "success" });
   response.headers.set("Cache-Control", "no-store, private");

@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { vi } from "vitest";
 import { LearnQuizShell } from "@/app/learn/components/learn-quiz-shell";
 import { VOCABULARY_CARDS } from "@/data/cards";
+import { registerVocabularyCatalog } from "@/features/cards/card-catalog-runtime";
 import { useInventoryStore } from "@/features/inventory/inventory-store";
 import { LocaleProvider } from "@/i18n/locale-provider";
 import type { AuthShellUser } from "@/features/auth/auth-types";
@@ -49,9 +50,10 @@ vi.mock("@/features/subscriptions/components/upgrade-dialog", () => ({
 }));
 
 vi.mock("@/features/quiz/components/quiz-station", () => ({
-  QuizStation: ({ mode, onPhaseChange }: { mode: string; onPhaseChange?: (phase: "quiz") => void }) => (
+  QuizStation: ({ mode, onPhaseChange }: { mode: string; onPhaseChange?: (phase: "quiz" | "count") => void }) => (
     <div data-testid="quiz-station" data-mode={mode}>
       <button type="button" onClick={() => onPhaseChange?.("quiz")}>Begin questions</button>
+      <button type="button" onClick={() => onPhaseChange?.("count")}>Enter quiz count</button>
     </div>
   ),
 }));
@@ -66,8 +68,10 @@ vi.mock("@/features/inventory/cloud-actions", () => ({
 
 describe("LearnQuizShell", () => {
   const englishCard = VOCABULARY_CARDS.find((card) => card.language === "en")!;
+  const germanCard = VOCABULARY_CARDS.find((card) => card.language === "de")!;
 
   beforeEach(() => {
+    registerVocabularyCatalog(VOCABULARY_CARDS);
     window.localStorage.clear();
     routerReplaceMock.mockReset();
     authSessionMock.current = null;
@@ -288,6 +292,38 @@ describe("LearnQuizShell", () => {
 
     expect(routerReplaceMock).not.toHaveBeenCalled();
     expect(screen.getByTestId("quiz-station")).toBeInTheDocument();
+  });
+
+  it("keeps quiz setup available while the full vocabulary catalog is deferred", async () => {
+    registerVocabularyCatalog([]);
+    useInventoryStore.setState({
+      cards: [createInventoryCard(germanCard.id)],
+      attempts: [],
+      hydrated: true,
+      cloudEnabled: false,
+      cloudLoading: false,
+      cloudLoadComplete: true,
+    });
+
+    render(
+      <LocaleProvider initialLocale="en">
+        <LearnQuizShell
+          title="Learn cards"
+          description="Study your cards"
+          initialMode="active"
+          initialLanguage="de"
+        />
+      </LocaleProvider>,
+    );
+
+    expect(screen.getByTestId("quiz-station")).toBeInTheDocument();
+    expect(routerReplaceMock).not.toHaveBeenCalled();
+
+    act(() => registerVocabularyCatalog(VOCABULARY_CARDS));
+    fireEvent.click(await screen.findByRole("button", { name: "Enter quiz count" }));
+
+    await waitFor(() => expect(screen.getByTestId("quiz-station")).toBeInTheDocument());
+    expect(routerReplaceMock).not.toHaveBeenCalled();
   });
 
   it("waits for the authenticated cloud inventory before deciding it is empty", async () => {

@@ -37,7 +37,7 @@ export function LoginForm({ nextPath, message }: { nextPath: string; message?: s
         </Link>
       </div>
 
-      <SubmitButton className="w-full" pendingLabel={t("auth.login.pending")}>
+      <SubmitButton className="w-full bg-white text-black hover:bg-white/90" pendingLabel={t("auth.login.pending")}>
         {t("auth.login.title")}
       </SubmitButton>
     </form>

@@ -12,12 +12,14 @@ import {
 } from "react";
 import { useAuthSession } from "@/features/auth/auth-client";
 import { joinInventoryCards } from "@/features/inventory/inventory-selectors";
+import { useVocabularyCatalogVersion } from "@/features/cards/use-vocabulary-catalog";
 import { useSubscription } from "@/features/subscriptions/subscription-client";
 import { useInventoryStore } from "@/features/inventory/inventory-store";
 import { shouldClearInventoryForSession } from "@/features/inventory/inventory-session-cache";
 import {
   EMPTY_PROGRESS_STATS,
   calculateProgressStats,
+  calculateProgressStatsFromInventory,
   mergeBonusPoints,
 } from "@/features/progress/progress-stats";
 import { getProfilePointTotal } from "@/features/progress/point-sources";
@@ -93,6 +95,7 @@ function writeCachedProgressStats(ownerKey: string, stats: ProgressStats) {
 }
 
 export function ProgressStatsProvider({ children }: { children: ReactNode }) {
+  const vocabularyCatalogVersion = useVocabularyCatalogVersion();
   const pathname = usePathname();
   const isVisualTestMode = isMissionVisualTestRoute(pathname);
   const { user, isSessionReady, refreshProfile } = useAuthSession();
@@ -200,11 +203,13 @@ export function ProgressStatsProvider({ children }: { children: ReactNode }) {
 
     const inventoryIsSafeForOwner = ownerUserId === null || ownerUserId === (user?.id ?? null);
     const safeCards = inventoryIsSafeForOwner ? cards : [];
-    const baseStats = calculateProgressStats(joinInventoryCards(safeCards));
+    const baseStats = vocabularyCatalogVersion > 0
+      ? calculateProgressStats(joinInventoryCards(safeCards))
+      : calculateProgressStatsFromInventory(safeCards);
     const bonusPoints = getProfilePointTotal(user?.profile);
 
     return mergeBonusPoints(baseStats, bonusPoints);
-  }, [cards, hydrated, ownerUserId, user?.id, user?.profile]);
+  }, [cards, hydrated, ownerUserId, user?.id, user?.profile, vocabularyCatalogVersion]);
 
   const stats = useMemo(() => {
     const localInventoryIsUsable = ownerUserId === (user?.id ?? null) || (user && ownerUserId === null && cards.length > 0);

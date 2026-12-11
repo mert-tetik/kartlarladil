@@ -21,8 +21,6 @@ import { canUseSuperWater, formatSuperWaterText } from "@/lib/super-water";
 import { useVibration } from "@/lib/vibration";
 import type { SubscriptionPlan } from "@/types/domain";
 
-const MOBILE_LOGOUT_AUTH_KEY = "foxiesdeck:mobile-logout-auth";
-const MOBILE_LOGOUT_AUTH_EVENT = "foxiesdeck:mobile-logout-auth-requested";
 const MOBILE_BREAKPOINT_MEDIA_QUERY = "(max-width: 1023px)";
 const ACCOUNT_MENU_EXIT_DURATION_MS = 180;
 
@@ -126,6 +124,12 @@ export function AccountMenu({ user, navbar = false }: { user: AuthShellUser; nav
     document.addEventListener("mousedown", handlePointerDown);
     return () => document.removeEventListener("mousedown", handlePointerDown);
   }, [closeMenu]);
+
+  useEffect(() => {
+    const openFromNativeEntry = () => openMenu();
+    window.addEventListener("foxiesdeck:native-open-account", openFromNativeEntry);
+    return () => window.removeEventListener("foxiesdeck:native-open-account", openFromNativeEntry);
+  }, [openMenu]);
 
   useEffect(() => () => {
     if (menuCloseTimerRef.current !== null) {
@@ -328,12 +332,6 @@ export function AccountMenu({ user, navbar = false }: { user: AuthShellUser; nav
             <button
               type="submit"
               role="menuitem"
-              onClick={() => {
-                if (typeof window !== "undefined" && isMobileMenu) {
-                  window.sessionStorage.setItem(MOBILE_LOGOUT_AUTH_KEY, "1");
-                  window.dispatchEvent(new Event(MOBILE_LOGOUT_AUTH_EVENT));
-                }
-              }}
               className="mt-1 flex w-full items-center gap-3 rounded-md bg-red-600 px-3 py-2 text-left font-semibold text-foreground-inverse transition-colors hover:bg-red-700 focus-visible:outline-none"
             >
               <LogOut className="size-4" aria-hidden="true" />

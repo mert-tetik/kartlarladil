@@ -1,10 +1,15 @@
-import { TIER_REQUIREMENTS } from "@/data/tiers";
 import { getPrimaryCardTranslation, getStudyLocale } from "@/features/cards/card-localization";
 import {
   buildDefinitionQuizQuestion,
   shouldUseDefinitionQuestion,
 } from "@/features/quiz/definition-quiz";
-import { createId } from "@/lib/utils";
+export {
+  addCardToInventory,
+  applyAnswerProgress,
+  createInventoryCard,
+  createPracticeAttempt,
+  getTierRequirement,
+} from "@/features/quiz/quiz-engine-core";
 import type {
   InventoryCard,
   ListeningQuizQuestion,
@@ -24,52 +29,9 @@ export const LISTENING_QUESTION_PROBABILITY = 1 / 5;
 
 export { buildDefinitionQuizQuestion, shouldUseDefinitionQuestion };
 
-export function getTierRequirement(tier: Tier) {
-  return TIER_REQUIREMENTS[tier];
-}
-
-export function createInventoryCard(cardId: string, now = new Date().toISOString()): InventoryCard {
-  return {
-    cardId,
-    status: "active",
-    correctCount: 0,
-    addedAt: now,
-  };
-}
-
-export function addCardToInventory(cards: InventoryCard[], cardId: string, now = new Date().toISOString()) {
-  if (cards.some((card) => card.cardId === cardId)) {
-    return cards;
-  }
-
-  return [...cards, createInventoryCard(cardId, now)];
-}
-
-export function applyAnswerProgress(
-  inventoryCard: InventoryCard,
-  vocabularyCard: VocabularyCard,
-  isCorrect: boolean,
-  now = new Date().toISOString(),
-): InventoryCard {
-  // Users cannot mark cards learned manually. Correct answers advance the card;
-  // incorrect answers leave its existing progress intact instead of punishing it.
-  const nextCorrectCount = isCorrect
-    ? inventoryCard.correctCount + 1
-    : inventoryCard.correctCount;
-  const learned = nextCorrectCount >= getTierRequirement(vocabularyCard.tier);
-
-  return {
-    ...inventoryCard,
-    correctCount: nextCorrectCount,
-    status: learned ? "learned" : inventoryCard.status,
-    learnedAt: learned ? inventoryCard.learnedAt ?? now : inventoryCard.learnedAt,
-  };
-}
-
 function shuffle<T>(items: T[]) {
   return [...items].sort(() => Math.random() - 0.5);
 }
-
 export function buildQuizQuestion(card: VocabularyCard, allCards: VocabularyCard[], locale: LocaleCode = "tr"): QuizQuestion {
   const correctAnswer = getPrimaryCardTranslation(card, locale);
   const localeCompatibleCards = allCards.filter(
@@ -318,23 +280,4 @@ function levenshteinDistance(a: string, b: string) {
   }
 
   return matrix[b.length][a.length];
-}
-
-export function createPracticeAttempt(input: {
-  cardId: string;
-  selectedAnswer: string;
-  correctAnswer: string;
-  isCorrect: boolean;
-  mode: PracticeMode;
-  now?: string;
-}): PracticeAttempt {
-  return {
-    id: createId("attempt"),
-    cardId: input.cardId,
-    selectedAnswer: input.selectedAnswer,
-    correctAnswer: input.correctAnswer,
-    isCorrect: input.isCorrect,
-    mode: input.mode,
-    createdAt: input.now ?? new Date().toISOString(),
-  };
 }

@@ -66,6 +66,8 @@ export function PostPracticeTutorial({ onComplete }: PostPracticeTutorialProps) 
   }, []);
 
   useEffect(() => {
+    if (!isMobile) return;
+
     if (typeof document === "undefined") return;
 
     const previousOverflow = document.body.style.overflow;
@@ -81,7 +83,7 @@ export function PostPracticeTutorial({ onComplete }: PostPracticeTutorialProps) 
       document.body.style.touchAction = previousTouchAction;
       document.body.style.overscrollBehavior = previousOverscrollBehavior;
     };
-  }, []);
+  }, [isMobile]);
 
   if (!isMobile) {
     return null;

@@ -160,6 +160,7 @@ export function MobileEmailAuthForm({
           disabled={registerSubmitLocked}
           className={cn(
             "mt-2 h-14 w-full text-base font-bold",
+            !isRegister && "bg-white text-black hover:bg-white/90",
             registerSubmitLocked &&
               "border border-border bg-background-muted text-foreground-muted shadow-none",
           )}

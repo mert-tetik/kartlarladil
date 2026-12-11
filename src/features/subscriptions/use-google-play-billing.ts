@@ -19,6 +19,12 @@ import {
   type AnalyticsEventProperties,
   type AnalyticsPurchaseSource,
 } from "@/lib/analytics-events";
+import {
+  NATIVE_BILLING_PURCHASE_TIMEOUT_MS,
+  NATIVE_BILLING_QUERY_TIMEOUT_MS,
+  requestNativeBillingAsync,
+} from "@/features/subscriptions/native-billing-async";
+import { getNativeBillingChannel } from "@/lib/native-bridge-channels";
 
 interface PurchaseAnalyticsContext {
   source?: AnalyticsPurchaseSource;
@@ -53,8 +59,9 @@ export function useGooglePlayBilling() {
 
   const nativeBilling =
     typeof window !== "undefined" ? window.FoxiesDeckNativeBilling ?? null : null;
+  const nativeBillingAsync = getNativeBillingChannel();
   const isSupported =
-    nativeBilling !== null ||
+    nativeBilling !== null || nativeBillingAsync !== null ||
     (typeof window !== "undefined" && typeof window.getDigitalGoodsService === "function");
 
   const clearError = useCallback(() => setError(null), []);
@@ -74,11 +81,16 @@ export function useGooglePlayBilling() {
 
   const getProductDetails = useCallback(
     async (sku: string | string[]) => {
-      if (nativeBilling) {
+      if (nativeBillingAsync || nativeBilling) {
         const skus = Array.isArray(sku) ? sku : [sku];
-        const details = parseNativeBillingResponse<DigitalGoodsItemDetails[]>(
-          nativeBilling.getDetails(JSON.stringify(skus)),
-        );
+        const raw = nativeBillingAsync
+          ? await requestNativeBillingAsync(
+              "getDetails",
+              { itemIdsJson: JSON.stringify(skus) },
+              NATIVE_BILLING_QUERY_TIMEOUT_MS,
+            )
+          : nativeBilling!.getDetails(JSON.stringify(skus));
+        const details = parseNativeBillingResponse<DigitalGoodsItemDetails[]>(raw);
         return Array.isArray(sku) ? details : (details[0] ?? null);
       }
 
@@ -87,7 +99,7 @@ export function useGooglePlayBilling() {
       const details = await service.getDetails(skus);
       return Array.isArray(sku) ? details : (details[0] ?? null);
     },
-    [getService, nativeBilling],
+    [getService, nativeBilling, nativeBillingAsync],
   );
 
   const purchase = useCallback(
@@ -99,7 +111,7 @@ export function useGooglePlayBilling() {
       setError(null);
 
       try {
-        if (nativeBilling) {
+        if (nativeBillingAsync || nativeBilling) {
           let productDetails: DigitalGoodsItemDetails | null = null;
           try {
             productDetails = await getProductDetails(sku) as DigitalGoodsItemDetails | null;
@@ -107,9 +119,14 @@ export function useGooglePlayBilling() {
             // Purchase verification remains authoritative; price metadata is best-effort.
           }
 
-          const purchase = parseNativeBillingResponse<NativePurchaseResult>(
-            nativeBilling.purchase(sku),
-          );
+          const rawPurchase = nativeBillingAsync
+            ? await requestNativeBillingAsync(
+                "purchase",
+                { itemId: sku },
+                NATIVE_BILLING_PURCHASE_TIMEOUT_MS,
+              )
+            : nativeBilling!.purchase(sku);
+          const purchase = parseNativeBillingResponse<NativePurchaseResult>(rawPurchase);
           if (purchase.status !== "success" || !purchase.purchaseToken) {
             throw new Error(purchase.message || "Google Play purchase failed.");
           }
@@ -209,7 +226,7 @@ export function useGooglePlayBilling() {
         setIsLoading(false);
       }
     },
-    [applyVerifiedEntitlements, getProductDetails, getService, nativeBilling],
+    [applyVerifiedEntitlements, getProductDetails, getService, nativeBilling, nativeBillingAsync],
   );
 
   const restorePurchases = useCallback(async ({ source = "automatic" }: RestoreAnalyticsContext = {}) => {
@@ -219,10 +236,15 @@ export function useGooglePlayBilling() {
     setError(null);
 
     try {
-      if (nativeBilling) {
-        const purchases = parseNativeBillingResponse<DigitalGoodsPurchaseDetails[]>(
-          nativeBilling.listPurchases(),
-        );
+      if (nativeBillingAsync || nativeBilling) {
+        const rawPurchases = nativeBillingAsync
+          ? await requestNativeBillingAsync(
+              "listPurchases",
+              {},
+              NATIVE_BILLING_QUERY_TIMEOUT_MS,
+            )
+          : nativeBilling!.listPurchases();
+        const purchases = parseNativeBillingResponse<DigitalGoodsPurchaseDetails[]>(rawPurchases);
 
         const result = await syncGooglePlayPurchasesAction(
           purchases.map((purchase) => ({
@@ -285,7 +307,7 @@ export function useGooglePlayBilling() {
     } finally {
       setIsLoading(false);
     }
-  }, [applyVerifiedEntitlements, getService, isSupported, nativeBilling]);
+  }, [applyVerifiedEntitlements, getService, isSupported, nativeBilling, nativeBillingAsync]);
 
   return {
     isSupported,

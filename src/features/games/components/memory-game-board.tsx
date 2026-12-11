@@ -47,7 +47,6 @@ export function MemoryGameBoard({ initialLevel }: MemoryGameBoardProps) {
   const sounds = useGameSounds();
   const startLevel = useGameProgressStore((state) => state.startLevel);
   const completeLevel = useGameProgressStore((state) => state.completeLevel);
-  const addLocalPoints = useGameProgressStore((state) => state.addPoints);
 
   const [level, setLevel] = useState(initialLevel);
   const [phase, setPhase] = useState<MemoryPhase>("splash");
@@ -141,7 +140,6 @@ export function MemoryGameBoard({ initialLevel }: MemoryGameBoardProps) {
     if (matchedCount > 0 && matchedCount === pairCount && phase === "playing") {
       const points = getPointsForLevel(level);
       completeLevel("memory", level);
-      addLocalPoints("memory", points);
       if (user) {
         updateProfileField({
           gamePoints: (user.profile.gamePoints ?? 0) + points,
@@ -164,7 +162,7 @@ export function MemoryGameBoard({ initialLevel }: MemoryGameBoardProps) {
         setPhase("completed");
       }, MEMORY_MATCH_ANIMATION_DURATION_MS);
     }
-  }, [matchedCount, pairCount, phase, completeLevel, addLocalPoints, level, user, refreshProfile, refreshEntitlements, updateProfileField]);
+  }, [matchedCount, pairCount, phase, completeLevel, level, user, refreshProfile, refreshEntitlements, updateProfileField]);
 
   const isFreePlan = entitlements?.effectivePlan === "free" || !entitlements;
 

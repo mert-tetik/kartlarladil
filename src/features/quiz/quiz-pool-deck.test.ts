@@ -1,8 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { VOCABULARY_CARDS } from "@/data/cards";
-import { buildQuizPool } from "@/features/quiz/quiz-pool-engine";
+import { buildQuizPool as buildQuizPoolUsingCatalog, type QuizPoolInput } from "@/features/quiz/quiz-pool-engine";
 import { buildPreparedQuizDeck, getQuizDeckItemKey } from "@/features/quiz/quiz-pool-deck";
 import type { BonusQuestion } from "@/features/quiz/bonus-questions";
+
+function buildQuizPool(input: QuizPoolInput) {
+  return buildQuizPoolUsingCatalog(input, VOCABULARY_CARDS);
+}
 
 const matchingQuestion: BonusQuestion = {
   kind: "matching",

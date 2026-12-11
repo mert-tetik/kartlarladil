@@ -6,6 +6,7 @@ import { AuthSessionProvider } from "@/features/auth/auth-client";
 import { InventoryDashboard } from "@/features/inventory/components/inventory-dashboard";
 import { useInventoryStore } from "@/features/inventory/inventory-store";
 import { LocaleProvider } from "@/i18n/locale-provider";
+import { formatSuperWaterText } from "@/lib/super-water";
 import type { InventoryCard } from "@/types/domain";
 
 vi.mock("next/navigation", () => ({
@@ -56,7 +57,7 @@ describe("InventoryDashboard", () => {
     );
 
     expect(screen.getByRole("status", { name: "Envanter hazırlanıyor" })).toBeVisible();
-    expect(screen.getByText("Kartların tarayıcı belleğinden okunuyor.")).toBeVisible();
+    expect(screen.getByText(formatSuperWaterText("tr", "Kartların tarayıcı belleğinden okunuyor."))).toBeVisible();
   });
 
   it("renders persisted inventory cards even before hydration completes", () => {

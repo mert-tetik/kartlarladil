@@ -48,12 +48,12 @@ describe("MobileCardGroupSheet", () => {
       </LocaleProvider>,
     );
 
-    expect(screen.getByRole("heading", { name: "School" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "School" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Technology" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "School" })).toHaveClass("text-white");
     expect(screen.getByRole("button", { name: "School Add group" })).toHaveClass("min-h-11", "bg-lime-400", "text-black");
 
-    const schoolToggle = screen.getByRole("button", { name: /SchoolWords about School/ });
+    const schoolToggle = await screen.findByRole("button", { name: /SchoolWords about School/ });
     expect(schoolToggle).toHaveAttribute("aria-expanded", "false");
     await user.click(schoolToggle);
     expect(schoolToggle).toHaveAttribute("aria-expanded", "true");
@@ -64,7 +64,7 @@ describe("MobileCardGroupSheet", () => {
     expect(cardDisplay).toBeInTheDocument();
     expect(cardDisplay?.parentElement).toBe(document.body);
 
-    await user.click(screen.getByRole("button", { name: "School Add group" }));
+    await user.click(await screen.findByRole("button", { name: "School Add group" }));
     const confirmationDialog = await screen.findByRole("dialog");
     expect(confirmationDialog.parentElement).toHaveClass("fixed", "inset-0", "z-[100]");
     expect(screen.getByText(/cards from this group will be added to your deck/)).toBeInTheDocument();
@@ -79,7 +79,7 @@ describe("MobileCardGroupSheet", () => {
       { timeout: 1_500 },
     );
 
-    await user.click(screen.getByRole("button", { name: "School Add group" }));
+    await user.click(await screen.findByRole("button", { name: "School Add group" }));
     const addAttempted = vi.fn();
     window.addEventListener(TUTORIAL_CARD_LAYER_ADD_ATTEMPTED_EVENT, addAttempted);
     await user.click(screen.getByRole("button", { name: "Yes, add" }));
@@ -106,7 +106,7 @@ describe("MobileCardGroupSheet", () => {
       </LocaleProvider>,
     );
 
-    await user.click(screen.getByRole("button", { name: /SchoolWords about School/ }));
+    await user.click(await screen.findByRole("button", { name: /SchoolWords about School/ }));
     const addCardButton = screen.getAllByRole("button", { name: /Add to cards/ })[0];
 
     expect(addCardButton).toHaveClass("bg-background-card");
@@ -141,7 +141,7 @@ describe("MobileCardGroupSheet", () => {
       </LocaleProvider>,
     );
 
-    await user.click(screen.getByRole("button", { name: "School Add group" }));
+    await user.click(await screen.findByRole("button", { name: "School Add group" }));
     await user.click(screen.getByRole("button", { name: "Yes, add" }));
 
     await waitFor(() => {
@@ -163,7 +163,7 @@ describe("MobileCardGroupSheet", () => {
       </LocaleProvider>,
     );
 
-    await user.click(screen.getByRole("button", { name: /SchoolWords about School/ }));
+    await user.click(await screen.findByRole("button", { name: /SchoolWords about School/ }));
 
     expect(screen.getByRole("img", { name: "In deck" })).toBeInTheDocument();
   });

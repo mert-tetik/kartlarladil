@@ -36,6 +36,13 @@ interface RequireAuthActionOptions {
 
 const AuthSessionContext = createContext<AuthSessionContextValue | null>(null);
 
+function reportVitePocAuthMilestone(name: string) {
+  if (typeof window === "undefined") return;
+  const url = new URL(window.location.href);
+  if (!url.pathname.startsWith("/_vite-poc/") || url.searchParams.get("__poc_profile") !== "1") return;
+  window.__foxiesDeckVitePocReport?.(`auth_${name}`);
+}
+
 const LANGUAGE_CODES: LanguageCode[] = [
   "tr",
   "en",
@@ -171,25 +178,33 @@ function trackRecentRegistration(sessionUser: {
 export function AuthSessionProvider({
   user: initialUser,
   children,
+  initialSessionReady = false,
 }: {
   user: AuthShellUser | null;
   children: ReactNode;
+  /**
+   * Lets a client-only shell show public guest UI immediately when it has
+   * already confirmed that no persisted auth flow exists. This is not an auth
+   * decision; protected operations still use server-side authorization.
+   */
+  initialSessionReady?: boolean;
 }) {
   const [user, setUser] = useState(initialUser);
   const [isSessionReady, setIsSessionReady] = useState(
-    initialUser !== null || !hasSupabaseBrowserConfig(),
+    initialUser !== null || !hasSupabaseBrowserConfig() || initialSessionReady,
   );
   const pathname = usePathname();
   const isRecoveryPath = pathname === "/auth/recovery";
-  const client = useMemo(
-    () => (hasSupabaseBrowserConfig()
-      ? createSupabaseBrowserClient({
-          detectSessionInUrl: !isRecoveryPath,
-          ...(isRecoveryPath ? { isSingleton: false } : {}),
-        })
-      : null),
-    [isRecoveryPath],
-  );
+  const client = useMemo(() => {
+    if (!hasSupabaseBrowserConfig()) return null;
+    reportVitePocAuthMilestone("client_create_begin");
+    const created = createSupabaseBrowserClient({
+      detectSessionInUrl: !isRecoveryPath,
+      ...(isRecoveryPath ? { isSingleton: false } : {}),
+    });
+    reportVitePocAuthMilestone("client_create_end");
+    return created;
+  }, [isRecoveryPath]);
   const activeUserIdRef = useRef<string | null>(initialUser?.id ?? null);
   const sessionSyncGenerationRef = useRef(0);
   const profileSyncPromiseRef = useRef<{
@@ -516,6 +531,7 @@ export function AuthSessionProvider({
   useEffect(() => {
     if (!client) return;
 
+    reportVitePocAuthMilestone("listener_subscribe_begin");
     const {
       data: { subscription },
     } = client.auth.onAuthStateChange((event, session) => {
@@ -559,9 +575,12 @@ export function AuthSessionProvider({
         setIsSessionReady(true);
       }
     });
+    reportVitePocAuthMilestone("listener_subscribe_end");
 
     const initialSyncGeneration = sessionSyncGenerationRef.current;
+    reportVitePocAuthMilestone("get_session_begin");
     void client.auth.getSession().then(async ({ data: { session }, error }) => {
+      reportVitePocAuthMilestone("get_session_resolved");
       if (error) {
         if (sessionSyncGenerationRef.current === initialSyncGeneration) setIsSessionReady(true);
         return;
@@ -572,6 +591,7 @@ export function AuthSessionProvider({
       }
       if (sessionSyncGenerationRef.current === initialSyncGeneration) setIsSessionReady(true);
     }).catch(() => {
+      reportVitePocAuthMilestone("get_session_rejected");
       if (sessionSyncGenerationRef.current === initialSyncGeneration) setIsSessionReady(true);
     });
 
