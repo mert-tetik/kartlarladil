@@ -20,7 +20,11 @@ import {
 import { DEFAULT_AUTH_REDIRECT, getSafeNextPath } from "@/features/auth/auth-redirects";
 import { getRequestOrigin } from "@/features/auth/auth-session";
 import { loginWithPassword, registerWithPassword } from "@/features/auth/password-auth-service";
-import { saveOnboardingProfile, updateUserProfilePreference } from "@/features/auth/profile-service";
+import {
+  saveOnboardingProfile,
+  updateUserProfilePreference,
+  updateUserProfilePreferences,
+} from "@/features/auth/profile-service";
 import { getGoogleOAuthRedirectTo } from "@/features/auth/google-oauth-redirects";
 import {
   getMobileTutorialPreferences,
@@ -623,16 +627,10 @@ export async function updateMobileLoginLanguagePreferencesAction(
     };
   }
 
-  const { data, error } = await supabase
-    .from("user_profiles")
-    .update({
-      preferred_language_code: parsed.data.preferredLanguageCode,
-      preferred_ui_locale: parsed.data.preferredUiLocale,
-      updated_at: new Date().toISOString(),
-    })
-    .eq("user_id", user.id)
-    .select("user_id")
-    .maybeSingle();
+  const { data, error } = await updateUserProfilePreferences(supabase, user.id, {
+    preferred_language_code: parsed.data.preferredLanguageCode,
+    preferred_ui_locale: parsed.data.preferredUiLocale,
+  }, { returnUpdatedRow: true });
 
   if (error || !data) {
     return {

@@ -1,6 +1,68 @@
 import { describe, expect, it, vi } from "vitest";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { saveOnboardingProfile } from "./profile-service";
+import {
+  saveOnboardingProfile,
+  updateUserProfilePreference,
+  updateUserProfilePreferences,
+} from "./profile-service";
+
+function makePreferenceUpdateClient() {
+  const maybeSingle = vi.fn().mockResolvedValue({ data: { user_id: "user-1" }, error: null });
+  const select = vi.fn(() => ({ maybeSingle }));
+  const eq = vi.fn(() => ({ select }));
+  const update = vi.fn(() => ({ eq }));
+  const from = vi.fn(() => ({ update }));
+  return {
+    client: { from } as unknown as SupabaseClient,
+    from,
+    update,
+    eq,
+    select,
+    maybeSingle,
+  };
+}
+
+describe("updateUserProfilePreferences", () => {
+  it("updates multiple self-owned preferences and confirms a profile row was affected", async () => {
+    const query = makePreferenceUpdateClient();
+    const supabase = query.client;
+
+    await expect(updateUserProfilePreferences(supabase, "user-1", {
+      preferred_language_code: "ja",
+      preferred_ui_locale: "de",
+    }, { returnUpdatedRow: true })).resolves.toEqual({ data: { user_id: "user-1" }, error: null });
+
+    expect(query.from).toHaveBeenCalledWith("user_profiles");
+    expect(query.update).toHaveBeenCalledWith({
+      preferred_language_code: "ja",
+      preferred_ui_locale: "de",
+      updated_at: expect.any(String),
+    });
+    expect(query.eq).toHaveBeenCalledWith("user_id", "user-1");
+    expect(query.select).toHaveBeenCalledWith("user_id");
+    expect(query.maybeSingle).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the single-preference adapter on the same shared persistence path", async () => {
+    const query = makePreferenceUpdateClient();
+
+    await updateUserProfilePreference(query.client, "user-1", "preferred_ui_locale", "tr");
+
+    expect(query.update).toHaveBeenCalledWith({
+      preferred_ui_locale: "tr",
+      updated_at: expect.any(String),
+    });
+  });
+
+  it("returns no row when RLS or a missing profile prevents an update", async () => {
+    const query = makePreferenceUpdateClient();
+    query.maybeSingle.mockResolvedValue({ data: null, error: null });
+
+    await expect(updateUserProfilePreferences(query.client, "user-1", {
+      preferred_ui_locale: "tr",
+    }, { returnUpdatedRow: true })).resolves.toEqual({ data: null, error: null });
+  });
+});
 
 describe("saveOnboardingProfile", () => {
   it("upserts onboarding preferences through the supplied authenticated client", async () => {

@@ -11,20 +11,43 @@ export interface OnboardingProfileInput {
 }
 
 export type ProfilePreferenceField = "preferred_language_code" | "preferred_ui_locale" | "theme";
+export type ProfilePreferenceUpdates = Partial<{
+  preferred_language_code: LanguageCode;
+  preferred_ui_locale: LocaleCode;
+  theme: string;
+}>;
 
-/** Writes a validated, self-owned preference through the authenticated Supabase client. */
+/** Writes validated, self-owned preferences through the authenticated Supabase client. */
+export async function updateUserProfilePreferences(
+  supabase: SupabaseClient,
+  userId: string,
+  updates: ProfilePreferenceUpdates,
+  options: { returnUpdatedRow?: boolean } = {},
+) {
+  const query = supabase
+    .from("user_profiles")
+    .update({ ...updates, updated_at: new Date().toISOString() })
+    .eq("user_id", userId);
+
+  if (options.returnUpdatedRow) {
+    const { data, error } = await query.select("user_id").maybeSingle();
+    return { data, error };
+  }
+
+  const { error } = await query;
+  return { error };
+}
+
+/** Single-field adapter used by settings and the mobile profile API. */
 export async function updateUserProfilePreference(
   supabase: SupabaseClient,
   userId: string,
   field: ProfilePreferenceField,
   value: string,
 ) {
-  const { error } = await supabase
-    .from("user_profiles")
-    .update({ [field]: value, updated_at: new Date().toISOString() })
-    .eq("user_id", userId);
-
-  return { error };
+  return updateUserProfilePreferences(supabase, userId, {
+    [field]: value,
+  } as ProfilePreferenceUpdates);
 }
 
 /** Shared persistence boundary for Next Server Actions and the versioned mobile API. */
