@@ -1,11 +1,62 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { loginAction, updateLanguagePreferenceAction, updateProfileAction } from "./auth-actions";
+import { loginAction, logoutAction, updateLanguagePreferenceAction, updateProfileAction } from "./auth-actions";
 import { registerLocalNavigator } from "./http";
+
+vi.mock("@/lib/supabase/config", () => ({ hasSupabaseBrowserConfig: () => false }));
 
 describe("Vite auth action adapters", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    window.sessionStorage.removeItem("foxiesdeck:mobile-logout-auth");
     registerLocalNavigator(null);
+  });
+
+  it("posts mobile logout before switching the auth gateway to login", async () => {
+    const fetchMock = vi.fn(async () => new Response(
+      JSON.stringify({ status: "success", message: "" }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    ));
+    const navigate = vi.fn();
+    const dispatchEvent = vi.spyOn(window, "dispatchEvent");
+    vi.stubGlobal("fetch", fetchMock);
+    registerLocalNavigator(navigate);
+    const formData = new FormData();
+    formData.set("mobileLogout", "1");
+
+    await expect(logoutAction(formData)).resolves.toEqual({ status: "success", message: "" });
+
+    expect(fetchMock).toHaveBeenCalledWith("/api/mobile/v1/auth-actions", expect.objectContaining({
+      method: "POST",
+      credentials: "same-origin",
+      cache: "no-store",
+      body: JSON.stringify({ operation: "logout", mobileLogout: "1" }),
+    }));
+    expect(window.sessionStorage.getItem("foxiesdeck:mobile-logout-auth")).toBe("1");
+    expect(dispatchEvent).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "foxiesdeck:mobile-logout-auth-requested" }),
+    );
+    expect(navigate).toHaveBeenCalledWith("/login", undefined);
+  });
+
+  it("does not switch the auth gateway when mobile logout is rejected", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(
+      JSON.stringify({ status: "error", message: "Unable to sign out." }),
+      { status: 503, headers: { "content-type": "application/json" } },
+    )));
+    const navigate = vi.fn();
+    const dispatchEvent = vi.spyOn(window, "dispatchEvent");
+    registerLocalNavigator(navigate);
+    const formData = new FormData();
+    formData.set("mobileLogout", "1");
+
+    await expect(logoutAction(formData)).resolves.toEqual({ status: "error", message: "Unable to sign out." });
+
+    expect(window.sessionStorage.getItem("foxiesdeck:mobile-logout-auth")).toBeNull();
+    expect(dispatchEvent).not.toHaveBeenCalledWith(
+      expect.objectContaining({ type: "foxiesdeck:mobile-logout-auth-requested" }),
+    );
+    expect(navigate).not.toHaveBeenCalled();
   });
 
   it("posts password login to the versioned API and navigates to its safe server destination", async () => {

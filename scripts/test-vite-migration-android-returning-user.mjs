@@ -3881,9 +3881,92 @@ try {
       .then(() => true)
       .catch(() => false);
     const emailVisible = opened && await menu.getByText(email, { exact: true }).isVisible().catch(() => false);
+    const menuStructure = opened ? await menu.evaluate((element) => {
+      const links = Array.from(element.querySelectorAll("a[href]"), (link) => {
+        const url = new URL(link.href, location.origin);
+        const pathname = url.pathname.replace(/^\/_vite-poc(?=\/|$)/u, "") || "/";
+        return { pathname, label: link.textContent?.trim() ?? "" };
+      });
+      return {
+        links,
+        hasVibrationSwitch: Boolean(element.querySelector('[role="switch"]')),
+        hasLogoutItem: Boolean(element.querySelector('button[role="menuitem"]'))
+          && Array.from(element.querySelectorAll('button[role="menuitem"]'))
+            .some((button) => /log out/i.test(button.textContent ?? "")),
+        hasUnexpectedMobileLinks: links.some(({ pathname }) => ["/profile", "/pricing"].includes(pathname)),
+      };
+    }) : null;
+    const openScreenshotPath = screenshotPath.replace(/\.png$/iu, "-open.png");
+    let openScreenshotCaptured = false;
+    if (opened) {
+      await menu.evaluate(async (element) => {
+        await Promise.all(element.getAnimations().map((animation) => animation.finished.catch(() => undefined)));
+      });
+      openScreenshotCaptured = await page.screenshot({ path: openScreenshotPath, fullPage: false, timeout: 5_000 })
+        .then(() => true)
+        .catch(() => false);
+    }
     let closeTouchPoint = null;
     let closedByTouch = false;
     let closingTouchReadiness = null;
+    const originalVibrationPreference = await page.evaluate(() => localStorage.getItem("foxiesdeck:vibration-enabled"));
+    const initialVibrationEnabled = opened
+      && await menu.locator('[role="switch"]').getAttribute("aria-checked").catch(() => null) === "true";
+    const vibrationItem = menu.locator('[role="menuitem"]:has([role="switch"])');
+    let vibrationTouchPoint = null;
+    let vibrationChanged = false;
+    let vibrationPersistedAfterReopen = false;
+    let vibrationRestored = false;
+    if (opened && menuStructure?.hasVibrationSwitch) {
+      await waitForStableVisibleTouchTarget(vibrationItem, 10_000);
+      const vibrationReadiness = await waitForUnobstructedAndroidTouchTarget(vibrationItem);
+      if (vibrationReadiness.ready) {
+        vibrationTouchPoint = await dispatchAndroidTouchTap(page, vibrationReadiness.x, vibrationReadiness.y);
+        vibrationChanged = await page.waitForFunction((wasEnabled) => {
+          const current = document.querySelector('[role="menu"][aria-hidden="false"] [role="switch"]')
+            ?.getAttribute("aria-checked") === "true";
+          return current === !wasEnabled
+            && localStorage.getItem("foxiesdeck:vibration-enabled") === String(!wasEnabled);
+        }, initialVibrationEnabled, { timeout: 5_000 }).then(() => true).catch(() => false);
+      }
+    }
+    if (vibrationChanged) {
+      await waitForStableVisibleTouchTarget(accountButton.first(), 10_000);
+      const closeBeforeReopen = await waitForUnobstructedAndroidTouchTarget(accountButton.first());
+      if (closeBeforeReopen.ready) {
+        await dispatchAndroidTouchTap(page, closeBeforeReopen.x, closeBeforeReopen.y);
+        await menu.waitFor({ state: "hidden", timeout: 5_000 }).catch(() => undefined);
+        await waitForStableVisibleTouchTarget(accountButton.first(), 10_000);
+        const reopenReadiness = await waitForUnobstructedAndroidTouchTarget(accountButton.first());
+        if (reopenReadiness.ready) {
+          await dispatchAndroidTouchTap(page, reopenReadiness.x, reopenReadiness.y);
+          await menu.waitFor({ state: "visible", timeout: 5_000 }).catch(() => undefined);
+          vibrationPersistedAfterReopen = await page.waitForFunction((wasEnabled) => {
+            const current = document.querySelector('[role="menu"][aria-hidden="false"] [role="switch"]')
+              ?.getAttribute("aria-checked") === "true";
+            return current === !wasEnabled
+              && localStorage.getItem("foxiesdeck:vibration-enabled") === String(!wasEnabled);
+          }, initialVibrationEnabled, { timeout: 5_000 }).then(() => true).catch(() => false);
+        }
+      }
+      if (vibrationPersistedAfterReopen) {
+        const restoreReadiness = await waitForUnobstructedAndroidTouchTarget(vibrationItem);
+        if (restoreReadiness.ready) {
+          await dispatchAndroidTouchTap(page, restoreReadiness.x, restoreReadiness.y);
+          vibrationRestored = await page.waitForFunction((expected) => {
+            const current = document.querySelector('[role="menu"][aria-hidden="false"] [role="switch"]')
+              ?.getAttribute("aria-checked") === "true";
+            const stored = localStorage.getItem("foxiesdeck:vibration-enabled");
+            return current === expected.enabled && stored === expected.stored;
+          }, {
+            enabled: initialVibrationEnabled,
+            stored: originalVibrationPreference ?? String(initialVibrationEnabled),
+          }, { timeout: 5_000 })
+            .then(() => true)
+            .catch(() => false);
+        }
+      }
+    }
     if (opened) {
       await waitForStableVisibleTouchTarget(accountButton.first(), 10_000);
       closingTouchReadiness = await waitForUnobstructedAndroidTouchTarget(accountButton.first());
@@ -3892,7 +3975,78 @@ try {
         closedByTouch = await page.waitForFunction(() => {
           const trigger = document.querySelector('button[aria-haspopup="menu"]');
           return trigger?.getAttribute("aria-expanded") === "false";
-        }, undefined, { timeout: 10_000 }).then(() => true).catch(() => false);
+      }, undefined, { timeout: 10_000 }).then(() => true).catch(() => false);
+      }
+    }
+    const logoutItem = menu.locator('button[role="menuitem"]').filter({ hasText: /log out/i });
+    let logoutTouchPoint = null;
+    let logoutRequestBody = null;
+    let logoutResponseStatus = null;
+    let logoutResponseBody = null;
+    let logoutRouteReached = false;
+    let logoutTouchEvents = [];
+    let qaNetworkIsolationActive = false;
+    let logoutApiTrace = [];
+    if (closedByTouch && menuStructure?.hasLogoutItem && vibrationRestored) {
+      await waitForStableVisibleTouchTarget(accountButton.first(), 10_000);
+      const reopenForLogout = await waitForUnobstructedAndroidTouchTarget(accountButton.first());
+      if (reopenForLogout.ready) {
+        await dispatchAndroidTouchTap(page, reopenForLogout.x, reopenForLogout.y);
+        await menu.waitFor({ state: "visible", timeout: 5_000 }).catch(() => undefined);
+      }
+      if (await menu.isVisible().catch(() => false)) {
+        await waitForStableVisibleTouchTarget(logoutItem, 10_000);
+        const logoutReadiness = await waitForUnobstructedAndroidTouchTarget(logoutItem);
+        if (logoutReadiness.ready) {
+          qaNetworkIsolationActive = await page.evaluate(() => window.__FOXIESDECK_QA_ISOLATED__ === true);
+          if (!qaNetworkIsolationActive) throw new Error("Refusing account logout test without the packaged QA-only network mock.");
+          await page.evaluate(() => {
+            const delegate = window.fetch.bind(window);
+            window.__foxiesDeckAccountLogoutApiTrace = [];
+            window.fetch = async (input, init) => {
+              const url = new URL(input instanceof Request ? input.url : String(input), location.href);
+              const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
+              if (url.pathname !== "/api/mobile/v1/auth-actions" || method !== "POST") {
+                return delegate(input, init);
+              }
+              let requestBody = null;
+              try {
+                if (typeof init?.body === "string") requestBody = JSON.parse(init.body);
+                else if (input instanceof Request) requestBody = await input.clone().json();
+              } catch {}
+              const valid = requestBody?.operation === "logout" && requestBody.mobileLogout === "1";
+              const response = valid
+                ? await delegate(input, init)
+                : new Response(JSON.stringify({ status: "error", message: "invalid_synthetic_logout_request" }), {
+                  status: 400,
+                  headers: { "content-type": "application/json" },
+                });
+              const responseBody = await response.clone().json().catch(() => null);
+              window.__foxiesDeckAccountLogoutApiTrace.push({
+                path: url.pathname,
+                method,
+                operation: requestBody?.operation ?? null,
+                mobileLogout: requestBody?.mobileLogout ?? null,
+                status: response.status,
+                responseStatus: responseBody?.status ?? null,
+              });
+              return response;
+            };
+          });
+          await armAndroidTouchProbe(page, logoutItem, "account-menu-logout");
+          logoutTouchPoint = await dispatchAndroidTouchTap(page, logoutReadiness.x, logoutReadiness.y);
+          await page.waitForFunction(() => window.__foxiesDeckAccountLogoutApiTrace?.length === 1, undefined, {
+            timeout: 10_000,
+          }).catch(() => undefined);
+          logoutApiTrace = await page.evaluate(() => window.__foxiesDeckAccountLogoutApiTrace ?? []);
+          const logoutRequest = logoutApiTrace.at(-1) ?? null;
+          logoutResponseStatus = logoutRequest?.status ?? null;
+          logoutResponseBody = logoutRequest ? { status: logoutRequest.responseStatus } : null;
+          logoutTouchEvents = await page.evaluate(() => window.__foxiesDeckAndroidTouchProbes?.["account-menu-logout"] ?? []);
+          logoutRouteReached = await page.waitForFunction(() => /(?:^|\/)login\/?$/u.test(location.pathname), undefined, { timeout: 10_000 })
+            .then(() => true)
+            .catch(() => false);
+        }
       }
     }
     const screenshotCaptured = await page.screenshot({ path: screenshotPath, fullPage: false, timeout: 5_000 })
@@ -3902,7 +4056,7 @@ try {
     report = {
       mode: "android-webview-local-vite-with-synthetic-auth-and-mocked-backend",
       focusedSurface: requestedSurfaceTest,
-      classification: "focused account-menu touch open/close; not account-settings or full profile acceptance",
+      classification: "focused account-menu acceptance: real Android open/close, mobile links, local vibration preference persistence and mocked logout API; settings/password destination screens are separate surfaces",
       interactionMethod: "adb shell input tap through Android InputManager; DOM used only to locate controls and observe state",
       route: await page.evaluate(() => `${location.pathname}${location.search}`),
       landingVisible,
@@ -3913,13 +4067,45 @@ try {
       accountTouchEvents,
       opened,
       emailVisible,
+      menuStructure,
+      openScreenshotCaptured,
+      openScreenshotPath: path.relative(root, openScreenshotPath),
+      originalVibrationPreference,
+      initialVibrationEnabled,
+      vibrationTouchPoint,
+      vibrationChanged,
+      vibrationPersistedAfterReopen,
+      vibrationRestored,
       closeTouchPoint,
       closingTouchReadiness,
       closedByTouch,
+      logoutTouchPoint,
+      logoutTouchEvents,
+      qaNetworkIsolationActive,
+      logoutApiTrace,
+      logoutResponseStatus,
+      logoutResponseBody,
+      logoutRouteReached,
       screenshotCaptured,
       pageErrors,
       screenshotPath: path.relative(root, screenshotPath),
-      pass: landingVisible && !initialExpanded && opened && emailVisible && closedByTouch && pageErrors.length === 0,
+      pass: landingVisible && !initialExpanded && opened && emailVisible && openScreenshotCaptured
+        && menuStructure?.links.some(({ pathname }) => pathname === "/account/settings")
+        && menuStructure?.links.some(({ pathname }) => pathname === "/account/update-password")
+        && menuStructure?.links.some(({ pathname }) => pathname === "/contact")
+        && menuStructure?.hasVibrationSwitch && menuStructure?.hasLogoutItem
+        && !menuStructure?.hasUnexpectedMobileLinks
+        && vibrationChanged && vibrationPersistedAfterReopen && vibrationRestored
+        && closedByTouch && logoutTouchPoint !== null
+        && logoutTouchEvents.some((event) => event.type === "pointerdown" && event.trusted)
+        && logoutTouchEvents.some((event) => event.type === "pointerup" && event.trusted)
+        && logoutTouchEvents.some((event) => event.type === "click" && event.trusted)
+        && qaNetworkIsolationActive && logoutApiTrace.length === 1
+        && logoutApiTrace[0]?.path === "/api/mobile/v1/auth-actions"
+        && logoutApiTrace[0]?.method === "POST"
+        && logoutApiTrace[0]?.operation === "logout" && logoutApiTrace[0]?.mobileLogout === "1"
+        && logoutResponseStatus === 200 && logoutResponseBody?.status === "success"
+        && logoutRouteReached && pageErrors.length === 0,
     };
   } else if (requestedSurfaceTest === "draw-overlay-touch" || requestedSurfaceTest === "draw-overlay-android-back") {
     const drawTarget = page.locator('[data-tutorial-target="landing-draw-cards"]');

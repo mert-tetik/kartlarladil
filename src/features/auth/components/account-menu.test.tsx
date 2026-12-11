@@ -132,7 +132,7 @@ describe("AccountMenu", () => {
     await waitFor(() => expect(document.querySelector('[role="menu"]')).not.toBeInTheDocument());
   });
 
-  it("requests mobile auth immediately when logout is clicked", async () => {
+  it("does not switch mobile auth before the logout form action handles sign-out", async () => {
     const user = userEvent.setup();
     const dispatchEvent = vi.spyOn(window, "dispatchEvent");
     const matchMedia = vi.fn().mockReturnValue({
@@ -156,9 +156,9 @@ describe("AccountMenu", () => {
     await user.click(screen.getByRole("menuitem", { name: /çıkış yap/i }));
 
     expect(screen.getByRole("menu").querySelector('input[name="mobileLogout"]')).toHaveValue("1");
-    expect(window.sessionStorage.getItem("foxiesdeck:mobile-logout-auth")).toBe("1");
+    expect(window.sessionStorage.getItem("foxiesdeck:mobile-logout-auth")).toBeNull();
     expect(screen.getByTestId("auth-session-user")).toHaveTextContent("user-1");
-    expect(dispatchEvent).toHaveBeenCalledWith(
+    expect(dispatchEvent).not.toHaveBeenCalledWith(
       expect.objectContaining({ type: "foxiesdeck:mobile-logout-auth-requested" }),
     );
   });

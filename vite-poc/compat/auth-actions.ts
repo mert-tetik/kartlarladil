@@ -3,6 +3,9 @@ import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { hasSupabaseBrowserConfig } from "@/lib/supabase/config";
 import { navigateWithinPoc, requestNativeApi } from "./http";
 
+const MOBILE_LOGOUT_AUTH_KEY = "foxiesdeck:mobile-logout-auth";
+const MOBILE_LOGOUT_AUTH_EVENT = "foxiesdeck:mobile-logout-auth-requested";
+
 function field(formData: FormData, name: string) {
   const value = formData.get(name);
   return typeof value === "string" ? value : "";
@@ -123,6 +126,11 @@ export async function logoutAction(formData: FormData): Promise<AuthActionState>
     if (hasSupabaseBrowserConfig()) await createSupabaseBrowserClient().auth.signOut({ scope: "local" });
   } catch {
     // The server action has already cleared the HttpOnly session cookies.
+  }
+
+  if (mobileLogout === "1") {
+    window.sessionStorage.setItem(MOBILE_LOGOUT_AUTH_KEY, "1");
+    window.dispatchEvent(new Event(MOBILE_LOGOUT_AUTH_EVENT));
   }
 
   navigateWithinPoc(mobileLogout === "1" ? "/login" : "/");
