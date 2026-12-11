@@ -1,3 +1,5 @@
+import { getMobileClientHeaders } from "./mobile-client-version";
+
 export interface NativeApiResult<T = Record<string, unknown>> {
   response: Response;
   data: T;
@@ -33,8 +35,7 @@ export async function requestNativeApi<T = Record<string, unknown>>(
     cache: "no-store",
     headers: {
       Accept: "application/json",
-      "X-FoxiesDeck-Client": "android-vite",
-      "X-FoxiesDeck-API-Version": "1",
+      ...getMobileClientHeaders(),
       ...(init?.body ? { "Content-Type": "application/json" } : {}),
       ...init?.headers,
     },

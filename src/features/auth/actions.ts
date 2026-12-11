@@ -20,6 +20,7 @@ import {
 import { DEFAULT_AUTH_REDIRECT, getSafeNextPath } from "@/features/auth/auth-redirects";
 import { getRequestOrigin } from "@/features/auth/auth-session";
 import { loginWithPassword, registerWithPassword } from "@/features/auth/password-auth-service";
+import { saveOnboardingProfile, updateUserProfilePreference } from "@/features/auth/profile-service";
 import { getGoogleOAuthRedirectTo } from "@/features/auth/google-oauth-redirects";
 import {
   getMobileTutorialPreferences,
@@ -322,10 +323,7 @@ export async function updateLanguagePreferenceAction(
       return;
     }
 
-    await supabase
-      .from("user_profiles")
-      .update({ preferred_language_code: update.value })
-      .eq("user_id", user.id);
+    await updateUserProfilePreference(supabase, user.id, update.field, update.value);
     return;
   }
 
@@ -337,10 +335,7 @@ export async function updateLanguagePreferenceAction(
     return;
   }
 
-  await supabase
-    .from("user_profiles")
-    .update({ preferred_ui_locale: update.value })
-    .eq("user_id", user.id);
+  await updateUserProfilePreference(supabase, user.id, update.field, update.value);
 }
 
 export async function updateProfilePictureAction(profilePictureIndex: number): Promise<AuthActionState> {
@@ -485,14 +480,7 @@ export async function updateThemeAction(themeId: string): Promise<AuthActionStat
     }
   }
 
-  const admin = createSupabaseAdminClient();
-  const { error } = await admin
-    .from("user_profiles")
-    .update({
-      theme: validTheme.id,
-      updated_at: new Date().toISOString(),
-    })
-    .eq("user_id", user.id);
+  const { error } = await updateUserProfilePreference(supabase, user.id, "theme", validTheme.id);
 
   if (error) {
     return {
@@ -577,18 +565,14 @@ export async function completeOnboardingAction(
   }
 
   const nextPath = getSafeNextPath(parsed.data.next, DEFAULT_AUTH_REDIRECT);
-  const { error } = await supabase.from("user_profiles").upsert(
-    {
-      user_id: user.id,
-      preferred_language_code: parsed.data.preferredLanguageCode,
-      preferred_ui_locale: parsed.data.preferredUiLocale ?? locale,
-      preferred_tier: parsed.data.preferredTier,
-      ...(parsed.data.profilePictureIndex !== undefined ? { profile_picture_index: parsed.data.profilePictureIndex } : {}),
-      onboarding_completed: true,
-      updated_at: new Date().toISOString(),
-    },
-    { onConflict: "user_id" },
-  );
+  const { error } = await saveOnboardingProfile(supabase, user.id, {
+    preferredLanguageCode: parsed.data.preferredLanguageCode,
+    preferredUiLocale: parsed.data.preferredUiLocale ?? locale,
+    preferredTier: parsed.data.preferredTier,
+    ...(parsed.data.profilePictureIndex !== undefined
+      ? { profilePictureIndex: parsed.data.profilePictureIndex }
+      : {}),
+  });
 
   if (error) {
     return {

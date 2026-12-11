@@ -1,4 +1,9 @@
 import { NextResponse, type NextRequest } from "next/server";
+import {
+  MIN_ANDROID_VERSION_CODE_HEADER,
+  MOBILE_API_VERSION,
+  checkMobileClientCompatibility,
+} from "@/lib/mobile-api-compatibility";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -151,6 +156,32 @@ const handlers: Record<string, Partial<Record<MobileMethod, MobileHandler>>> = {
 };
 
 async function dispatch(request: NextRequest, params: Promise<{ path: string[] }>, method: MobileMethod) {
+  const compatibility = checkMobileClientCompatibility(request);
+  if (compatibility.status === "invalid_server_policy") {
+    return withMobileApiHeaders(NextResponse.json(
+      { status: "error", errorCode: "mobile_api_policy_invalid" },
+      { status: 503 },
+    ), 0);
+  }
+  if (compatibility.status === "invalid_client_version") {
+    return withMobileApiHeaders(NextResponse.json(
+      { status: "error", errorCode: "invalid_client_version" },
+      { status: 400 },
+    ), compatibility.minimumVersionCode);
+  }
+  if (compatibility.status === "update_required") {
+    return withMobileApiHeaders(NextResponse.json(
+      {
+        status: "error",
+        errorCode: "client_update_required",
+        minimumVersionCode: compatibility.minimumVersionCode,
+        currentVersionCode: compatibility.currentVersionCode,
+        updateUrl: "https://play.google.com/store/apps/details?id=com.foxiesdeck",
+      },
+      { status: 426 },
+    ), compatibility.minimumVersionCode);
+  }
+
   const path = (await params).path.join("/");
   const handler = handlers[path]?.[method];
 
@@ -160,13 +191,16 @@ async function dispatch(request: NextRequest, params: Promise<{ path: string[] }
       { status: "error", errorCode: handlers[path] ? "method_not_allowed" : "endpoint_not_found" },
       { status: handlers[path] ? 405 : 404, headers: allowedMethods ? { Allow: allowedMethods } : undefined },
     );
-    response.headers.set("X-FoxiesDeck-API-Version", "1");
-    response.headers.set("Cache-Control", "no-store, private");
-    return response;
+    return withMobileApiHeaders(response, compatibility.minimumVersionCode);
   }
 
   const response = await handler(request);
-  response.headers.set("X-FoxiesDeck-API-Version", "1");
+  return withMobileApiHeaders(response, compatibility.minimumVersionCode);
+}
+
+function withMobileApiHeaders(response: Response, minimumVersionCode: number) {
+  response.headers.set("X-FoxiesDeck-API-Version", MOBILE_API_VERSION);
+  response.headers.set(MIN_ANDROID_VERSION_CODE_HEADER, String(minimumVersionCode));
   response.headers.set("Cache-Control", "no-store, private");
   return response;
 }

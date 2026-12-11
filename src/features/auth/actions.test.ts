@@ -252,7 +252,8 @@ describe("updateLanguagePreferenceAction", () => {
     });
 
     expect(mockFrom).toHaveBeenCalledWith("user_profiles");
-    expect(mockUpdate).toHaveBeenCalledWith({ preferred_ui_locale: "de" });
+    expect(mockUpdate).toHaveBeenCalledWith(expect.objectContaining({ preferred_ui_locale: "de" }));
+    expect(mockUpdate.mock.calls[0]?.[0]).toHaveProperty("updated_at");
     expect(mockEq).toHaveBeenCalledWith("user_id", "user-1");
   });
 
@@ -263,7 +264,8 @@ describe("updateLanguagePreferenceAction", () => {
     });
 
     expect(mockFrom).toHaveBeenCalledWith("user_profiles");
-    expect(mockUpdate).toHaveBeenCalledWith({ preferred_language_code: "tr" });
+    expect(mockUpdate).toHaveBeenCalledWith(expect.objectContaining({ preferred_language_code: "tr" }));
+    expect(mockUpdate.mock.calls[0]?.[0]).toHaveProperty("updated_at");
     expect(mockEq).toHaveBeenCalledWith("user_id", "user-1");
   });
 
@@ -300,13 +302,13 @@ describe("updateThemeAction", () => {
     mockCreateSupabaseAdminClient.mockReturnValue({ from: mockFrom });
   });
 
-  it("persists a paid theme through the server-only admin client after entitlement validation", async () => {
+  it("persists a paid theme through the authenticated client after entitlement validation", async () => {
     const result = await updateThemeAction("ocean-dark");
 
     expect(result.status).toBe("success");
-    expect(mockCreateSupabaseAdminClient).toHaveBeenCalledOnce();
+    expect(mockCreateSupabaseAdminClient).not.toHaveBeenCalled();
     expect(mockFrom).toHaveBeenCalledWith("user_profiles");
-    expect(mockUpdate).toHaveBeenCalledWith(expect.objectContaining({ theme: "ocean-dark" }));
+    expect(mockUpdate).toHaveBeenCalledWith(expect.objectContaining({ theme: "ocean-dark", updated_at: expect.any(String) }));
     expect(mockEq).toHaveBeenCalledWith("user_id", "user-1");
   });
 

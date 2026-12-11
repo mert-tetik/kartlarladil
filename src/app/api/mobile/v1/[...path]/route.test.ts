@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 
 const imageTranslationPost = vi.hoisted(() => vi.fn(async () => Response.json({ success: true, data: { totalCount: 3 } })));
@@ -31,6 +31,7 @@ import { POST } from "./route";
 
 describe("mobile v1 API dispatcher", () => {
   beforeEach(() => vi.clearAllMocks());
+  afterEach(() => vi.unstubAllEnvs());
 
   it("dispatches image-translation actions to the shared handler with version and privacy headers", async () => {
     const request = new NextRequest("https://www.foxiesdeck.com/api/mobile/v1/image-translations", {
@@ -41,6 +42,7 @@ describe("mobile v1 API dispatcher", () => {
 
     expect(imageTranslationPost).toHaveBeenCalledOnce();
     expect(response.headers.get("X-FoxiesDeck-API-Version")).toBe("1");
+    expect(response.headers.get("X-FoxiesDeck-Min-Android-Version-Code")).toBe("0");
     expect(response.headers.get("Cache-Control")).toBe("no-store, private");
     expect(await response.json()).toEqual({ success: true, data: { totalCount: 3 } });
   });
@@ -53,6 +55,43 @@ describe("mobile v1 API dispatcher", () => {
     expect(response.headers.get("X-FoxiesDeck-API-Version")).toBe("1");
     expect(response.headers.get("Cache-Control")).toBe("no-store, private");
     expect(await response.json()).toMatchObject({ status: "error", errorCode: "endpoint_not_found" });
+  });
+
+  it("keeps legacy clients compatible when an app version is missing", async () => {
+    vi.stubEnv("FOXIESDECK_MIN_ANDROID_VERSION_CODE", "250");
+    const request = new NextRequest("https://www.foxiesdeck.com/api/mobile/v1/image-translations", {
+      method: "POST",
+      headers: { "X-FoxiesDeck-Client": "android-vite" },
+      body: JSON.stringify({ action: "count" }),
+    });
+    const response = await POST(request, { params: Promise.resolve({ path: ["image-translations"] }) });
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get("X-FoxiesDeck-Min-Android-Version-Code")).toBe("250");
+  });
+
+  it("requires an update only for a known Android Vite build below the configured minimum", async () => {
+    vi.stubEnv("FOXIESDECK_MIN_ANDROID_VERSION_CODE", "250");
+    const request = new NextRequest("https://www.foxiesdeck.com/api/mobile/v1/image-translations", {
+      method: "POST",
+      headers: {
+        "X-FoxiesDeck-Client": "android-vite",
+        "X-FoxiesDeck-App-Version-Code": "249",
+      },
+      body: JSON.stringify({ action: "count" }),
+    });
+    const response = await POST(request, { params: Promise.resolve({ path: ["image-translations"] }) });
+
+    expect(response.status).toBe(426);
+    expect(response.headers.get("X-FoxiesDeck-API-Version")).toBe("1");
+    expect(response.headers.get("X-FoxiesDeck-Min-Android-Version-Code")).toBe("250");
+    expect(await response.json()).toMatchObject({
+      status: "error",
+      errorCode: "client_update_required",
+      minimumVersionCode: 250,
+      currentVersionCode: 249,
+    });
+    expect(imageTranslationPost).not.toHaveBeenCalled();
   });
 
   it("routes the Vite password-auth contract through the versioned mobile API", async () => {

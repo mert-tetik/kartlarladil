@@ -23,6 +23,8 @@
 # production
 /build
 /.android-migration-artifacts/
+/.android-migration-tmp/
+/.gradle-migration-cache/
 
 # misc
 .DS_Store

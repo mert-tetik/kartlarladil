@@ -62,6 +62,7 @@ export async function completeOnboardingAction(_state: AuthActionState, formData
       body: JSON.stringify({
         uiLocale: field(formData, "uiLocale") || field(formData, "preferredUiLocale"),
         learningLanguage: field(formData, "learningLanguage") || field(formData, "preferredLanguageCode"),
+        preferredTier: field(formData, "preferredTier") || undefined,
         profilePictureIndex: Number(field(formData, "profilePictureIndex")),
       }),
     });

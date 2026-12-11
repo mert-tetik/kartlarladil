@@ -21,6 +21,8 @@ describe("versioned mobile fetch bridge", () => {
     const [url, init] = fetchMock.mock.calls[0] ?? [];
     expect(url).toBe(new URL("/api/mobile/v1/ask/chat", window.location.href).href);
     expect((init as RequestInit).method).toBe("POST");
+    expect(new Headers((init as RequestInit).headers).get("X-FoxiesDeck-Client")).toBe("android-vite");
+    expect(new Headers((init as RequestInit).headers).get("X-FoxiesDeck-API-Version")).toBe("1");
   });
 
   it("leaves external calls and already-versioned calls unchanged", async () => {
@@ -34,5 +36,6 @@ describe("versioned mobile fetch bridge", () => {
 
     expect(fetchMock.mock.calls[0]?.[0]).toBe("https://api.example.com/data");
     expect(fetchMock.mock.calls[1]?.[0]).toBe("/api/mobile/v1/bootstrap");
+    expect(new Headers(fetchMock.mock.calls[1]?.[1]?.headers).get("X-FoxiesDeck-Client")).toBe("android-vite");
   });
 });

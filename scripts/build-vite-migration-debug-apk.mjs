@@ -260,6 +260,7 @@ async function main() {
       FOXIESDECK_VITE_SOURCE_MAP: "0",
       FOXIESDECK_VITE_REACT_PROFILER: "0",
       FOXIESDECK_VITE_REPORT_BUNDLE: "1",
+      FOXIESDECK_ANDROID_VERSION_CODE: VERSION_CODE,
       FOXIESDECK_ANDROID_QA_ISOLATED: ISOLATED_QA_BUILD ? "1" : "0",
     };
     console.log("Building the optimized local Vite/React UI for the isolated Android debug package...");

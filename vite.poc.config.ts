@@ -659,6 +659,7 @@ export default defineConfig(({ mode, command }) => {
       ],
     },
     define: {
+      __FOXIESDECK_ANDROID_VERSION_CODE__: JSON.stringify(process.env.FOXIESDECK_ANDROID_VERSION_CODE ?? ""),
       __FOXIESDECK_QUIZ_WORKER_PROFILE__: JSON.stringify(process.env.FOXIESDECK_QUIZ_WORKER_PROFILE === "1"),
       __FOXIESDECK_VITE_QUIZ_WORKER_CATALOG_URL__: JSON.stringify(quizWorkerCatalogDevelopmentUrl),
       "process.env.NEXT_PUBLIC_SUPABASE_URL": JSON.stringify(supabaseUrl),

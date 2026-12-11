@@ -143,6 +143,7 @@ async function main() {
       FOXIESDECK_VITE_OUT_DIR: path.relative(ROOT, viteBundle),
       FOXIESDECK_VITE_SOURCE_MAP: process.env.FOXIESDECK_VITE_SOURCE_MAP ?? "1",
       FOXIESDECK_VITE_REACT_PROFILER: process.env.FOXIESDECK_VITE_REACT_PROFILER ?? "1",
+      FOXIESDECK_ANDROID_VERSION_CODE: VERSION_CODE,
     };
     console.log("Building the production Vite bundle with the real shared React app...");
     execFileSync(process.execPath, [

@@ -45,11 +45,14 @@ export interface UserMission {
   claimedAt: string | null;
 }
 
-export interface MissionProgressSnapshot {
-  totalCards: number;
-  learnedCards: number;
+export interface MissionGameLevelProgress {
   bestMemoryLevel: number;
   bestWordChallengeLevel: number;
   bestWordMatchLevel: number;
+}
+
+export interface MissionProgressSnapshot extends MissionGameLevelProgress {
+  totalCards: number;
+  learnedCards: number;
   practicedCharacterIds: Set<string>;
 }

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { loginAction, logoutAction, updateLanguagePreferenceAction, updateProfileAction } from "./auth-actions";
+import { completeOnboardingAction, loginAction, logoutAction, updateLanguagePreferenceAction, updateProfileAction } from "./auth-actions";
 import { registerLocalNavigator } from "./http";
 
 vi.mock("@/lib/supabase/config", () => ({ hasSupabaseBrowserConfig: () => false }));
@@ -96,6 +96,26 @@ describe("Vite auth action adapters", () => {
       }),
     }));
     expect(navigate).toHaveBeenCalledWith("/register/preferences?next=%2F", undefined);
+  });
+
+  it("preserves the selected onboarding tier in the versioned mobile request", async () => {
+    const fetchMock = vi.fn(async () => new Response("{\"status\":\"success\"}", { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const formData = new FormData();
+    formData.set("preferredUiLocale", "tr");
+    formData.set("preferredLanguageCode", "de");
+    formData.set("preferredTier", "B1");
+    formData.set("profilePictureIndex", "4");
+
+    await expect(completeOnboardingAction({ status: "idle", message: "" }, formData)).resolves.toEqual({
+      status: "success",
+      message: "",
+    });
+
+    expect(fetchMock).toHaveBeenCalledWith("/api/mobile/v1/onboarding", expect.objectContaining({
+      method: "POST",
+      body: JSON.stringify({ uiLocale: "tr", learningLanguage: "de", preferredTier: "B1", profilePictureIndex: 4 }),
+    }));
   });
 
   it("keeps the login form in place and exposes a server error without navigating", async () => {

@@ -6,6 +6,7 @@ import { isLanguageCode, isLocaleCode } from "@/data/languages";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { isThemePaid, THEMES } from "@/lib/themes";
 import { getUserEntitlements } from "@/features/subscriptions/subscription-service";
+import { updateUserProfilePreference } from "@/features/auth/profile-service";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -41,10 +42,7 @@ export async function POST(request: Request) {
   }
 
   const supabase = await createSupabaseServerClient();
-  const { error } = await supabase
-    .from("user_profiles")
-    .update({ [parsed.data.field]: parsed.data.value, updated_at: new Date().toISOString() })
-    .eq("user_id", user.id);
+  const { error } = await updateUserProfilePreference(supabase, user.id, parsed.data.field, parsed.data.value);
   if (error) return responseJson({ status: "error", errorCode: "profile_update_failed" }, 500);
   return responseJson({ status: "success" });
 }

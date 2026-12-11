@@ -1,3 +1,5 @@
+import { getMobileClientHeaders } from "./mobile-client-version";
+
 const INSTALL_MARKER = "__foxiesDeckAndroidViteFetchV1Installed" as const;
 
 type MarkedWindow = Window & { [INSTALL_MARKER]?: boolean };
@@ -16,25 +18,33 @@ export function installVersionedMobileFetch() {
     } catch {
       return originalFetch(input, init);
     }
-    const alreadyVersioned = url.pathname === "/api/mobile/v1" || url.pathname.startsWith("/api/mobile/v1/");
-    if (url.origin !== window.location.origin || !url.pathname.startsWith("/api/") || alreadyVersioned) {
+    if (url.origin !== window.location.origin || !url.pathname.startsWith("/api/")) {
       return originalFetch(input, init);
     }
 
-    if (url.pathname === "/api/native-auth") {
-      url.pathname = "/api/mobile/v1/auth";
-    } else if (url.pathname.startsWith("/api/native-entry/")) {
-      const endpoint = url.pathname.replace("/api/native-entry/", "");
-      url.pathname = `/api/mobile/v1/${endpoint === "leaderboard" ? "native/leaderboard" : endpoint}`;
-    } else {
-      url.pathname = `/api/mobile/v1/${url.pathname.replace(/^\/api\//, "")}`;
+    const alreadyVersioned = url.pathname === "/api/mobile/v1" || url.pathname.startsWith("/api/mobile/v1/");
+    if (!alreadyVersioned) {
+      if (url.pathname === "/api/native-auth") {
+        url.pathname = "/api/mobile/v1/auth";
+      } else if (url.pathname.startsWith("/api/native-entry/")) {
+        const endpoint = url.pathname.replace("/api/native-entry/", "");
+        url.pathname = `/api/mobile/v1/${endpoint === "leaderboard" ? "native/leaderboard" : endpoint}`;
+      } else {
+        url.pathname = `/api/mobile/v1/${url.pathname.replace(/^\/api\//, "")}`;
+      }
     }
 
     if (inputRequest) {
       const request = init ? new Request(input, init) : input;
-      return originalFetch(new Request(url, request));
+      const routedRequest = new Request(url.href, request);
+      const headers = new Headers(routedRequest.headers);
+      for (const [name, value] of Object.entries(getMobileClientHeaders())) headers.set(name, value);
+      return originalFetch(new Request(routedRequest, { headers }));
     }
-    return originalFetch(url.href, init);
+
+    const headers = new Headers(init?.headers);
+    for (const [name, value] of Object.entries(getMobileClientHeaders())) headers.set(name, value);
+    return originalFetch(alreadyVersioned ? input : url.href, { ...init, headers });
   };
 
   markedWindow[INSTALL_MARKER] = true;
