@@ -46,6 +46,7 @@ export const ANDROID_JAVA_TEMPLATE_FILES = [
   "NativeCapabilitiesAsyncBridge.java",
   "NativeTextToSpeechBridge.java",
   "NativeVibrationBridge.java",
+  "NativePushMessagingService.java",
   "NativeLoadingIndicatorView.java",
   "NativeLoadingCatalog.java",
   "NativeEntryCopy.java",
@@ -235,15 +236,16 @@ dependencies {
     implementation 'com.google.android.play:asset-delivery:${ASSET_DELIVERY_VERSION}'
     implementation 'com.google.android.play:review:${PLAY_REVIEW_VERSION}'
 
-    implementation platform('com.google.firebase:firebase-bom:33.1.2')
+    implementation platform('com.google.firebase:firebase-bom:35.2.0')
     implementation 'com.google.firebase:firebase-analytics'
+    implementation 'com.google.firebase:firebase-messaging'
     implementation 'androidx.lifecycle:lifecycle-process:2.8.7'
     implementation 'com.facebook.android:facebook-core:${META_ANDROID_SDK_VERSION}'
 }
 `;
 }
 
-const HYBRID_MANIFEST = ({ packageName, meta, vitePocMode, qaNetworkIsolated }) => {
+const HYBRID_MANIFEST = ({ packageName, meta, qaNetworkIsolated }) => {
   const advertiserIdPermission = meta.enabled
     ? `    <uses-permission android:name="com.google.android.gms.permission.AD_ID" />`
     : `    <uses-permission android:name="com.google.android.gms.permission.AD_ID" tools:node="remove" />
@@ -359,6 +361,9 @@ ${metaMetadata}
 ${analyticsCollectionMetadata}
 ${disabledMetaProvider}
 ${disabledFirebaseProvider}
+        <meta-data
+            android:name="firebase_messaging_auto_init_enabled"
+            android:value="false" />
 
         <activity
             android:name="${packageName}.LauncherActivity"
@@ -387,6 +392,14 @@ ${disabledFirebaseProvider}
         <receiver
             android:name="${packageName}.NativeAnalyticsReceiver"
             android:exported="false" />
+
+        <service
+            android:name="${packageName}.NativePushMessagingService"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
 
         <activity
             android:name="${packageName}.EventReceiverActivity"
@@ -479,6 +492,18 @@ const TRANSPARENT_SPLASH = `<?xml version="1.0" encoding="utf-8"?>
 </vector>
 `;
 
+const NOTIFICATION_ICON = `<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M4,2 L10,6 L14,6 L20,2 L21,10 C21,16 17,21 12,22 C7,21 3,16 3,10 Z" />
+</vector>
+`;
+
 const ASSET_PACK_GRADLE = `plugins {
     id 'com.android.asset-pack'
 }
@@ -493,6 +518,9 @@ assetPack {
 
 function buildProguardBridgeRules(packageName, existingRules) {
   const rules = [];
+  if (!existingRules.includes("NativePushMessagingService")) {
+    rules.push(`-keep class ${packageName}.NativePushMessagingService { *; }`);
+  }
   if (!existingRules.includes("NativeBillingBridge")) {
     rules.push(`-keep class ${packageName}.NativeBillingBridge { *; }`);
   }
@@ -1018,7 +1046,7 @@ export async function patchGeneratedAndroidProject(
   await writeText(path.join(projectDir, "ui-media", "build.gradle"), ASSET_PACK_GRADLE);
   await writeText(
     path.join(projectDir, "app", "src", "main", "AndroidManifest.xml"),
-    HYBRID_MANIFEST({ packageName, meta, vitePocMode, qaNetworkIsolated }),
+    HYBRID_MANIFEST({ packageName, meta, qaNetworkIsolated }),
   );
   await writeText(
     path.join(projectDir, "app", "src", "main", "res", "mipmap-anydpi-v26", "ic_launcher.xml"),
@@ -1033,6 +1061,10 @@ export async function patchGeneratedAndroidProject(
   await writeText(
     path.join(projectDir, "app", "src", "main", "res", "drawable-anydpi", "transparent_splash.xml"),
     TRANSPARENT_SPLASH,
+  );
+  await writeText(
+    path.join(projectDir, "app", "src", "main", "res", "drawable", "ic_notification.xml"),
+    NOTIFICATION_ICON,
   );
   await copyNativeSplashAsset(projectDir);
   await writeText(

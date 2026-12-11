@@ -6,10 +6,10 @@ import { useAppMessage } from "@/components/app-message-provider";
 
 export function NotificationSettingsCard() {
   const t = useT();
-  const { supported, isTwa, enabled, permission, busy, enableNotifications, disableNotifications } = usePushNotifications();
+  const { supported, isPushAppSurface, isNativeFcmPush, enabled, permission, busy, enableNotifications, disableNotifications } = usePushNotifications();
   const { showMessage } = useAppMessage();
 
-  const description = !isTwa
+  const description = !isPushAppSurface
     ? t("push.settings.twaOnlyDescription")
     : permission === "denied"
       ? t("push.settings.permissionDeniedDescription")
@@ -18,9 +18,8 @@ export function NotificationSettingsCard() {
         : t("push.settings.disabledDescription");
 
   async function handleToggle() {
-    const result = enabled
-      ? await disableNotifications()
-      : await enableNotifications();
+    const shouldEnable = !enabled || (isNativeFcmPush && permission === "default");
+    const result = shouldEnable ? await enableNotifications() : await disableNotifications();
 
     if (!result.message) {
       return;

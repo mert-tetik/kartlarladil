@@ -350,6 +350,15 @@ describe("reproducible Android Firebase bootstrap", () => {
         path.join(projectDir, "app", "src", "main", "res", "xml", "file_paths.xml"),
         "utf8",
       );
+      const notificationIcon = fs.readFileSync(
+        path.join(projectDir, "app", "src", "main", "res", "drawable", "ic_notification.xml"),
+        "utf8",
+      );
+      const proguardRules = fs.readFileSync(path.join(projectDir, "app", "proguard-rules.pro"), "utf8");
+      const pushMessagingService = fs.readFileSync(
+        path.join(packageJavaDir, "NativePushMessagingService.java"),
+        "utf8",
+      );
 
       expect(applicationSource).toContain("package com.example.app;");
       expect(applicationSource).toContain("FirebaseApp.initializeApp(this);");
@@ -360,6 +369,8 @@ describe("reproducible Android Firebase bootstrap", () => {
       expect(capabilitiesBridgeSource).toContain("package com.example.app;");
       expect(patchedGradle).toContain("id 'com.google.gms.google-services'");
       expect(patchedGradle).toContain("implementation 'com.google.firebase:firebase-analytics'");
+      expect(patchedGradle).toContain("implementation 'com.google.firebase:firebase-messaging'");
+      expect(patchedGradle).toContain("implementation platform('com.google.firebase:firebase-bom:35.2.0')");
       expect(patchedGradle).toContain("implementation 'com.facebook.android:facebook-core:19.0.1'");
       expect(patchedGradle).toContain("implementation 'androidx.webkit:webkit:1.17.1'");
       expect(patchedGradle).toContain('resValue "string", "meta_analytics_enabled", "false"');
@@ -367,6 +378,13 @@ describe("reproducible Android Firebase bootstrap", () => {
       expect(fs.readFileSync(path.join(projectDir, "build.gradle"), "utf8")).toContain("mavenCentral()");
       expect(patchedManifest).toContain('android:name="com.example.app.Application"');
       expect(patchedManifest).toContain('android:name="com.example.app.NativeAnalyticsReceiver"');
+      expect(patchedManifest).toContain('android:name="com.example.app.NativePushMessagingService"');
+      expect(patchedManifest).toContain('android:name="com.google.firebase.MESSAGING_EVENT"');
+      expect(patchedManifest).toContain('android:name="firebase_messaging_auto_init_enabled"');
+      expect(patchedManifest).toContain('android:value="false"');
+      expect(pushMessagingService).toContain("R.drawable.ic_notification");
+      expect(notificationIcon).toContain('<vector xmlns:android=');
+      expect(proguardRules).toContain("-keep class com.example.app.NativePushMessagingService { *; }");
       expect(patchedManifest).toContain('android:exported="false"');
       expect(patchedManifest).not.toContain('android:host="event"');
       expect(patchedManifest).not.toContain('android:name="com.facebook.sdk.ApplicationId"');

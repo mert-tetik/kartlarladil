@@ -3,13 +3,16 @@ import "server-only";
 import crypto from "node:crypto";
 import webpush from "web-push";
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { sendFirebaseDataMessage } from "@/features/push/firebase-cloud-messaging";
 import { LOCALE_CODES } from "@/data/languages";
 import { createTranslator } from "@/i18n/dictionaries";
 import type { LocaleCode } from "@/types/domain";
 import {
   PUSH_APP_SURFACE,
   type PushInactivityStage,
+  type FirebasePushSubscriptionJson,
   type PushSubscriptionRecord,
+  type PushSubscriptionJson,
   type WebPushSubscriptionJson,
 } from "@/features/push/push-types";
 
@@ -196,7 +199,11 @@ export async function sendDueInactivityNotifications(
     };
 
     try {
-      await sendWebPushNotification(rawSubscription.subscription, payload);
+      if (isFirebasePushSubscription(rawSubscription.subscription)) {
+        await sendFirebaseDataMessage(rawSubscription.subscription.token, payload);
+      } else {
+        await sendWebPushNotification(rawSubscription.subscription, payload);
+      }
 
       await safeInsertNotificationLog(supabase, {
         id: logId,
@@ -264,6 +271,10 @@ async function sendWebPushNotification(subscription: WebPushSubscriptionJson, pa
     TTL: 24 * 60 * 60,
     urgency: "high",
   });
+}
+
+function isFirebasePushSubscription(subscription: PushSubscriptionJson): subscription is FirebasePushSubscriptionJson {
+  return "provider" in subscription && subscription.provider === "fcm";
 }
 
 export async function sendAutomationPushNotification(subscription: WebPushSubscriptionJson, input: { title: string; body: string; targetUrl: string; tag: string }) {

@@ -1,6 +1,6 @@
 import { getNativeCapabilityChannel, type NativeBridgeMessageChannel } from "@/lib/native-bridge-channels";
 
-export type NativeCapability = "entry" | "loading" | "speech" | "vibration";
+export type NativeCapability = "entry" | "loading" | "push" | "speech" | "vibration";
 
 type NativeCapabilityChannel = NativeBridgeMessageChannel;
 
@@ -23,6 +23,7 @@ declare global {
 const LEGACY_BRIDGE_BY_CAPABILITY: Record<NativeCapability, string> = {
   entry: "FoxiesDeckNativeEntry",
   loading: "FoxiesDeckNativeLoading",
+  push: "FoxiesDeckNativePush",
   speech: "FoxiesDeckNativeSpeech",
   vibration: "FoxiesDeckNativeVibration",
 };
@@ -159,10 +160,13 @@ export function requestNativeCapability<T>(
     }
 
     const id = createRequestId();
+    const requestTimeoutMs = capability === "push"
+      ? method === "requestPermission" ? 120_000 : method === "disable" ? 20_000 : 25_000
+      : 10_000;
     const timeout = window.setTimeout(() => {
       pendingRequests.delete(id);
       reject(new Error(`Native ${capability} request timed out.`));
-    }, 10_000);
+    }, requestTimeoutMs);
     pendingRequests.set(id, {
       resolve: (value) => resolve(value as T),
       reject,

@@ -1,4 +1,6 @@
-export const MOBILE_API_VERSION = "1";
+import { MOBILE_API_VERSION } from "@/lib/mobile-client-version";
+
+export { MOBILE_API_VERSION };
 export const MIN_ANDROID_VERSION_CODE_ENV = "FOXIESDECK_MIN_ANDROID_VERSION_CODE";
 export const MIN_ANDROID_VERSION_CODE_HEADER = "X-FoxiesDeck-Min-Android-Version-Code";
 export const ANDROID_VERSION_CODE_HEADER = "X-FoxiesDeck-App-Version-Code";

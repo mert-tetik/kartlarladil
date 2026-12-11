@@ -6,6 +6,7 @@ import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.Intent;
 import android.content.IntentSender;
+import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
@@ -31,6 +32,7 @@ import android.window.OnBackInvokedDispatcher;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import androidx.core.content.FileProvider;
+import androidx.core.app.NotificationManagerCompat;
 import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
 import android.webkit.CookieManager;
@@ -51,6 +53,9 @@ import com.google.android.play.core.appupdate.AppUpdateManagerFactory;
 import com.google.android.play.core.appupdate.AppUpdateOptions;
 import com.google.android.play.core.install.model.AppUpdateType;
 import com.google.android.play.core.install.model.UpdateAvailability;
+import com.google.android.gms.tasks.Tasks;
+import com.google.firebase.FirebaseApp;
+import com.google.firebase.messaging.FirebaseMessaging;
 
 import java.io.File;
 import java.io.IOException;
@@ -68,12 +73,18 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.TimeZone;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 public class LauncherActivity extends Activity {
     private static final String NATIVE_STARTUP_LOG_TAG = "FoxiesDeckStartup";
     private static final String NATIVE_ENTRY_LOG_TAG = "FoxiesDeckNativeEntry";
     private static final String FILE_PICKER_LOG_TAG = "FoxiesDeckFilePicker";
     private static final int AUDIO_PERMISSION_REQUEST_CODE = 4101;
+    private static final int PUSH_PERMISSION_REQUEST_CODE = 4102;
+    private static final String NATIVE_PUSH_PREFERENCES = "foxiesdeck-native-push";
+    private static final String NATIVE_PUSH_PERMISSION_REQUESTED = "permission-requested";
     private WebView webView;
     private FrameLayout contentRoot;
     private FrameLayout nativeLaunchOverlay;
@@ -89,6 +100,7 @@ public class LauncherActivity extends Activity {
     private NativeVibrationBridge vibrationBridge;
     private LocalMediaWebViewClient mediaWebViewClient;
     private PermissionRequest pendingAudioPermissionRequest;
+    private volatile CompletableFuture<String> pendingNativePushPermissionResult;
     private ValueCallback<Uri[]> pendingFileChooserCallback;
     private Uri pendingCameraUri;
     private File pendingCameraFile;
@@ -3097,6 +3109,15 @@ public class LauncherActivity extends Activity {
                     case "cancel": requireArgCount(args, 0); vibrationBridge.cancel(); return null;
                     default: throw new IllegalArgumentException("Unsupported vibration method.");
                 }
+            case "push":
+                if (isQaNetworkIsolatedBuild()) throw new IllegalStateException("Push notifications are disabled in isolated QA builds.");
+                switch (method) {
+                    case "getPermission": requireArgCount(args, 0); return getNativePushPermissionState();
+                    case "requestPermission": requireArgCount(args, 0); return requestNativePushPermission();
+                    case "getToken": requireArgCount(args, 0); return getNativeFcmToken();
+                    case "disable": requireArgCount(args, 0); return disableNativeFcmPush();
+                    default: throw new IllegalArgumentException("Unsupported push method.");
+                }
             default:
                 throw new IllegalArgumentException("Unsupported native capability.");
         }
@@ -3104,6 +3125,74 @@ public class LauncherActivity extends Activity {
 
     private static void requireArgCount(JSONArray args, int expected) {
         if (args == null || args.length() != expected) throw new IllegalArgumentException("Invalid argument count.");
+    }
+
+    private String getNativePushPermissionState() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            SharedPreferences preferences = getSharedPreferences(NATIVE_PUSH_PREFERENCES, MODE_PRIVATE);
+            return preferences.getBoolean(NATIVE_PUSH_PERMISSION_REQUESTED, false) ? "denied" : "default";
+        }
+        return NotificationManagerCompat.from(this).areNotificationsEnabled() ? "granted" : "denied";
+    }
+
+    private String requestNativePushPermission() throws Exception {
+        String current = getNativePushPermissionState();
+        if (!"default".equals(current) || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return current;
+
+        CompletableFuture<String> result = new CompletableFuture<>();
+        synchronized (this) {
+            if (pendingNativePushPermissionResult != null && !pendingNativePushPermissionResult.isDone()) {
+                throw new IllegalStateException("A notification permission request is already active.");
+            }
+            pendingNativePushPermissionResult = result;
+            getSharedPreferences(NATIVE_PUSH_PREFERENCES, MODE_PRIVATE)
+                    .edit().putBoolean(NATIVE_PUSH_PERMISSION_REQUESTED, true).apply();
+        }
+
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed()) {
+                result.complete("denied");
+                return;
+            }
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, PUSH_PERMISSION_REQUEST_CODE);
+        });
+
+        try {
+            return result.get(110, TimeUnit.SECONDS);
+        } catch (TimeoutException timeout) {
+            return getNativePushPermissionState();
+        } finally {
+            synchronized (this) {
+                if (pendingNativePushPermissionResult == result) pendingNativePushPermissionResult = null;
+            }
+        }
+    }
+
+    private String getNativeFcmToken() throws Exception {
+        if (!"granted".equals(getNativePushPermissionState())) {
+            throw new IllegalStateException("Notification permission is not granted.");
+        }
+        if (FirebaseApp.getApps(getApplicationContext()).isEmpty()) {
+            FirebaseApp.initializeApp(getApplicationContext());
+        }
+        FirebaseMessaging messaging = FirebaseMessaging.getInstance();
+        messaging.setAutoInitEnabled(true);
+        String token = Tasks.await(messaging.getToken(), 20, TimeUnit.SECONDS);
+        if (token == null || !token.matches("[A-Za-z0-9:_-]{20,4096}")) {
+            throw new IllegalStateException("Firebase registration token is unavailable.");
+        }
+        return token;
+    }
+
+    private boolean disableNativeFcmPush() throws Exception {
+        if (FirebaseApp.getApps(getApplicationContext()).isEmpty()) {
+            FirebaseApp.initializeApp(getApplicationContext());
+        }
+        FirebaseMessaging messaging = FirebaseMessaging.getInstance();
+        messaging.setAutoInitEnabled(false);
+        Tasks.await(messaging.deleteToken(), 15, TimeUnit.SECONDS);
+        return true;
     }
 
     private static String stringArg(JSONArray args, int index, int maximumLength) throws Exception {
@@ -4172,6 +4261,12 @@ public class LauncherActivity extends Activity {
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == PUSH_PERMISSION_REQUEST_CODE) {
+            CompletableFuture<String> result = pendingNativePushPermissionResult;
+            pendingNativePushPermissionResult = null;
+            if (result != null) result.complete(getNativePushPermissionState());
+            return;
+        }
         if (requestCode != AUDIO_PERMISSION_REQUEST_CODE) return;
 
         PermissionRequest request = pendingAudioPermissionRequest;
@@ -4277,6 +4372,9 @@ public class LauncherActivity extends Activity {
             pendingAudioPermissionRequest.deny();
             pendingAudioPermissionRequest = null;
         }
+        CompletableFuture<String> pendingPushPermission = pendingNativePushPermissionResult;
+        pendingNativePushPermissionResult = null;
+        if (pendingPushPermission != null) pendingPushPermission.complete("denied");
         if (pendingFileChooserCallback != null) {
             pendingFileChooserCallback.onReceiveValue(null);
             pendingFileChooserCallback = null;

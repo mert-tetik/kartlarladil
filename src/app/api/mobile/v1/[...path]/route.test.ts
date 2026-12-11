@@ -27,7 +27,15 @@ vi.mock("@/app/api/analytics/sessions/route", () => ({
   POST: analyticsSessionsPost,
 }));
 
-import { POST } from "./route";
+const fcmSubscriptionPost = vi.hoisted(() => vi.fn(async () => Response.json({ ok: true })));
+const fcmSubscriptionDelete = vi.hoisted(() => vi.fn(async () => Response.json({ ok: true })));
+
+vi.mock("@/app/api/push/fcm-subscriptions/route", () => ({
+  POST: fcmSubscriptionPost,
+  DELETE: fcmSubscriptionDelete,
+}));
+
+import { DELETE, POST } from "./route";
 
 describe("mobile v1 API dispatcher", () => {
   beforeEach(() => vi.clearAllMocks());
@@ -176,5 +184,29 @@ describe("mobile v1 API dispatcher", () => {
     expect(response.status).toBe(202);
     expect(response.headers.get("X-FoxiesDeck-API-Version")).toBe("1");
     expect(response.headers.get("Cache-Control")).toBe("no-store, private");
+  });
+
+  it("dispatches native FCM registration and removal through the versioned mobile API", async () => {
+    const postRequest = new NextRequest("https://www.foxiesdeck.com/api/mobile/v1/push/fcm-subscriptions", {
+      method: "POST",
+      body: JSON.stringify({ token: "synthetic-fcm-registration-token" }),
+    });
+    const postResponse = await POST(postRequest, {
+      params: Promise.resolve({ path: ["push", "fcm-subscriptions"] }),
+    });
+    const deleteRequest = new NextRequest("https://www.foxiesdeck.com/api/mobile/v1/push/fcm-subscriptions", {
+      method: "DELETE",
+      body: JSON.stringify({}),
+    });
+    const deleteResponse = await DELETE(deleteRequest, {
+      params: Promise.resolve({ path: ["push", "fcm-subscriptions"] }),
+    });
+
+    expect(fcmSubscriptionPost).toHaveBeenCalledWith(postRequest);
+    expect(fcmSubscriptionDelete).toHaveBeenCalledWith(deleteRequest);
+    expect(postResponse.headers.get("X-FoxiesDeck-API-Version")).toBe("1");
+    expect(deleteResponse.headers.get("X-FoxiesDeck-API-Version")).toBe("1");
+    expect(postResponse.headers.get("Cache-Control")).toBe("no-store, private");
+    expect(deleteResponse.headers.get("Cache-Control")).toBe("no-store, private");
   });
 });

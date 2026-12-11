@@ -115,6 +115,10 @@ const handlers: Record<string, Partial<Record<MobileMethod, MobileHandler>>> = {
   "push/activity": {
     POST: async (request) => (await import("@/app/api/push/activity/route")).POST(request),
   },
+  "push/fcm-subscriptions": {
+    POST: async (request) => (await import("@/app/api/push/fcm-subscriptions/route")).POST(request),
+    DELETE: async (request) => (await import("@/app/api/push/fcm-subscriptions/route")).DELETE(request),
+  },
   "push/open": {
     POST: async (request) => (await import("@/app/api/push/open/route")).POST(request),
   },
