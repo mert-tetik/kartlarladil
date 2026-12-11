@@ -78,13 +78,19 @@ async function ensureAbsent(filePath, label) {
   if (await isFileAvailable(filePath)) throw new Error(`${label} already exists; refusing to overwrite it: ${filePath}`);
 }
 
+export function containsQaMockPayload(contents) {
+  return contents.includes("synthetic-only-not-a-real-key")
+    || /(?:supabaseUrl|supabase_url|url)\s*[:=]\s*["'`]https:\/\/foxiesdeck\.invalid(?:\/|["'`])/iu.test(contents)
+    || /(?:fetch|createClient)\s*\(\s*["'`]https:\/\/foxiesdeck\.invalid(?:\/|["'`])/iu.test(contents);
+}
+
 function buildHasQaMock(viteOutput) {
   return fs.readdir(viteOutput, { recursive: true }).then(async (files) => {
     if (files.some((file) => String(file).includes("qa-network-mock"))) return true;
     for (const file of files) {
       if (!/\.(?:html|js|css|json)$/iu.test(String(file))) continue;
       const contents = await fs.readFile(path.join(viteOutput, String(file)), "utf8");
-      if (contents.includes("synthetic-only-not-a-real-key") || contents.includes("foxiesdeck.invalid")) return true;
+      if (containsQaMockPayload(contents)) return true;
     }
     return false;
   });
