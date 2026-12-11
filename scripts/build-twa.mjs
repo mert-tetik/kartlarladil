@@ -142,6 +142,7 @@ function findBundletoolJar() {
   const candidates = [
     process.env.BUNDLETOOL_JAR,
     path.join(ROOT, "bundletool-all-1.18.3.jar"),
+    path.join(ROOT, ".android-migration-tools", "bundletool-all-1.18.3.jar"),
     path.join(os.tmpdir(), "bundletool-all-1.18.3.jar"),
   ].filter(Boolean);
 

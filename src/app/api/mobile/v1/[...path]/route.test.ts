@@ -90,6 +90,7 @@ describe("mobile v1 API dispatcher", () => {
       errorCode: "client_update_required",
       minimumVersionCode: 250,
       currentVersionCode: 249,
+      updateUrl: "https://play.google.com/store/apps/details?id=com.LigidTools.Glidecore",
     });
     expect(imageTranslationPost).not.toHaveBeenCalled();
   });

@@ -4,6 +4,7 @@ import {
   MOBILE_API_VERSION,
   checkMobileClientCompatibility,
 } from "@/lib/mobile-api-compatibility";
+import { TWA_PLAY_STORE_URL } from "@/features/install-app/android-app-links";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -176,7 +177,7 @@ async function dispatch(request: NextRequest, params: Promise<{ path: string[] }
         errorCode: "client_update_required",
         minimumVersionCode: compatibility.minimumVersionCode,
         currentVersionCode: compatibility.currentVersionCode,
-        updateUrl: "https://play.google.com/store/apps/details?id=com.foxiesdeck",
+        updateUrl: TWA_PLAY_STORE_URL,
       },
       { status: 426 },
     ), compatibility.minimumVersionCode);

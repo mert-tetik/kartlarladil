@@ -1,4 +1,5 @@
 import { getMobileClientHeaders } from "./mobile-client-version";
+import { reportClientUpdateRequired } from "./client-update-required";
 
 const INSTALL_MARKER = "__foxiesDeckAndroidViteFetchV1Installed" as const;
 
@@ -39,13 +40,32 @@ export function installVersionedMobileFetch() {
       const routedRequest = new Request(url.href, request);
       const headers = new Headers(routedRequest.headers);
       for (const [name, value] of Object.entries(getMobileClientHeaders())) headers.set(name, value);
-      return originalFetch(new Request(routedRequest, { headers }));
+      return observeMobileUpdateRequirement(originalFetch(new Request(routedRequest, { headers })));
     }
 
     const headers = new Headers(init?.headers);
     for (const [name, value] of Object.entries(getMobileClientHeaders())) headers.set(name, value);
-    return originalFetch(alreadyVersioned ? input : url.href, { ...init, headers });
+    return observeMobileUpdateRequirement(originalFetch(alreadyVersioned ? input : url.href, { ...init, headers }));
   };
 
   markedWindow[INSTALL_MARKER] = true;
+}
+
+function observeMobileUpdateRequirement(responsePromise: Promise<Response>): Promise<Response> {
+  return responsePromise.then((response) => {
+    if (response.status !== 426) return response;
+
+    void response.clone().json().then((payload: unknown) => {
+      if (!payload || typeof payload !== "object") return;
+      const data = payload as Record<string, unknown>;
+      if (data.errorCode !== "client_update_required") return;
+      if (typeof data.currentVersionCode !== "number" || typeof data.minimumVersionCode !== "number") return;
+      reportClientUpdateRequired({
+        currentVersionCode: data.currentVersionCode,
+        minimumVersionCode: data.minimumVersionCode,
+      });
+    }).catch(() => undefined);
+
+    return response;
+  });
 }

@@ -589,6 +589,9 @@ export default defineConfig(({ mode, command }) => {
   const siteUrl = process.env.NEXT_PUBLIC_SITE_URL
     ?? publicEnvironment.NEXT_PUBLIC_SITE_URL
     ?? "https://www.foxiesdeck.com";
+  const androidPackageName = process.env.NEXT_PUBLIC_TWA_PACKAGE_NAME
+    ?? publicEnvironment.NEXT_PUBLIC_TWA_PACKAGE_NAME
+    ?? "com.LigidTools.Glidecore";
 
   return {
     root: localAppRoot,
@@ -665,6 +668,7 @@ export default defineConfig(({ mode, command }) => {
       "process.env.NEXT_PUBLIC_SUPABASE_URL": JSON.stringify(supabaseUrl),
       "process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY": JSON.stringify(supabasePublishableKey),
       "process.env.NEXT_PUBLIC_SITE_URL": JSON.stringify(siteUrl),
+      "process.env.NEXT_PUBLIC_TWA_PACKAGE_NAME": JSON.stringify(androidPackageName),
       "process.env.NODE_ENV": JSON.stringify(mode === "production" ? "production" : "development"),
     },
     server: {

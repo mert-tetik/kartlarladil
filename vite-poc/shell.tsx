@@ -16,6 +16,7 @@ import { AnalyticsSessionTracker } from "@/components/analytics-session-tracker"
 import { TwaAnalyticsProvider } from "@/components/twa-analytics-provider";
 import type { LocaleCode } from "@/types/domain";
 import { recordVitePocReactProfile, VitePocReadinessProbe } from "./readiness-probe";
+import { ClientUpdateRequiredGate } from "./client-update-required-gate";
 
 export function VitePocAppShell({
   children,
@@ -34,6 +35,7 @@ export function VitePocAppShell({
 }) {
   return (
     <LocaleProvider initialLocale={locale}>
+      <ClientUpdateRequiredGate />
       <AppMessageProvider>
         <BodyScrollLock />
         <MobileBackNavigation />
