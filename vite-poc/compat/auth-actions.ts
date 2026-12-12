@@ -39,7 +39,7 @@ async function submitCredentials(mode: "login" | "register", formData: FormData)
     }
 
     if (data.nextPath) {
-      navigateWithinPoc(data.nextPath);
+      navigateWithinPoc(data.nextPath, { replace: true });
     }
     return { status: "success", message: "" };
   } catch {

@@ -1,8 +1,9 @@
 import { act, render, screen, waitFor } from "@testing-library/react";
 import { createMemoryRouter, RouterProvider, useLocation } from "react-router";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NativeGoogleAuthCallback } from "@/features/auth/components/native-google-auth-callback";
 import { MobileBackNavigation } from "@/components/mobile-back-navigation";
+import { navigateWithinPoc, registerLocalNavigator } from "./compat/http";
 
 const exchangeCodeForSession = vi.fn();
 
@@ -14,8 +15,8 @@ vi.mock("@/i18n/locale-provider", () => ({
   useT: () => (key: string) => key,
 }));
 
-function CallbackRoute({ replaceDocument }: { replaceDocument: (href: string) => void }) {
-  return <><div data-testid="verification-route" /><NativeGoogleAuthCallback replaceDocument={replaceDocument} /></>;
+function CallbackRoute() {
+  return <><div data-testid="verification-route" /><NativeGoogleAuthCallback navigateWithinApp={navigateWithinPoc} /></>;
 }
 
 function LandingRoute() {
@@ -33,42 +34,33 @@ describe("packaged Google auth router handoff", () => {
     delete window.__foxiesdeckNativeGoogleAuthQueue;
   });
 
-  it("closes the callback route and opens the same landing tutorial route used by email login", async () => {
+  afterEach(() => registerLocalNavigator(null));
+
+  it("uses the same local route replacement as email login and opens the tutorial landing", async () => {
     const callbackUrl = "/_vite-poc/native-launch?nativeAuthCode=oauth-code&nativeAuthNext=%2F%3FmobileTutorial%3D1";
-    const replaceDocument = vi.fn();
     window.history.replaceState({}, "", callbackUrl);
     exchangeCodeForSession.mockResolvedValue({ error: null });
     const router = createMemoryRouter([
-      { path: "/native-launch", element: <CallbackRoute replaceDocument={replaceDocument} /> },
+      { path: "/native-launch", element: <CallbackRoute /> },
       { path: "/", element: <LandingRoute /> },
     ], { basename: "/_vite-poc", initialEntries: [callbackUrl] });
+    registerLocalNavigator((path, options) => { void router.navigate(path, options); });
 
-    const view = render(<RouterProvider router={router} />);
+    render(<RouterProvider router={router} />);
 
-    await waitFor(() => expect(replaceDocument).toHaveBeenCalledWith(
-      "http://localhost:3000/_vite-poc/?mobileTutorial=1",
-    ));
-    expect(screen.getByTestId("verification-route")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTestId("landing-route")).toHaveTextContent("/?mobileTutorial=1"));
+    expect(screen.queryByTestId("verification-route")).not.toBeInTheDocument();
     expect(exchangeCodeForSession).toHaveBeenCalledOnce();
-
-    view.unmount();
-    window.history.replaceState({}, "", "/_vite-poc/?mobileTutorial=1");
-    const landingRouter = createMemoryRouter([
-      { path: "/", element: <LandingRoute /> },
-    ], { basename: "/_vite-poc", initialEntries: ["/_vite-poc/?mobileTutorial=1"] });
-    render(<RouterProvider router={landingRouter} />);
-
-    expect(screen.getByTestId("landing-route")).toHaveTextContent("/?mobileTutorial=1");
     expect(window.__foxiesDeckHandleAndroidBack?.()).toBe(false);
   });
 
   it("updates the already-open landing when Android delivers Google auth to the existing WebView", async () => {
-    const replaceDocument = vi.fn();
     window.history.replaceState({}, "", "/_vite-poc/");
     exchangeCodeForSession.mockResolvedValue({ error: null });
     const router = createMemoryRouter([
-      { path: "/", element: <><NativeGoogleAuthCallback replaceDocument={replaceDocument} /><LandingRoute /></> },
+      { path: "/", element: <><NativeGoogleAuthCallback navigateWithinApp={navigateWithinPoc} /><LandingRoute /></> },
     ], { basename: "/_vite-poc", initialEntries: ["/_vite-poc/"] });
+    registerLocalNavigator((path, options) => { void router.navigate(path, options); });
 
     render(<RouterProvider router={router} />);
     await waitFor(() => expect(window.FoxiesDeckNativeGoogleAuthCallback).toBeTypeOf("function"));
@@ -78,8 +70,7 @@ describe("packaged Google auth router handoff", () => {
       window.FoxiesDeckNativeGoogleAuthCallback?.();
     });
 
-    expect(screen.getByTestId("landing-route")).toHaveTextContent("/");
-    expect(replaceDocument).toHaveBeenCalledWith("http://localhost:3000/_vite-poc/?mobileTutorial=1");
+    await waitFor(() => expect(screen.getByTestId("landing-route")).toHaveTextContent("/?mobileTutorial=1"));
     expect(exchangeCodeForSession).toHaveBeenCalledWith("returning-oauth-code");
     expect(window.__foxiesDeckHandleAndroidBack?.()).toBe(false);
   });

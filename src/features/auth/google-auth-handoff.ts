@@ -3,26 +3,26 @@ const VITE_POC_BASENAME = "/_vite-poc";
 export interface GoogleAuthHandoffDependencies {
   nextPath: string;
   currentHref: string;
-  replaceDocument: (href: string) => void;
+  navigateWithinApp?: (href: string, options?: { replace?: boolean }) => void;
   replaceRouter: (href: string) => void;
 }
 
 /**
- * Completes native Google auth without leaving stale React portals behind.
- * Android's packaged Vite route is served locally by the WebView client, so a
- * same-origin document replacement reloads the local bundle, not the remote UI.
+ * Completes native Google auth through the same local router handoff as
+ * password sign-in. Replacing the current history entry also removes the
+ * one-time callback URL, preventing Android Back from replaying its code.
  */
 export function navigateAfterNativeGoogleAuth({
   nextPath,
   currentHref,
-  replaceDocument,
+  navigateWithinApp,
   replaceRouter,
-}: GoogleAuthHandoffDependencies): "document" | "router" {
+}: GoogleAuthHandoffDependencies): "router" {
   const currentUrl = new URL(currentHref);
   const isPackagedViteDocument = currentUrl.pathname === VITE_POC_BASENAME
     || currentUrl.pathname.startsWith(`${VITE_POC_BASENAME}/`);
 
-  if (!isPackagedViteDocument) {
+  if (!isPackagedViteDocument || !navigateWithinApp) {
     replaceRouter(nextPath);
     return "router";
   }
@@ -33,10 +33,10 @@ export function navigateAfterNativeGoogleAuth({
   }
 
   const localPath = destination.pathname === VITE_POC_BASENAME
-    ? `${VITE_POC_BASENAME}/`
+    ? "/"
     : destination.pathname.startsWith(`${VITE_POC_BASENAME}/`)
-      ? destination.pathname
-      : `${VITE_POC_BASENAME}${destination.pathname}`;
+      ? destination.pathname.slice(VITE_POC_BASENAME.length)
+      : destination.pathname;
 
   // A destination must not be able to replay the one-time OAuth callback.
   for (const callbackParameter of [
@@ -48,7 +48,6 @@ export function navigateAfterNativeGoogleAuth({
     destination.searchParams.delete(callbackParameter);
   }
 
-  destination.pathname = localPath;
-  replaceDocument(destination.href);
-  return "document";
+  navigateWithinApp(`${localPath}${destination.search}${destination.hash}`, { replace: true });
+  return "router";
 }

@@ -64,13 +64,11 @@ function reportNativeAuthError(message: string): boolean {
   return notifyNativeCapability("entry", "reportAuthError", message);
 }
 
-const replaceDocumentLocation = (href: string) => window.location.replace(href);
-
 export function NativeGoogleAuthCallback({
-  replaceDocument = replaceDocumentLocation,
+  navigateWithinApp,
 }: {
-  /** Injectable document navigation for deterministic router tests. */
-  replaceDocument?: (href: string) => void;
+  /** Vite passes the same local navigator used by email/password sign-in. */
+  navigateWithinApp?: (href: string, options?: { replace?: boolean }) => void;
 } = {}) {
   const router = useRouter();
   const t = useT();
@@ -108,7 +106,7 @@ export function NativeGoogleAuthCallback({
       navigateAfterNativeGoogleAuth({
         nextPath,
         currentHref: window.location.href,
-        replaceDocument,
+        navigateWithinApp,
         replaceRouter: (href) => router.replace(href),
       });
     } catch {
@@ -119,7 +117,7 @@ export function NativeGoogleAuthCallback({
         `/?mobile-gateway-login=1&message=${encodeURIComponent(t("auth.message.googleFailed"))}`,
       );
     }
-  }, [replaceDocument, router, t]);
+  }, [navigateWithinApp, router, t]);
 
   useEffect(() => {
     const drainQueue = () => {

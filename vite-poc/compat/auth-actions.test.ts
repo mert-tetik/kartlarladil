@@ -95,7 +95,7 @@ describe("Vite auth action adapters", () => {
         next: "/",
       }),
     }));
-    expect(navigate).toHaveBeenCalledWith("/register/preferences?next=%2F", undefined);
+    expect(navigate).toHaveBeenCalledWith("/register/preferences?next=%2F", { replace: true });
   });
 
   it("preserves the selected onboarding tier in the versioned mobile request", async () => {

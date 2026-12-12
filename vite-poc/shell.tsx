@@ -9,6 +9,7 @@ import { ThemeProvider } from "@/components/theme-provider";
 import { AuthSessionProvider, useAuthSession } from "@/features/auth/auth-client";
 import { MobileAuthGateway } from "@/features/auth/components/mobile-auth-gateway";
 import { NativeGoogleAuthCallback } from "@/features/auth/components/native-google-auth-callback";
+import { navigateWithinPoc } from "./compat/http";
 import { AuthSessionSurface } from "./auth-session-surface";
 import { OfflineRouteOverlay } from "@/app/offline/offline-route-overlay";
 import { SubscriptionProvider } from "@/features/subscriptions/subscription-client";
@@ -45,7 +46,7 @@ export function VitePocAppShell({
         <Profiler id="AuthSessionProvider.subtree" onRender={recordVitePocReactProfile}>
           <AuthSessionProvider user={null} initialSessionReady={initialSessionReady}>
             <AnalyticsSessionTracker />
-            <NativeGoogleAuthCallback />
+            <NativeGoogleAuthCallback navigateWithinApp={navigateWithinPoc} />
             <VitePocReadinessProbe />
             <SessionScopedAppShell
               initialTheme={initialTheme}
