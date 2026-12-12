@@ -679,6 +679,27 @@ describe("MobileAuthGateway login and onboarding flow", () => {
     expect(screen.queryByTestId("mobile-auth-screen")).not.toBeInTheDocument();
   });
 
+  it("removes the verification screen and its entire intro background before showing the tutorial", async () => {
+    mocks.authUser = null;
+    mocks.isSessionReady = false;
+    window.history.replaceState({}, "", "/?mobileTutorial=1");
+    window.sessionStorage.setItem("foxiesdeck:google-auth-pending", String(Date.now()));
+
+    const view = render(<MobileAuthGateway countryCode="US" />);
+    expect(await screen.findByTestId("mobile-google-auth-loading")).toBeInTheDocument();
+    expect(document.querySelector("[data-mobile-intro-background]")).not.toBeNull();
+
+    mocks.authUser = { profile: { onboardingCompleted: true } };
+    mocks.isSessionReady = true;
+    view.rerender(<MobileAuthGateway countryCode="US" />);
+
+    await waitFor(() => expect(mocks.activateTutorial).toHaveBeenCalledOnce());
+    expect(screen.queryByTestId("mobile-google-auth-loading")).not.toBeInTheDocument();
+    expect(document.querySelector("[data-mobile-auth-gateway]")).toBeNull();
+    expect(document.querySelector("[data-mobile-intro-background]")).toBeNull();
+    expect(document.querySelector("[data-auth-mascot-transition]")).toBeNull();
+  });
+
   it("waits for session restoration before showing login over a stale logout marker", async () => {
     window.history.replaceState({}, "", "/?mobile-gateway-login=1");
     mocks.authUser = null;

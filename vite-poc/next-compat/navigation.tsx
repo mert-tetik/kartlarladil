@@ -12,7 +12,8 @@ import { resolveViteRouterDestination } from "./router-path";
 const REFRESH_EVENT = "foxiesdeck:router-refresh";
 
 export function usePathname() {
-  return useLocation().pathname;
+  const pathname = useLocation().pathname;
+  return pathname === "/native-launch" ? "/" : pathname;
 }
 
 export function useSearchParams() {
@@ -25,11 +26,11 @@ export function useParams<RecordType extends Record<string, string | string[]>>(
 }
 
 export function useSelectedLayoutSegment() {
-  return useLocation().pathname.split("/").filter(Boolean)[0] ?? null;
+  return usePathname().split("/").filter(Boolean)[0] ?? null;
 }
 
 export function useSelectedLayoutSegments() {
-  return useLocation().pathname.split("/").filter(Boolean);
+  return usePathname().split("/").filter(Boolean);
 }
 
 export function useRouter() {

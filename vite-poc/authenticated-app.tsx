@@ -28,6 +28,16 @@ const MobileLandingDashboard = lazy(() =>
 export function VitePocAuthenticatedApp({ children }: { children?: ReactNode }) {
   const { user } = useAuthSession();
 
+  return <AuthenticatedContent user={user}>{children}</AuthenticatedContent>;
+}
+
+function AuthenticatedContent({
+  children,
+  user,
+}: {
+  children?: ReactNode;
+  user: ReturnType<typeof useAuthSession>["user"];
+}) {
   return (
     <>
       <QuizPoolAuthBoundary />

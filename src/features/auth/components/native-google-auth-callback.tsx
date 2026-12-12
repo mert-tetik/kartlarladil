@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { clearGoogleAuthPending, markGoogleAuthPending } from "@/features/auth/google-auth-flow";
 import { getSafeNextPath } from "@/features/auth/auth-redirects";
+import { navigateAfterNativeGoogleAuth } from "@/features/auth/google-auth-handoff";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { useT } from "@/i18n/locale-provider";
 import { hasLegacyNativeCapability, notifyNativeCapability } from "@/lib/native-capability-bridge";
@@ -63,7 +64,14 @@ function reportNativeAuthError(message: string): boolean {
   return notifyNativeCapability("entry", "reportAuthError", message);
 }
 
-export function NativeGoogleAuthCallback() {
+const replaceDocumentLocation = (href: string) => window.location.replace(href);
+
+export function NativeGoogleAuthCallback({
+  replaceDocument = replaceDocumentLocation,
+}: {
+  /** Injectable document navigation for deterministic router tests. */
+  replaceDocument?: (href: string) => void;
+} = {}) {
   const router = useRouter();
   const t = useT();
   const handledPayloadRef = useRef<string | null>(null);
@@ -94,10 +102,15 @@ export function NativeGoogleAuthCallback() {
         throw error;
       }
 
-      const nextPath = getSafeNextPath(payload.next, "/");
-      replaceAppUrl(router, nextPath);
-      // AuthSessionProvider clears the pending marker after it has loaded the
-      // profile. Keeping it until then prevents the login screen from flashing.
+      const nextPath = getSafeNextPath(payload.next, "/?mobileTutorial=1");
+      // A document handoff on Android tears down every stale auth overlay and
+      // portal. The local WebView client serves this Vite URL from the APK.
+      navigateAfterNativeGoogleAuth({
+        nextPath,
+        currentHref: window.location.href,
+        replaceDocument,
+        replaceRouter: (href) => router.replace(href),
+      });
     } catch {
       clearGoogleAuthPending();
       if (reportNativeAuthError(t("auth.message.googleFailed"))) return;
@@ -106,7 +119,7 @@ export function NativeGoogleAuthCallback() {
         `/?mobile-gateway-login=1&message=${encodeURIComponent(t("auth.message.googleFailed"))}`,
       );
     }
-  }, [router, t]);
+  }, [replaceDocument, router, t]);
 
   useEffect(() => {
     const drainQueue = () => {

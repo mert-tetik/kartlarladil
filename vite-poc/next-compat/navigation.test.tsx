@@ -3,7 +3,8 @@ import { createMemoryRouter, Outlet, RouterProvider, useLocation } from "react-r
 import { describe, expect, it, vi } from "vitest";
 import { RouteTransitionProvider } from "@/components/route-transition-provider";
 import Link from "./link";
-import { useRouter } from "./navigation";
+import { usePathname, useRouter } from "./navigation";
+import { MobileBackNavigation } from "@/components/mobile-back-navigation";
 
 vi.mock("next/navigation", async () => import("./navigation"));
 
@@ -19,6 +20,10 @@ function CurrentRoute() {
 
 function PracticeLinkRoute() {
   return <Link href="/ai-practice">Open practice</Link>;
+}
+
+function NativeLandingRoute() {
+  return <><MobileBackNavigation /><output data-testid="normalized-path">{usePathname()}</output></>;
 }
 
 describe("Next navigation compatibility adapter", () => {
@@ -55,5 +60,18 @@ describe("Next navigation compatibility adapter", () => {
     fireEvent.click(link);
 
     expect(await screen.findByTestId("current-route")).toHaveTextContent("/ai-practice");
+  });
+
+  it("treats the packaged native-launch alias as landing for tutorial and Android Back", () => {
+    const router = createMemoryRouter([
+      { path: "/native-launch", element: <NativeLandingRoute /> },
+      { path: "/", element: <CurrentRoute /> },
+    ], { basename: "/_vite-poc", initialEntries: ["/_vite-poc/native-launch?mobileTutorial=1"] });
+
+    render(<RouterProvider router={router} />);
+
+    expect(screen.getByTestId("normalized-path")).toHaveTextContent("/");
+    expect(window.__foxiesDeckHandleAndroidBack?.()).toBe(false);
+    expect(screen.queryByTestId("current-route")).not.toBeInTheDocument();
   });
 });

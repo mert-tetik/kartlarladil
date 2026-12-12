@@ -16,9 +16,13 @@ const quizWorkerCatalogDevelopmentUrl = `${viteBasePath}__foxiesdeck_quiz_worker
 const viteOutputDirectory = process.env.FOXIESDECK_VITE_OUT_DIR
   ? path.resolve(repositoryRoot, process.env.FOXIESDECK_VITE_OUT_DIR)
   : path.join(repositoryRoot, ".vite-poc-dist");
-const viteOutputRelativePath = path.relative(repositoryRoot, viteOutputDirectory);
-if (!viteOutputRelativePath || viteOutputRelativePath.startsWith("..") || path.isAbsolute(viteOutputRelativePath)) {
-  throw new Error("Vite output must be a dedicated directory inside the repository.");
+function isDedicatedChild(parent: string, candidate: string) {
+  const relative = path.relative(parent, candidate);
+  return Boolean(relative) && !relative.startsWith("..") && !path.isAbsolute(relative);
+}
+if (!isDedicatedChild(repositoryRoot, viteOutputDirectory)
+    && !isDedicatedChild(path.resolve("D:/FoxiesDeckBuild"), viteOutputDirectory)) {
+  throw new Error("Vite output must be a dedicated directory inside the repository or D:/FoxiesDeckBuild.");
 }
 
 function bundledSuperWaterFontPlugin(command: "build" | "serve"): Plugin {

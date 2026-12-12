@@ -6,11 +6,12 @@ import { NativeGoogleAuthCallback } from "@/features/auth/components/native-goog
 const mocks = vi.hoisted(() => ({
   exchangeCodeForSession: vi.fn(),
   createSupabaseClient: vi.fn(),
+  push: vi.fn(),
   replace: vi.fn(),
 }));
 
 vi.mock("next/navigation", () => ({
-  useRouter: () => ({ replace: mocks.replace }),
+  useRouter: () => ({ push: mocks.push, replace: mocks.replace }),
 }));
 
 vi.mock("@/i18n/locale-provider", () => ({
@@ -42,7 +43,7 @@ describe("NativeGoogleAuthCallback", () => {
     Reflect.deleteProperty(window, "FoxiesDeckNativeEntry");
   });
 
-  it("exchanges the callback code and updates the same route without a server navigation", async () => {
+  it("exchanges the callback code and navigates through the same app router as email sign-in", async () => {
     mocks.exchangeCodeForSession.mockResolvedValue({ error: null });
 
     render(<NativeGoogleAuthCallback />);
@@ -52,8 +53,22 @@ describe("NativeGoogleAuthCallback", () => {
     });
 
     expect(mocks.exchangeCodeForSession).toHaveBeenCalledWith("oauth-code");
-    expect(window.location.search).toBe("?showOffer=1");
-    expect(mocks.replace).not.toHaveBeenCalled();
+    expect(mocks.replace).toHaveBeenCalledWith("/?showOffer=1");
+    expect(mocks.push).not.toHaveBeenCalled();
+  });
+
+  it("opens the post-login tutorial when the Android callback has no next route", async () => {
+    window.history.replaceState({}, "", "/");
+    mocks.exchangeCodeForSession.mockResolvedValue({ error: null });
+    render(<NativeGoogleAuthCallback />);
+
+    await act(async () => {
+      window.__foxiesdeckNativeGoogleAuthQueue = [{ code: "oauth-code" }];
+      window.FoxiesDeckNativeGoogleAuthCallback?.();
+      await Promise.resolve();
+    });
+
+    expect(mocks.replace).toHaveBeenCalledWith("/?mobileTutorial=1");
   });
 
   it("consumes and deduplicates callbacks queued by the Android activity", async () => {

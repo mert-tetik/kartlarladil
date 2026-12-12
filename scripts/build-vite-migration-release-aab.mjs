@@ -74,6 +74,18 @@ function requireInside(parent, candidate, label) {
   }
 }
 
+export function requireReleaseBuildDirectory(candidate, label) {
+  const externalBuildRoot = path.resolve("D:/FoxiesDeckBuild");
+  const resolvedCandidate = path.resolve(candidate);
+  try {
+    requireInside(ROOT, resolvedCandidate, label);
+    return resolvedCandidate;
+  } catch {
+    requireInside(externalBuildRoot, resolvedCandidate, label);
+    return resolvedCandidate;
+  }
+}
+
 async function ensureAbsent(filePath, label) {
   if (await isFileAvailable(filePath)) throw new Error(`${label} already exists; refusing to overwrite it: ${filePath}`);
 }
@@ -129,23 +141,25 @@ async function main() {
 
   const gradleText = await fs.readFile(gradlePath, "utf8");
   const releaseVersion = resolveReleaseVersion({ manifest: sourceManifest, gradleText });
-  const outputDirectory = path.resolve(
+  const outputDirectory = requireReleaseBuildDirectory(
     process.env.FOXIESDECK_MIGRATION_OUTPUT_DIR ?? path.join(ROOT, ".android-migration-artifacts"),
+    "Release artifact directory",
   );
-  const tempRoot = path.resolve(
+  const tempRoot = requireReleaseBuildDirectory(
     process.env.FOXIESDECK_MIGRATION_TMP_ROOT ?? path.join(ROOT, ".android-migration-tmp"),
+    "Android temporary build directory",
   );
-  requireInside(ROOT, outputDirectory, "Release artifact directory");
-  requireInside(ROOT, tempRoot, "Android temporary build directory");
 
   await fs.mkdir(tempRoot, { recursive: true });
   const tempProjectRoot = await fs.mkdtemp(path.join(tempRoot, "vite-release-"));
   const tempProject = path.join(tempProjectRoot, "com.foxiesdeck");
   const javaPackagePath = path.join("app", "src", "main", "java", ...packageName.split("."));
-  const viteOutput = path.join(ROOT, `.vite-release-${process.pid}-${Date.now()}`);
+  const viteOutput = path.join(tempRoot, `.vite-release-${process.pid}-${Date.now()}`);
   const outputAab = path.join(outputDirectory, `FoxiesDeck-${releaseVersion.versionName}-vite.aab`);
+  const outputApk = path.join(outputDirectory, `FoxiesDeck-${releaseVersion.versionName}-vite.apk`);
   await ensureAbsent(viteOutput, "Vite staging directory");
   await ensureAbsent(outputAab, "Release AAB output");
+  await ensureAbsent(outputApk, "Release APK output");
   let completed = false;
 
   try {
@@ -167,7 +181,7 @@ async function main() {
       TMP: tempRoot,
       TMPDIR: tempRoot,
       FOXIESDECK_ENV_DIR: sourceRepo,
-      FOXIESDECK_VITE_OUT_DIR: path.relative(ROOT, viteOutput),
+      FOXIESDECK_VITE_OUT_DIR: viteOutput,
       FOXIESDECK_VITE_SOURCE_MAP: "0",
       FOXIESDECK_VITE_REACT_PROFILER: "0",
       FOXIESDECK_VITE_REPORT_BUNDLE: "1",
@@ -191,7 +205,7 @@ async function main() {
     await fs.mkdir(path.dirname(packagedViteDirectory), { recursive: true });
     await fs.cp(viteOutput, packagedViteDirectory, { recursive: true });
 
-    const gradleCache = path.join(ROOT, ".gradle-migration-cache");
+    const gradleCache = path.join(tempRoot, "gradle-cache");
     await fs.mkdir(gradleCache, { recursive: true });
     const buildEnvironment = {
       ...process.env,
@@ -220,15 +234,23 @@ async function main() {
     });
 
     const signedAab = path.join(tempProject, "app-release-bundle.aab");
+    const signedApk = path.join(tempProject, "app-release-signed.apk");
     if (!(await isFileAvailable(signedAab))) throw new Error("The Android release builder did not produce its signed AAB.");
+    if (!(await isFileAvailable(signedApk))) throw new Error("The Android release builder did not produce its signed universal APK.");
     await fs.mkdir(outputDirectory, { recursive: true });
     await fs.copyFile(signedAab, outputAab, fsConstants.COPYFILE_EXCL);
+    await fs.copyFile(signedApk, outputApk, fsConstants.COPYFILE_EXCL);
     const bytes = await fs.readFile(outputAab);
+    const apkBytes = await fs.readFile(outputApk);
     const digest = crypto.createHash("sha256").update(bytes).digest("hex");
+    const apkDigest = crypto.createHash("sha256").update(apkBytes).digest("hex");
     console.log(JSON.stringify({
       aabPath: outputAab,
       bytes: bytes.byteLength,
       sha256: digest,
+      apkPath: outputApk,
+      apkBytes: apkBytes.byteLength,
+      apkSha256: apkDigest,
       applicationId: packageName,
       versionCode: releaseVersion.versionCode,
       versionName: releaseVersion.versionName,

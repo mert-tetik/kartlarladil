@@ -347,7 +347,7 @@ export function LandingTutorial() {
     setIsMobile(mobile);
     const state = useTutorialStore.getState();
     const shouldRender = isTutorialVisibleState(state);
-    const target = getTargetForStep(state.step, window.location.pathname);
+    const target = getTargetForStep(state.step, pathname);
     if (!mobile || !shouldRender || !isLandingReady || phaseRef.current !== "visible" || !target) {
       setPosition(null);
       return;
@@ -395,7 +395,7 @@ export function LandingTutorial() {
       arrowOffsetX: target.key === "landing-card-center" ? -75 : 0,
       arrowEndY: isCalloutBelowTarget ? top + height + 5 : top - 5,
     });
-  }, [isLandingReady]);
+  }, [isLandingReady, pathname]);
 
   useEffect(() => {
     const frameId = window.requestAnimationFrame(updatePosition);

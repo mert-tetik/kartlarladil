@@ -13,6 +13,7 @@ import { cn } from "@/lib/utils";
 import { RouteLoadingState } from "@/components/route-loading-state";
 
 const COVER_DURATION_MS = ROUTE_TRANSITION_COVER_DURATION_MS;
+const MAX_COVER_DURATION_MS = 2_000;
 const ENTER_DURATION_MS = 480;
 const MAX_ENTER_DELAY_MS = 360;
 const TOTAL_ENTER_DURATION_MS = ENTER_DURATION_MS + MAX_ENTER_DELAY_MS;
@@ -45,6 +46,7 @@ export function PageTransitionShell({ children }: { children: ReactNode }) {
   const [transitionPhase, setTransitionPhase] = useState<RouteTransitionPhase>("idle");
   const transitionStartedAtRef = useRef<number | null>(null);
   const coverTimerRef = useRef<number | null>(null);
+  const coverWatchdogRef = useRef<number | null>(null);
   const entryTimerRef = useRef<number | null>(null);
   const animationFrameRef = useRef<number | null>(null);
   const contentObserverRef = useRef<MutationObserver | null>(null);
@@ -121,6 +123,10 @@ export function PageTransitionShell({ children }: { children: ReactNode }) {
         window.clearTimeout(coverTimerRef.current);
         coverTimerRef.current = null;
       }
+      if (coverWatchdogRef.current !== null) {
+        window.clearTimeout(coverWatchdogRef.current);
+        coverWatchdogRef.current = null;
+      }
       if (entryTimerRef.current !== null) {
         window.clearTimeout(entryTimerRef.current);
         entryTimerRef.current = null;
@@ -138,6 +144,15 @@ export function PageTransitionShell({ children }: { children: ReactNode }) {
       transitionStartedAtRef.current = window.performance.now();
       applyRouteTransitionPhase("covering");
       setTransitionPhase("covering");
+      // If navigation fails before a new route commits, uncover the still
+      // usable screen instead of leaving a dark curtain over the entire app.
+      coverWatchdogRef.current = window.setTimeout(() => {
+        coverWatchdogRef.current = null;
+        if (document.documentElement.dataset.routeTransition !== "covering") return;
+        transitionStartedAtRef.current = null;
+        applyRouteTransitionPhase("idle");
+        setTransitionPhase("idle");
+      }, MAX_COVER_DURATION_MS);
     }
 
     function cancelRouteTransition() {
@@ -152,6 +167,10 @@ export function PageTransitionShell({ children }: { children: ReactNode }) {
     return () => {
       unsubscribe();
       clearTransitionTimers();
+      // Auth handoff can remount the route shell while its full-screen
+      // curtain is covering. Never let that document-wide state hide the
+      // newly mounted landing after the old shell has gone away.
+      applyRouteTransitionPhase("idle");
     };
   }, []);
 
@@ -162,6 +181,10 @@ export function PageTransitionShell({ children }: { children: ReactNode }) {
 
     previousRouteKeyRef.current = routeKey;
     cancelPendingNavigationTransition();
+    if (coverWatchdogRef.current !== null) {
+      window.clearTimeout(coverWatchdogRef.current);
+      coverWatchdogRef.current = null;
+    }
     const previousPathname = previousPathnameRef.current;
     previousPathnameRef.current = pathname;
 
