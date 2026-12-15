@@ -21,7 +21,7 @@ export function MobileResetPasswordForm({
   const inputClass = cn(inputClassName, "bg-background-muted");
 
   return (
-    <form action={formAction} className="flex w-full flex-col">
+    <form action={formAction} data-vite-offline-message="auth" className="flex w-full flex-col">
       <MobileAuthBackButton onClick={onBack} />
 
       <h2 data-gateway-flow-item data-gateway-flow-order="0" className="font-display text-2xl font-semibold text-foreground">
@@ -37,7 +37,7 @@ export function MobileResetPasswordForm({
           <FieldError message={state.fieldErrors?.email?.[0]} />
         </label>
 
-        <SubmitButton className="mt-2 h-14 w-full text-base font-bold" pendingLabel={t("auth.reset.pending")}>
+        <SubmitButton data-vite-offline-message="auth" className="mt-2 h-14 w-full text-base font-bold" pendingLabel={t("auth.reset.pending")}>
           {t("auth.reset.title")}
         </SubmitButton>
       </div>

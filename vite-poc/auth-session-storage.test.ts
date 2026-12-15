@@ -23,6 +23,12 @@ describe("hasPersistedSupabaseAuth", () => {
     expect(hasPersistedSupabaseAuth()).toBe(true);
   });
 
+  it("recognizes the server-issued Supabase auth cookie by name only", () => {
+    document.cookie = "sb-project-auth-token.0=opaque-test-value; path=/";
+
+    expect(hasPersistedSupabaseAuth()).toBe(true);
+  });
+
   it("treats OAuth callback state as auth still being resolved", () => {
     window.history.replaceState({}, "", "/auth/callback?code=opaque-test-code");
 

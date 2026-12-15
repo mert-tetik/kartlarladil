@@ -165,7 +165,7 @@
     if (/\/(?:missions|leaderboard|daily-streak|subscriptions|purchase|restore)(?:\/|$)/u.test(url.pathname)) {
       return jsonResponse({ status: "success", message: "", data: [] });
     }
-    if (url.pathname.endsWith("/offline/reachability")) return jsonResponse({ available: true });
+    if (url.pathname.endsWith("/offline/reachability")) return jsonResponse({ reachable: true });
     if (method === "POST" || method === "PUT" || method === "PATCH" || method === "DELETE") {
       return jsonResponse({ status: "success", message: "Synthetic QA response", data: null });
     }

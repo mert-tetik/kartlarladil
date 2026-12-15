@@ -2,7 +2,10 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type AnimationEvent as ReactAnimationEvent, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import { flushSync } from "react-dom";
-import { Check, X } from "lucide-react";
+import { Check, MessageCircleQuestion, X } from "lucide-react";
+import { CardGrammarDetailsButton, CardGrammarDetailsOverlay } from "@/features/cards/components/card-grammar-details-overlay";
+import { useAskOverlay } from "@/features/ask/components/ask-overlay-provider";
+import { useRequireAuthAction } from "@/features/auth/auth-client";
 import { VocabularyCardView } from "@/features/cards/components/vocabulary-card-view";
 import { takeRandomCardsInTierOrder } from "@/app/components/mobile-card-swipe-deck";
 import {
@@ -11,6 +14,8 @@ import {
   type TierRepeatCounts,
 } from "@/features/cards/card-swipe-tier-behavior";
 import { cancelCardPronunciation } from "@/features/cards/card-pronunciation-client";
+import { getCardDefinition } from "@/data/card-definitions";
+import { getStudyLocale } from "@/features/cards/card-localization";
 import { useInventoryStore } from "@/features/inventory/inventory-store";
 import { countActiveCardsForLanguage } from "@/features/inventory/active-card-limits";
 import { useLocale, useT } from "@/i18n/locale-provider";
@@ -48,6 +53,8 @@ type IncomingState = "idle" | "waiting" | "teleporting" | "preparing" | "enterin
 export function MobileCardSwipeOverlay({ open, language, onClose, onSubscriptionLimitReached }: { open: boolean; language: LanguageCode; onClose: () => void; onSubscriptionLimitReached?: (errorCode: LimitErrorCode) => void }) {
   const { locale } = useLocale();
   const t = useT();
+  const { openAsk } = useAskOverlay();
+  const requireAuth = useRequireAuthAction();
   const showTutorialClosePointer = useTutorialCardCloseGuidance("draw-cards");
   const tutorialActive = useTutorialStore((state) => state.active);
   const tutorialCompleted = useTutorialStore((state) => state.completed);
@@ -70,6 +77,7 @@ export function MobileCardSwipeOverlay({ open, language, onClose, onSubscription
   const [mounted, setMounted] = useState(open);
   const [entered, setEntered] = useState(false);
   const [cardEntranceComplete, setCardEntranceComplete] = useState(false);
+  const [grammarDetailsOpen, setGrammarDetailsOpen] = useState(false);
   const start = useRef<{ x: number; y: number } | null>(null);
   const mainCardRef = useRef<HTMLDivElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
@@ -85,6 +93,7 @@ export function MobileCardSwipeOverlay({ open, language, onClose, onSubscription
   const queuedDragPosition = useRef({ x: 0, y: 0 });
   const dragFrame = useRef<number | null>(null);
   const card = deck[0]?.language === language ? deck[0] : null;
+  const definition = card ? getCardDefinition(card, getStudyLocale(card.language, locale)) : null;
   const usedIds = useMemo(() => new Set(inventory.map((item) => item.cardId)), [inventory]);
 
   useEffect(() => () => {
@@ -143,6 +152,7 @@ export function MobileCardSwipeOverlay({ open, language, onClose, onSubscription
       setOutgoing(null);
       setIncoming("idle");
       setIncomingDirection(null);
+      setGrammarDetailsOpen(false);
       setSwipeFeedback(null);
       setLocked(false);
       setDragging(false);
@@ -358,6 +368,15 @@ export function MobileCardSwipeOverlay({ open, language, onClose, onSubscription
     });
   }
 
+  function handleAskClick() {
+    if (!card) return;
+    const nextPath = `/ask/${card.language}?term=${encodeURIComponent(card.term)}`;
+    requireAuth(() => {
+      onClose();
+      openAsk({ contextLanguage: card.language, initialTerm: card.term });
+    }, { nextPath });
+  }
+
   useEffect(() => {
     if (!open || deck.length >= PRELOAD_DECK_SIZE || (locked && !demoActive)) return;
     const timer = window.setTimeout(() => { void loadDeck(); }, 0);
@@ -448,6 +467,19 @@ export function MobileCardSwipeOverlay({ open, language, onClose, onSubscription
     });
   }
 
+  function handlePointerDown(event: ReactPointerEvent<HTMLDivElement>) {
+    if (event.target instanceof Element && event.target.closest("button")) return;
+    if (locked) return;
+
+    swipeInteractionActiveRef.current = true;
+    start.current = { x: event.clientX, y: event.clientY };
+    dragPosition.current = { x: 0, y: 0 };
+    queuedDragPosition.current = { x: 0, y: 0 };
+    setDragging(true);
+    event.currentTarget.setPointerCapture(event.pointerId);
+    event.currentTarget.style.transition = "none";
+  }
+
   function finishDrag() {
     const { x } = dragPosition.current;
     start.current = null;
@@ -465,6 +497,11 @@ export function MobileCardSwipeOverlay({ open, language, onClose, onSubscription
     resetDrag();
   }
 
+  function handlePointerUp() {
+    if (!start.current) return;
+    finishDrag();
+  }
+
   if (!mounted) return null;
   const leftActive = swipeFeedback === "skip" || demoX <= -THRESHOLD;
   const rightActive = swipeFeedback === "add" || demoX >= THRESHOLD;
@@ -478,7 +515,7 @@ export function MobileCardSwipeOverlay({ open, language, onClose, onSubscription
     : { transform: `translate3d(${incomingX}px, ${incomingY}px, 0) rotate(0deg)`, opacity: incomingIsHidden ? 0 : 1 };
   const overlayPhase = open ? entered ? "open" : "opening" : "exiting";
   const shouldRenderCard = card && incoming !== "waiting" && incoming !== "teleporting";
-  return <div role="dialog" aria-modal={open} aria-hidden={!open} inert={!open} data-mobile-hide-bottom-nav="true" data-tutorial-layer="draw-cards" data-card-swipe-entry-complete={cardEntranceComplete} data-card-swipe-incoming-state={incoming} data-card-swipe-phase={overlayPhase} className={cn("card-swipe-overlay fixed inset-0 z-[70] flex flex-col bg-background px-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-[max(1.5rem,env(safe-area-inset-top))] lg:hidden", entered && open ? "pointer-events-auto" : "pointer-events-none")}>
+  return <div role="dialog" aria-modal={open} aria-hidden={!open} inert={!open} data-mobile-hide-bottom-nav="true" data-tutorial-layer="draw-cards" data-vite-offline-allow-descendants="true" data-card-swipe-entry-complete={cardEntranceComplete} data-card-swipe-incoming-state={incoming} data-card-swipe-phase={overlayPhase} className={cn("card-swipe-overlay fixed inset-0 z-[70] flex flex-col bg-background px-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-[max(1.5rem,env(safe-area-inset-top))] lg:hidden", entered && open ? "pointer-events-auto" : "pointer-events-none")}>
     <div data-card-swipe-part="header" className="relative z-[60] flex min-h-10 items-center justify-center">
       <p
         data-card-swipe-title
@@ -496,24 +533,125 @@ export function MobileCardSwipeOverlay({ open, language, onClose, onSubscription
         allowWithinBlockingLayer
       />
     </div>
-    <div className="relative flex flex-1 -translate-y-8 items-center justify-center overflow-hidden">
+    <div data-card-swipe-stage className="relative flex flex-1 -translate-y-8 items-center justify-center overflow-visible">
       <p data-card-swipe-part="instruction" className={cn("pointer-events-none absolute inset-x-5 top-14 z-30 text-center text-sm font-bold leading-snug text-foreground transition-[opacity,transform] duration-300 ease-out", completedSwipes >= 3 ? "-translate-y-2 opacity-0" : "translate-y-0 opacity-100")}>
         {t("cards.swipeInstruction")}
       </p>
       {shouldRenderCard ? <div data-card-swipe-part="card" onAnimationEnd={handleCardEntranceAnimationEnd} className="relative z-10 w-[72vw] max-w-[280px] translate-y-5">
-        <div key={card.sourceKey} ref={mainCardRef} data-card-swipe-card onPointerDown={(event) => { if (!locked) { swipeInteractionActiveRef.current = true; start.current = { x: event.clientX, y: event.clientY }; dragPosition.current = { x: 0, y: 0 }; queuedDragPosition.current = { x: 0, y: 0 }; setDragging(true); event.currentTarget.setPointerCapture(event.pointerId); event.currentTarget.style.transition = "none"; } }} onPointerMove={handlePointerMove} onPointerUp={finishDrag} onPointerCancel={resetDrag} onLostPointerCapture={() => { if (start.current) resetDrag(); }} className={cn("relative w-full touch-none will-change-transform", dragging && !demoActive ? "" : "transition-[transform,opacity] duration-[260ms] ease-out", locked ? "pointer-events-none" : "") } style={mainCardStyle}>
-          <div data-card-swipe-state={leftActive ? "skip" : rightActive ? "add" : "idle"} className={cn("pointer-events-none absolute inset-0 z-20 flex items-center justify-center overflow-hidden transition-colors", leftActive ? "bg-red-500/85" : rightActive ? "bg-emerald-500/85" : "bg-transparent")} style={{ borderRadius: CARD_FRAME_CORNER_RADIUS }}>
-            {leftActive ? <X className="size-24 stroke-[3.5] text-white" aria-hidden="true" /> : null}
-            {rightActive ? <Check className="size-24 stroke-[3.5] text-white" aria-hidden="true" /> : null}
+        <div
+          key={card.sourceKey}
+          ref={mainCardRef}
+          data-card-swipe-card
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerUp}
+          onPointerCancel={resetDrag}
+          onLostPointerCapture={() => { if (start.current) resetDrag(); }}
+          className={cn(
+            "relative w-full touch-none will-change-transform",
+            dragging && !demoActive ? "" : "transition-[transform,opacity] duration-[260ms] ease-out",
+            locked && "pointer-events-none",
+          )}
+          style={mainCardStyle}
+        >
+          <div className="relative" data-card-swipe-face>
+            <div data-card-swipe-state={leftActive ? "skip" : rightActive ? "add" : "idle"} className={cn("pointer-events-none absolute inset-0 z-20 flex items-center justify-center overflow-hidden transition-colors", leftActive ? "bg-red-500/85" : rightActive ? "bg-emerald-500/85" : "bg-transparent")} style={{ borderRadius: CARD_FRAME_CORNER_RADIUS }}>
+              {leftActive ? <X className="size-24 stroke-[3.5] text-white" aria-hidden="true" /> : null}
+              {rightActive ? <Check className="size-24 stroke-[3.5] text-white" aria-hidden="true" /> : null}
+            </div>
+            {leftActive ? <span className="absolute right-5 top-5 z-30 text-xl font-bold text-white">{t("cards.skip")}</span> : null}
+            {rightActive ? <span className="absolute left-5 top-5 z-30 text-xl font-bold text-white">{t("cards.addToDeck")}</span> : null}
+            <VocabularyCardView card={card} initialFace="front" face="front" flippable={false} showActions={false} frontFit frontContentScale={1.1} className="aspect-[3/4] min-h-0 w-full max-sm:aspect-[3/4] max-sm:min-h-0" />
           </div>
-          {leftActive ? <span className="absolute right-5 top-5 z-30 text-xl font-bold text-white">{t("cards.skip")}</span> : null}
-          {rightActive ? <span className="absolute left-5 top-5 z-30 text-xl font-bold text-white">{t("cards.addToDeck")}</span> : null}
-          <VocabularyCardView card={card} initialFace="front" face="front" flippable={false} showActions={false} frontFit frontContentScale={1.1} className="aspect-[3/4] min-h-0 w-full max-sm:aspect-[3/4] max-sm:min-h-0" />
+          <SwipeCardSupportingContent
+            card={card}
+            definition={definition}
+            onOpenGrammar={() => setGrammarDetailsOpen(true)}
+            onAsk={handleAskClick}
+          />
         </div>
       </div> : null}
-      {outgoing ? <div data-card-swipe-outgoing className="pointer-events-none absolute z-20 w-[72vw] max-w-[280px] translate-y-5 will-change-transform transition-transform duration-[320ms] ease-out" style={{ transform: outgoing.active ? `translate3d(${outgoing.x + (outgoing.direction === "add" ? window.innerWidth + OFFSCREEN_SIDE_OFFSET : -window.innerWidth - OFFSCREEN_SIDE_OFFSET)}px, 0, 0) rotate(${outgoing.rotation + (outgoing.direction === "add" ? 22 : -22)}deg)` : `translate3d(${outgoing.x}px, 0, 0) rotate(${outgoing.rotation}deg)` }}><OutgoingSwipeFeedback direction={outgoing.direction} /><VocabularyCardView card={outgoing.card} initialFace="front" face="front" flippable={false} showActions={false} frontFit frontContentScale={1.1} className="aspect-[3/4] min-h-0 w-full max-sm:aspect-[3/4] max-sm:min-h-0" /></div> : null}
+      {outgoing ? (
+        <div
+          data-card-swipe-outgoing
+          className="pointer-events-none absolute z-20 w-[72vw] max-w-[280px] translate-y-5 will-change-transform transition-transform duration-[320ms] ease-out"
+          style={{
+            transform: outgoing.active
+              ? `translate3d(${outgoing.x + (outgoing.direction === "add" ? window.innerWidth + OFFSCREEN_SIDE_OFFSET : -window.innerWidth - OFFSCREEN_SIDE_OFFSET)}px, 0, 0) rotate(${outgoing.rotation + (outgoing.direction === "add" ? 22 : -22)}deg)`
+              : `translate3d(${outgoing.x}px, 0, 0) rotate(${outgoing.rotation}deg)`,
+          }}
+        >
+          <div className="relative" data-card-swipe-face>
+            <OutgoingSwipeFeedback direction={outgoing.direction} />
+            <VocabularyCardView
+              card={outgoing.card}
+              initialFace="front"
+              face="front"
+              flippable={false}
+              showActions={false}
+              frontFit
+              frontContentScale={1.1}
+              className="aspect-[3/4] min-h-0 w-full max-sm:aspect-[3/4] max-sm:min-h-0"
+            />
+          </div>
+          <SwipeCardSupportingContent
+            card={outgoing.card}
+            definition={getCardDefinition(outgoing.card, getStudyLocale(outgoing.card.language, locale))}
+            onOpenGrammar={() => undefined}
+            onAsk={() => undefined}
+          />
+        </div>
+      ) : null}
     </div>
+    {card ? <CardGrammarDetailsOverlay card={card} open={grammarDetailsOpen} nativeLocale={locale} onClose={() => setGrammarDetailsOpen(false)} /> : null}
   </div>;
+}
+
+function SwipeCardSupportingContent({
+  card,
+  definition,
+  onOpenGrammar,
+  onAsk,
+}: {
+  card: VocabularyCard;
+  definition: string | null;
+  onOpenGrammar: () => void;
+  onAsk: () => void;
+}) {
+  const t = useT();
+  const tierColor = `var(--tier-${card.tier.toLowerCase()})`;
+
+  return (
+    <div className="mt-2 flex w-full flex-col items-center gap-1.5" data-card-swipe-supporting-content>
+      <div className="flex w-full items-center gap-2">
+        <CardGrammarDetailsButton
+          onClick={onOpenGrammar}
+          offlineMessage="feature"
+          data-vite-offline-message="feature"
+          showIcon={false}
+          className="h-11 min-w-0 flex-1 justify-center whitespace-nowrap rounded-full border-0 px-3 text-sm text-white shadow-none backdrop-blur-none hover:brightness-105"
+          style={{ backgroundColor: tierColor, color: "#fff" }}
+        />
+        <button
+          type="button"
+          onClick={onAsk}
+          aria-label={`${card.term} ${t("cards.ask")}`}
+          title={t("cards.ask")}
+          className="inline-flex size-11 shrink-0 items-center justify-center rounded-full bg-white text-[var(--tier-a1)] transition-transform active:scale-95"
+          style={{ color: tierColor }}
+          data-card-swipe-ask
+          data-vite-offline-message="feature"
+        >
+          <MessageCircleQuestion className="size-5" aria-hidden="true" />
+        </button>
+      </div>
+      {definition ? (
+        <p className="w-full px-1 text-center text-sm font-semibold leading-snug" style={{ color: tierColor }} data-card-swipe-definition>
+          {definition}
+        </p>
+      ) : null}
+    </div>
+  );
 }
 
 function getCardTransform(x: number, y: number) {

@@ -192,6 +192,7 @@ export function MobileSubscriptionOfferScreen({
       aria-hidden={isClosing}
       data-gateway-flow-screen
       data-mobile-subscription-offer
+      data-vite-offline-allow-descendants="true"
       style={{
         "--serious-learner-background-exit-delay": `${SERIOUS_LEARNER_BACKGROUND_EXIT_DELAY_MS}ms`,
         "--serious-learner-blue-exit-delay": `${SERIOUS_LEARNER_BLUE_BACKGROUND_EXIT_DELAY_MS}ms`,
@@ -310,6 +311,7 @@ export function MobileSubscriptionOfferScreen({
             <Button
               type="button"
               size="lg"
+              data-vite-offline-message="subscription"
               onClick={handlePurchase}
               disabled={isLoading || (isTwa && !isSupported)}
               className={cn(

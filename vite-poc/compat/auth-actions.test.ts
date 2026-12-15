@@ -1,10 +1,21 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { completeOnboardingAction, loginAction, logoutAction, updateLanguagePreferenceAction, updateProfileAction } from "./auth-actions";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { completeOnboardingAction, loginAction, logoutAction, registerAction, updateLanguagePreferenceAction, updateProfileAction } from "./auth-actions";
 import { registerLocalNavigator } from "./http";
+
+const mocks = vi.hoisted(() => ({ reloadWithinPoc: vi.fn() }));
+
+vi.mock("./http", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./http")>();
+  return { ...actual, reloadWithinPoc: mocks.reloadWithinPoc };
+});
 
 vi.mock("@/lib/supabase/config", () => ({ hasSupabaseBrowserConfig: () => false }));
 
 describe("Vite auth action adapters", () => {
+  beforeEach(() => {
+    mocks.reloadWithinPoc.mockClear();
+  });
+
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
@@ -59,7 +70,7 @@ describe("Vite auth action adapters", () => {
     expect(navigate).not.toHaveBeenCalled();
   });
 
-  it("posts password login to the versioned API and navigates to its safe server destination", async () => {
+  it("posts password login to the versioned API and reloads the local app at its safe server destination", async () => {
     const fetchMock = vi.fn(async () => new Response(
       JSON.stringify({ nextPath: "/register/preferences?next=%2F" }),
       { status: 200, headers: { "content-type": "application/json" } },
@@ -95,7 +106,8 @@ describe("Vite auth action adapters", () => {
         next: "/",
       }),
     }));
-    expect(navigate).toHaveBeenCalledWith("/register/preferences?next=%2F", undefined);
+    expect(mocks.reloadWithinPoc).toHaveBeenCalledWith("/register/preferences?next=%2F");
+    expect(navigate).not.toHaveBeenCalled();
   });
 
   it("preserves the selected onboarding tier in the versioned mobile request", async () => {
@@ -135,6 +147,22 @@ describe("Vite auth action adapters", () => {
       message: "Invalid credentials.",
     });
     expect(navigate).not.toHaveBeenCalled();
+    expect(mocks.reloadWithinPoc).not.toHaveBeenCalled();
+  });
+
+  it("reloads the Vite document after a successful email registration with an active session", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(
+      JSON.stringify({ nextPath: "/native-launch?mobileTutorial=1" }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    )));
+    const formData = new FormData();
+    formData.set("email", "learner@example.test");
+    formData.set("password", "synthetic-password");
+    formData.set("next", "/?mobileTutorial=1");
+
+    await registerAction({ status: "idle", message: "" }, formData);
+
+    expect(mocks.reloadWithinPoc).toHaveBeenCalledWith("/native-launch?mobileTutorial=1");
   });
 
   it.each([

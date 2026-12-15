@@ -198,7 +198,8 @@ public final class LocalMediaWebViewClient extends WebViewClient {
             reportViteStartupFailure(failedUrl, error == null ? -1 : error.getErrorCode());
             return;
         }
-        if (request != null
+        if (!isVitePocMode()
+                && request != null
                 && request.isForMainFrame()
                 && failedUrl != null
                 && isAppHost(failedUrl.getHost())
@@ -283,6 +284,15 @@ public final class LocalMediaWebViewClient extends WebViewClient {
             // not a remote UI route and must never be rewritten to the SPA.
             return null;
         }
+        if (isVitePocMode() && "GET".equalsIgnoreCase(requestMethod)) {
+            String vitePocMediaPath = resolveVitePocMediaPath(uri);
+            if (vitePocMediaPath != null) {
+                // Vite's configured base path prefixes some public/imported
+                // media URLs. They are served by NativeMediaStore, not by the
+                // hashed Vite bundle directory (publicDir copying is disabled).
+                return openBundledMedia(view, uri, vitePocMediaPath, requestHeaders);
+            }
+        }
         if (isVitePocMode()
                 && "GET".equalsIgnoreCase(requestMethod)
                 && requestedPath != null
@@ -319,18 +329,23 @@ public final class LocalMediaWebViewClient extends WebViewClient {
             return null;
         }
 
+        return openBundledMedia(view, uri, localPath, requestHeaders);
+    }
+
+    private WebResourceResponse openBundledMedia(
+            WebView view,
+            Uri uri,
+            String localPath,
+            Map<String, String> requestHeaders
+    ) {
         // A media element uses this one-shot query parameter after a local
-        // asset fails. Returning null deliberately lets WebView fetch the same
-        // URL remotely; in debug mode, surface the local lookup path as well.
+        // asset fails. Vite mode must never fall back to remote UI/media.
         if (uri.getQueryParameter("native-media-fallback") != null) {
             if (isVitePocMode()) return vitePocNotFound("Remote media fallback is disabled in the packaged Android app.");
             logRemoteFallback(view, localPath, "explicit remote media fallback");
             return null;
         }
 
-        // Returning null deliberately hands the request back to WebView. That
-        // is the only remote fallback path: a bundled/indexed asset never
-        // reaches the network because open() returns a WebResourceResponse.
         if (!mediaStore.contains(localPath)) {
             if (isVitePocMode()) return vitePocNotFound("Android Vite asset is not included in this build.");
             logRemoteFallback(view, localPath, "not in bundled media index");
@@ -340,9 +355,6 @@ public final class LocalMediaWebViewClient extends WebViewClient {
         String range = getHeader(requestHeaders, "Range");
         NativeMediaStore.MediaResponse response = mediaStore.open(localPath, range);
         if (response == null) {
-            // The index can outlive a damaged/incomplete install. Falling
-            // through keeps the old app usable by loading the same URL from
-            // the website instead of showing a broken media element.
             if (isVitePocMode()) return vitePocNotFound("Bundled Android Vite media is unreadable.");
             logRemoteFallback(view, localPath, "bundled asset is not readable");
             return null;
@@ -358,14 +370,9 @@ public final class LocalMediaWebViewClient extends WebViewClient {
         Map<String, String> headers = new LinkedHashMap<>();
         headers.put("Cache-Control", "public, max-age=31536000, immutable");
         headers.put("Accept-Ranges", "bytes");
-        if (response.length >= 0) {
-            headers.put("Content-Length", String.valueOf(response.length));
-        }
+        if (response.length >= 0) headers.put("Content-Length", String.valueOf(response.length));
         if (response.partial) {
-            headers.put(
-                    "Content-Range",
-                    "bytes " + response.start + "-" + response.end + "/" + response.totalLength
-            );
+            headers.put("Content-Range", "bytes " + response.start + "-" + response.end + "/" + response.totalLength);
         }
 
         InputStream data = response.stream;
@@ -705,6 +712,12 @@ public final class LocalMediaWebViewClient extends WebViewClient {
     private WebResourceResponse openOfflineShellAsset(String path) {
         if (path == null) return null;
 
+        if (isVitePocMode()
+                && isOfflineShellPath(path)
+                && !"/offline-shell/card-design.css".equals(path)) {
+            return vitePocNotFound("Legacy offline screens are not included in the Android Vite app.");
+        }
+
         String assetPath;
         if ("/~offline".equals(path) || "/~offline/".equals(path)) {
             assetPath = "foxiesdeck-offline/index.html";
@@ -859,6 +872,14 @@ public final class LocalMediaWebViewClient extends WebViewClient {
         if (uri != null && isAppHost(uri.getHost())) {
             if (isVitePocMode()) {
                 String path = uri.getPath();
+                if ("/~offline".equals(path) || "/~offline/".equals(path)) {
+                    WebView currentWebView = webView;
+                    if (currentWebView != null) {
+                        Uri localLanding = uri.buildUpon().path("/_vite-poc/").build();
+                        currentWebView.post(() -> currentWebView.loadUrl(localLanding.toString()));
+                    }
+                    return true;
+                }
                 if (isViteLocalDocumentPath(path)) return false;
                 if (isViteServerAuthCallback(uri)) return false;
 
@@ -970,6 +991,18 @@ public final class LocalMediaWebViewClient extends WebViewClient {
             return null;
         }
         return path;
+    }
+
+    private String resolveVitePocMediaPath(Uri uri) {
+        if (!isVitePocMode() || uri == null) return null;
+        String path = uri.getPath();
+        String prefix = "/_vite-poc/";
+        if (path == null || !path.startsWith(prefix)) return null;
+
+        String relativePath = path.substring(prefix.length());
+        if (relativePath.isEmpty() || relativePath.contains("..") || relativePath.contains("\\")) return null;
+        String localPath = "/" + relativePath;
+        return mediaStore.contains(localPath) ? localPath : null;
     }
 
     private static boolean isAppHost(String host) {

@@ -1,4 +1,5 @@
 import { getMobileClientHeaders } from "./mobile-client-version";
+import { VITE_POC_ROUTER_BASENAME } from "../next-compat/router-path";
 
 export interface NativeApiResult<T = Record<string, unknown>> {
   response: Response;
@@ -62,4 +63,36 @@ export function navigateWithinPoc(path: string, options?: { replace?: boolean })
   }
 
   localNavigate(`${virtualPath}${destination.search}${destination.hash}`, options);
+}
+
+export function getVitePocReloadUrl(path: string, currentHref = window.location.href): string {
+  const current = new URL(currentHref);
+  const destination = new URL(path, current.origin);
+  if (destination.origin !== current.origin) {
+    throw new Error("Local app navigation cannot leave the current origin.");
+  }
+
+  let virtualPath = destination.pathname.replace(/^\/_vite-poc(?=\/|$)/, "") || "/";
+  if (virtualPath === "/native-launch") virtualPath = "/";
+
+  const target = new URL(current.origin);
+  target.pathname = virtualPath === "/"
+    ? `${VITE_POC_ROUTER_BASENAME}/`
+    : `${VITE_POC_ROUTER_BASENAME}${virtualPath}`;
+  target.search = destination.search;
+  target.hash = destination.hash;
+
+  // Keep the native-shell markers needed by mobile behavior across the full
+  // document reload that restores a server-issued Supabase cookie session.
+  for (const key of ["native", "twa"]) {
+    if (!target.searchParams.has(key) && current.searchParams.has(key)) {
+      target.searchParams.set(key, current.searchParams.get(key) ?? "1");
+    }
+  }
+
+  return target.toString();
+}
+
+export function reloadWithinPoc(path: string) {
+  window.location.replace(getVitePocReloadUrl(path));
 }

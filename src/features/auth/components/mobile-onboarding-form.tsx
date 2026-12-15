@@ -343,6 +343,8 @@ export function MobileOnboardingForm({
       data-mobile-onboarding-step={step}
       data-mobile-onboarding-visible-step={displayedStep}
       data-gateway-flow-screen
+      data-vite-offline-allow-descendants="true"
+      data-vite-offline-allow-submit={isPreAuth ? "true" : undefined}
       data-tap-vibration="firm"
       data-flow-button-sound="auth"
       className="mx-auto flex h-[min(76vh,44rem)] min-h-0 w-full max-w-sm flex-col overflow-visible supports-[height:100dvh]:h-[min(76dvh,44rem)]"

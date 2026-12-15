@@ -1,5 +1,11 @@
 const NATIVE_GOOGLE_AUTH_CALLBACK = "foxiesdeck://auth/callback";
 
+export function isNativeGoogleOAuthCallbackUrl(url: URL): boolean {
+  const pathname = url.pathname.replace(/\/+$/, "") || "/";
+  return (pathname === "/auth/callback" || pathname === "/_vite-poc/auth/callback") &&
+    url.searchParams.get("native") === "1";
+}
+
 export function getGoogleOAuthRedirectTo(origin: string, nextPath: string, nativeTwa: boolean): string {
   const callback = new URL("/auth/callback", origin);
   callback.searchParams.set("next", nextPath);

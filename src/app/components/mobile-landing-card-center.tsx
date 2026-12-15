@@ -285,6 +285,7 @@ export function MobileLandingCardCenter({
   return (
     <section
       data-mobile-card-center
+      data-vite-offline-allow-descendants="true"
       data-route-transition-surface
       className="mt-3 pb-3"
       aria-label={t("cards.centerTitle")}
@@ -300,6 +301,7 @@ export function MobileLandingCardCenter({
             onClick={onOpenImageTranslate}
             aria-label={t("imageTranslate.open")}
             data-tutorial-target="landing-image-translate"
+            data-vite-offline-message="feature"
             className="inline-flex size-10 items-center justify-center text-black transition-transform active:scale-[0.92]"
           >
             <ScanText className="size-6" strokeWidth={2.5} aria-hidden="true" />

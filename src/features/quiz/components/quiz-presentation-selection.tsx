@@ -125,7 +125,11 @@ export function QuizPresentationSelection({
         </h2>
 
         <div className="mt-8 grid w-full gap-4 text-left sm:grid-cols-2">
-          <div className="relative w-full -translate-y-[15px]" data-quiz-presentation-option="easy">
+          <div
+            className="relative w-full -translate-y-[15px]"
+            data-quiz-presentation-option="easy"
+            data-route-transition-surface
+          >
             <QuizWordButton
               wordType="correct"
               disabled={selectedMode !== null && selectedMode !== "easy"}
@@ -153,7 +157,11 @@ export function QuizPresentationSelection({
             />
           </div>
 
-          <div className="relative w-full" data-quiz-presentation-option="classic">
+          <div
+            className="relative w-full"
+            data-quiz-presentation-option="classic"
+            data-route-transition-surface
+          >
             <QuizWordButton
               wordType="correct"
               disabled={selectedMode !== null && selectedMode !== "classic"}

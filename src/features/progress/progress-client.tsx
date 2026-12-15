@@ -15,6 +15,7 @@ import { joinInventoryCards } from "@/features/inventory/inventory-selectors";
 import { useVocabularyCatalogVersion } from "@/features/cards/use-vocabulary-catalog";
 import { useSubscription } from "@/features/subscriptions/subscription-client";
 import { useInventoryStore } from "@/features/inventory/inventory-store";
+import { shouldMigrateLocalInventoryOnAccountReady } from "@/features/progress/local-inventory-migration";
 import { shouldClearInventoryForSession } from "@/features/inventory/inventory-session-cache";
 import {
   EMPTY_PROGRESS_STATS,
@@ -25,6 +26,11 @@ import {
 import { getProfilePointTotal } from "@/features/progress/point-sources";
 import { trackPointMilestones } from "@/lib/twa-analytics-events";
 import { isMissionVisualTestRoute } from "@/lib/visual-test-mode";
+import {
+  isViteNetworkOnline,
+  isViteOfflineRuntimeActive,
+  subscribeViteNetworkStatus,
+} from "@/lib/vite-offline-runtime";
 import { usePathname } from "next/navigation";
 import type { ProgressStats } from "@/types/domain";
 
@@ -119,6 +125,12 @@ export function ProgressStatsProvider({ children }: { children: ReactNode }) {
   // client's first render use the same initial snapshot.
   const cacheOwnerKey = user?.id ?? "guest";
   const [cachedStats, setCachedStats] = useState<CachedProgressStats | null>(null);
+  const [viteNetworkOnline, setViteNetworkOnline] = useState(isViteNetworkOnline);
+  const previousViteNetworkOnlineRef = useRef(viteNetworkOnline);
+
+  useEffect(() => subscribeViteNetworkStatus(() => {
+    setViteNetworkOnline(isViteNetworkOnline());
+  }), []);
 
   useEffect(() => {
     setCachedStats(null);
@@ -157,6 +169,12 @@ export function ProgressStatsProvider({ children }: { children: ReactNode }) {
   }, [isVisualTestMode, isSessionReady, setCloudEnabled, setActiveCardLimit, user, ownerUserId, clearLocalInventory, entitlements]);
 
   useEffect(() => {
+    const networkReconnected = viteNetworkOnline && !previousViteNetworkOnlineRef.current;
+    previousViteNetworkOnlineRef.current = viteNetworkOnline;
+    if (networkReconnected) {
+      migrationStartedForUserRef.current = null;
+    }
+
     if (isVisualTestMode || !isSessionReady || !user || !hydrated || migrationStartedForUserRef.current === user.id) {
       return;
     }
@@ -176,11 +194,31 @@ export function ProgressStatsProvider({ children }: { children: ReactNode }) {
         return;
       }
 
-      if (!window.localStorage.getItem(migrationKey) && cards.length > 0) {
+      if (shouldMigrateLocalInventoryOnAccountReady({
+        userId: user.id,
+        ownerUserId,
+        localCardCount: cards.length,
+        migrationCompleted: Boolean(window.localStorage.getItem(migrationKey)),
+      })) {
+        if (isViteOfflineRuntimeActive() && !viteNetworkOnline) {
+          // Associate this local inventory with the authenticated user now so
+          // card additions made during the outage can be queued durably. Keep
+          // the migration marker unset; reconnection retries the cloud merge.
+          if (ownerUserId === null) {
+            window.localStorage.removeItem(migrationKey);
+            state.setOwnerUserId(user.id);
+          }
+          return;
+        }
+
         await migrateLocalInventoryToCloud();
 
         if (!useInventoryStore.getState().cloudError) {
           window.localStorage.setItem(migrationKey, "1");
+        } else {
+          // Preserve a retry path even if this user completed an earlier
+          // migration before later adding guest cards on this device.
+          window.localStorage.removeItem(migrationKey);
         }
 
         // Keep this device's local inventory associated with the active account
@@ -194,7 +232,7 @@ export function ProgressStatsProvider({ children }: { children: ReactNode }) {
       state.setOwnerUserId(user.id);
       window.localStorage.setItem(migrationKey, "1");
     })();
-  }, [cards.length, hydrated, isSessionReady, isVisualTestMode, loadCloudInventory, migrateLocalInventoryToCloud, ownerUserId, user]);
+  }, [cards.length, hydrated, isSessionReady, isVisualTestMode, loadCloudInventory, migrateLocalInventoryToCloud, ownerUserId, user, viteNetworkOnline]);
 
   const computedStats = useMemo(() => {
     if (!hydrated) {

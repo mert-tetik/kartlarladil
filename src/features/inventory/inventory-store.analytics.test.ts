@@ -10,10 +10,13 @@ import {
   addCloudInventoryCardAction,
   addCloudInventoryCardsAction,
   createCustomCardAction,
+  migrateLocalInventoryToCloudAction,
   recordCloudPracticeAttemptAction,
   removeCloudInventoryCardAction,
 } from "@/features/inventory/cloud-actions";
 import type { VocabularyCard } from "@/types/domain";
+import { activateViteOfflineRuntime, setViteNetworkOnline } from "@/lib/vite-offline-runtime";
+import { STORAGE_KEY } from "@/lib/constants";
 
 vi.mock("@/lib/twa-analytics", () => ({
   sendTwaAnalyticsEvent: vi.fn(),
@@ -38,6 +41,25 @@ vi.mock("@/features/inventory/cloud-actions", () => ({
 
 const testCard = VOCABULARY_CARDS.find((card) => card.language === "en" && card.tier === "A1")!;
 
+async function rehydrateInventoryFromLocalStorage() {
+  const persisted = window.localStorage.getItem(STORAGE_KEY);
+  expect(persisted).toBeTruthy();
+  useInventoryStore.setState({
+    cards: [],
+    attempts: [],
+    ownerUserId: null,
+    offlinePendingCardAdds: [],
+    offlinePendingCustomCards: [],
+    pendingCardIds: new Set(),
+    cloudEnabled: false,
+    cloudLoading: false,
+    cloudLoadComplete: true,
+    cloudError: "",
+  });
+  window.localStorage.setItem(STORAGE_KEY, persisted!);
+  await useInventoryStore.persist.rehydrate();
+}
+
 describe("inventory store analytics", () => {
   afterEach(() => {
     vi.restoreAllMocks();
@@ -52,6 +74,8 @@ describe("inventory store analytics", () => {
       cards: [],
       attempts: [],
       ownerUserId: null,
+      offlinePendingCardAdds: [],
+      offlinePendingCustomCards: [],
       hydrated: true,
       cloudEnabled: false,
       cloudLoading: false,
@@ -59,6 +83,7 @@ describe("inventory store analytics", () => {
       activeCardLimit: null,
       pendingCardIds: new Set(),
     });
+    setViteNetworkOnline(true);
   });
 
   it("sends a card added event for local inventory adds", async () => {
@@ -73,6 +98,266 @@ describe("inventory store analytics", () => {
         term_kind: testCard.termKind,
       },
     });
+  });
+
+  it("keeps guest offline additions in local storage across an app restart", async () => {
+    activateViteOfflineRuntime();
+    setViteNetworkOnline(false);
+
+    const result = await useInventoryStore.getState().addCard(testCard.sourceKey);
+
+    expect(result.ok).toBe(true);
+    expect(useInventoryStore.getState().cards).toEqual([
+      expect.objectContaining({ cardId: testCard.sourceKey, status: "active" }),
+    ]);
+    expect(addCloudInventoryCardAction).not.toHaveBeenCalled();
+    await rehydrateInventoryFromLocalStorage();
+    expect(useInventoryStore.getState().cards).toEqual([
+      expect.objectContaining({ cardId: testCard.sourceKey, status: "active" }),
+    ]);
+  });
+
+  it("migrates a guest's persisted offline cards after the user later signs in online", async () => {
+    activateViteOfflineRuntime();
+    setViteNetworkOnline(false);
+
+    const added = await useInventoryStore.getState().addCard(testCard.sourceKey);
+    expect(added.ok).toBe(true);
+    await rehydrateInventoryFromLocalStorage();
+    expect(useInventoryStore.getState().ownerUserId).toBeNull();
+    expect(useInventoryStore.getState().cards).toEqual([
+      expect.objectContaining({ cardId: testCard.sourceKey, status: "active" }),
+    ]);
+
+    setViteNetworkOnline(true);
+    const cloudCard = {
+      cardId: testCard.sourceKey,
+      status: "active" as const,
+      correctCount: 0,
+      addedAt: "2026-12-13T00:00:00.000Z",
+    };
+    vi.mocked(migrateLocalInventoryToCloudAction).mockResolvedValueOnce({
+      status: "success",
+      message: "",
+      data: { cards: [cloudCard], attempts: [] },
+    });
+    useInventoryStore.getState().setCloudEnabled(true);
+    await useInventoryStore.getState().migrateLocalInventoryToCloud();
+    useInventoryStore.getState().setOwnerUserId("user-after-guest-offline");
+
+    expect(migrateLocalInventoryToCloudAction).toHaveBeenCalledWith([
+      expect.objectContaining({ cardId: testCard.sourceKey, status: "active" }),
+    ]);
+    expect(useInventoryStore.getState().ownerUserId).toBe("user-after-guest-offline");
+    expect(useInventoryStore.getState().cards).toEqual([cloudCard]);
+  });
+
+  it("queues authenticated group additions locally while cloud mode is enabled but offline", async () => {
+    activateViteOfflineRuntime();
+    setViteNetworkOnline(false);
+    useInventoryStore.setState({ cloudEnabled: true, ownerUserId: "user-offline" });
+    const secondCard = VOCABULARY_CARDS.find((card) =>
+      card.language === "en" && card.tier === "A1" && card.sourceKey !== testCard.sourceKey,
+    )!;
+
+    const result = await useInventoryStore.getState().addCards([testCard.sourceKey, secondCard.sourceKey]);
+
+    expect(result.addedCardIds).toEqual([testCard.sourceKey, secondCard.sourceKey]);
+    expect(useInventoryStore.getState().cards.map((card) => card.cardId)).toEqual([
+      testCard.sourceKey,
+      secondCard.sourceKey,
+    ]);
+    expect(useInventoryStore.getState().offlinePendingCardAdds).toEqual([{
+      ownerUserId: "user-offline",
+      cardIds: [testCard.sourceKey, secondCard.sourceKey],
+    }]);
+    expect(addCloudInventoryCardsAction).not.toHaveBeenCalled();
+  });
+
+  it("keeps authenticated offline card additions local and syncs them after reconnection", async () => {
+    activateViteOfflineRuntime();
+    setViteNetworkOnline(false);
+    useInventoryStore.setState({ cloudEnabled: false, ownerUserId: "user-offline" });
+
+    const result = await useInventoryStore.getState().addCard(testCard.sourceKey);
+
+    expect(result.ok).toBe(true);
+    expect(useInventoryStore.getState().cards).toEqual([
+      expect.objectContaining({ cardId: testCard.sourceKey, status: "active" }),
+    ]);
+    expect(useInventoryStore.getState().offlinePendingCardAdds).toEqual([{
+      ownerUserId: "user-offline",
+      cardIds: [testCard.sourceKey],
+    }]);
+    expect(addCloudInventoryCardAction).not.toHaveBeenCalled();
+    await rehydrateInventoryFromLocalStorage();
+    expect(useInventoryStore.getState().cards).toEqual([
+      expect.objectContaining({ cardId: testCard.sourceKey, status: "active" }),
+    ]);
+    expect(useInventoryStore.getState().pendingCardIds.has(testCard.sourceKey)).toBe(true);
+    expect(useInventoryStore.getState().offlinePendingCardAdds).toEqual([{
+      ownerUserId: "user-offline",
+      cardIds: [testCard.sourceKey],
+    }]);
+
+    vi.mocked(addCloudInventoryCardsAction).mockResolvedValueOnce({
+      status: "success",
+      message: "",
+      data: {
+        cards: [{
+          cardId: testCard.sourceKey,
+          status: "active",
+          correctCount: 0,
+          addedAt: "2026-12-13T00:00:00.000Z",
+        }],
+        attempts: [],
+        addedCardIds: [testCard.sourceKey],
+        remainingCardIds: [],
+      },
+    });
+    useInventoryStore.getState().setCloudEnabled(true);
+    setViteNetworkOnline(true);
+    await useInventoryStore.getState().syncOfflinePendingCards();
+
+    expect(addCloudInventoryCardsAction).toHaveBeenCalledWith([testCard.sourceKey]);
+    expect(useInventoryStore.getState().offlinePendingCardAdds).toEqual([]);
+    expect(useInventoryStore.getState().pendingCardIds.size).toBe(0);
+    expect(useInventoryStore.getState().cards).toEqual([
+      expect.objectContaining({ cardId: testCard.sourceKey, addedAt: "2026-12-13T00:00:00.000Z" }),
+    ]);
+  });
+
+  it("keeps grouped card additions queued while the persisted account is being restored", async () => {
+    activateViteOfflineRuntime();
+    setViteNetworkOnline(false);
+    useInventoryStore.setState({ cloudEnabled: false, ownerUserId: "user-offline" });
+    const secondCard = VOCABULARY_CARDS.find((card) =>
+      card.language === "en" && card.tier === "A1" && card.sourceKey !== testCard.sourceKey,
+    )!;
+
+    const result = await useInventoryStore.getState().addCards([testCard.sourceKey, secondCard.sourceKey]);
+
+    expect(result.addedCardIds).toEqual([testCard.sourceKey, secondCard.sourceKey]);
+    expect(useInventoryStore.getState().offlinePendingCardAdds).toEqual([{
+      ownerUserId: "user-offline",
+      cardIds: [testCard.sourceKey, secondCard.sourceKey],
+    }]);
+    expect(useInventoryStore.getState().pendingCardIds).toEqual(new Set([testCard.sourceKey, secondCard.sourceKey]));
+    await rehydrateInventoryFromLocalStorage();
+    expect(useInventoryStore.getState().cards.map((card) => card.cardId)).toEqual([testCard.sourceKey, secondCard.sourceKey]);
+    expect(useInventoryStore.getState().offlinePendingCardAdds).toEqual([{
+      ownerUserId: "user-offline",
+      cardIds: [testCard.sourceKey, secondCard.sourceKey],
+    }]);
+
+    vi.mocked(addCloudInventoryCardsAction).mockResolvedValueOnce({
+      status: "success",
+      message: "",
+      data: {
+        cards: [testCard, secondCard].map((card) => ({
+          cardId: card.sourceKey,
+          status: "active" as const,
+          correctCount: 0,
+          addedAt: "2026-12-13T00:00:00.000Z",
+        })),
+        attempts: [],
+        addedCardIds: [testCard.sourceKey, secondCard.sourceKey],
+        remainingCardIds: [],
+      },
+    });
+    useInventoryStore.getState().setCloudEnabled(true);
+    setViteNetworkOnline(true);
+    await useInventoryStore.getState().syncOfflinePendingCards();
+
+    expect(addCloudInventoryCardsAction).toHaveBeenCalledWith([testCard.sourceKey, secondCard.sourceKey]);
+    expect(useInventoryStore.getState().offlinePendingCardAdds).toEqual([]);
+  });
+
+  it("persists an authenticated custom card preview offline and finalizes it idempotently online", async () => {
+    activateViteOfflineRuntime();
+    setViteNetworkOnline(false);
+    useInventoryStore.setState({ cloudEnabled: false, ownerUserId: "user-offline" });
+    const optimisticCard: VocabularyCard = {
+      ...testCard,
+      id: "pending-custom:offline-test",
+      sourceKey: "pending-custom:offline-test",
+    };
+    const draft = {
+      term: testCard.term,
+      partOfSpeech: testCard.partOfSpeech,
+      pronunciation: testCard.pronunciation,
+      translations: testCard.translations,
+      examples: testCard.examples.map((example) => ({
+        example: example.sentence,
+        translation: example.translation,
+      })),
+      definitions: Object.fromEntries(LOCALE_CODES.map((locale) => [
+        locale,
+        testCard.definitionsByLocale?.[locale] ?? "A test definition.",
+      ])),
+      grammar: testCard.grammar.rules,
+      termKind: testCard.termKind,
+    };
+
+    await useInventoryStore.getState().createCustomCard({
+      language: testCard.language,
+      tier: testCard.tier,
+      termKind: testCard.termKind,
+      draft,
+      optimisticCard,
+      idempotencyKey: "vite-offline-test-1234",
+    });
+
+    expect(useInventoryStore.getState().cards).toEqual([
+      expect.objectContaining({ cardId: optimisticCard.sourceKey, status: "active" }),
+    ]);
+    expect(useInventoryStore.getState().offlinePendingCustomCards).toHaveLength(1);
+    expect(createCustomCardAction).not.toHaveBeenCalled();
+    expect(sendTwaAnalyticsEvent).toHaveBeenCalledTimes(1);
+    expect(sendTwaAnalyticsEvent).toHaveBeenCalledWith("fd_custom_card_added", {
+      params: {
+        card_id: optimisticCard.id,
+        card_language: optimisticCard.language,
+        card_tier: optimisticCard.tier,
+        term_kind: optimisticCard.termKind,
+      },
+    });
+    expect(localStorage.getItem("foxiesdeck:v3")).toContain("vite-offline-test-1234");
+    await rehydrateInventoryFromLocalStorage();
+    expect(useInventoryStore.getState().cards).toEqual([
+      expect.objectContaining({ cardId: optimisticCard.sourceKey, status: "active" }),
+    ]);
+    expect(useInventoryStore.getState().offlinePendingCustomCards).toHaveLength(1);
+    expect(customCardRegistry.findBySourceKey(optimisticCard.sourceKey)).toEqual(optimisticCard);
+
+    const savedSourceKey = "custom:user-offline:offline:vite-offline-test-1234";
+    const savedCard = { ...testCard, id: savedSourceKey, sourceKey: savedSourceKey };
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        status: "success",
+        message: "",
+        data: {
+          card: {
+            cardId: savedSourceKey,
+            status: "active",
+            correctCount: 0,
+            addedAt: "2026-12-13T00:00:00.000Z",
+          },
+          vocabularyCard: savedCard,
+        },
+      }),
+    }));
+    useInventoryStore.getState().setCloudEnabled(true);
+    setViteNetworkOnline(true);
+    await useInventoryStore.getState().syncOfflinePendingCards();
+
+    expect(useInventoryStore.getState().offlinePendingCustomCards).toEqual([]);
+    expect(useInventoryStore.getState().cards).toEqual([
+      expect.objectContaining({ cardId: savedSourceKey, status: "active" }),
+    ]);
+    expect(localCardRepository.findById(savedSourceKey)).toEqual(savedCard);
+    expect(sendTwaAnalyticsEvent).toHaveBeenCalledTimes(1);
   });
 
   it("allows a card in a different language when another language is at its active limit", async () => {

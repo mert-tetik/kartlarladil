@@ -6,7 +6,6 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "reac
 import { useRef } from "react";
 import { useRouter } from "next/navigation";
 import { PageHeader } from "@/components/page-header";
-import { RouteLoadingState } from "@/components/route-loading-state";
 import { NoCardsEmptyState } from "@/features/inventory/components/no-cards-empty-state";
 import { filterInventoryCardMetadata } from "@/features/inventory/inventory-selectors";
 import { useInventoryStore } from "@/features/inventory/inventory-store";
@@ -26,7 +25,7 @@ const EMPTY_INVENTORY_CARDS: InventoryCard[] = [];
 
 const QuizStation = dynamic(
   () => import("@/features/quiz/components/quiz-station").then((module) => module.QuizStation),
-  { ssr: false, loading: () => <LearnQuizLoadingState /> },
+  { ssr: false, loading: () => null },
 );
 const LearnedCelebrationTest = dynamic(
   () => import("@/app/learn/components/learned-celebration-test").then((module) => module.LearnedCelebrationTest),
@@ -84,14 +83,6 @@ const QuizLeaderboardProgressTest = dynamic(
   () => import("@/app/learn/components/quiz-leaderboard-progress-test").then((module) => module.QuizLeaderboardProgressTest),
   { ssr: false },
 );
-
-function LearnQuizLoadingState() {
-  return (
-    <div className="flex min-h-0 flex-1 items-center justify-center bg-background" aria-busy="true">
-      <RouteLoadingState idPrefix="learn-quiz-loading" />
-    </div>
-  );
-}
 
 type LearnShellPhase = QuizPhase | "mode";
 

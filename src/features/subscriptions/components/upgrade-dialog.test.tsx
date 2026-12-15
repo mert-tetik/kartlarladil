@@ -4,6 +4,8 @@ import { beforeEach, vi } from "vitest";
 import { UpgradeDialog } from "@/features/subscriptions/components/upgrade-dialog";
 import { LocaleProvider } from "@/i18n/locale-provider";
 import { formatSuperWaterUppercaseText } from "@/lib/super-water";
+import { activateViteOfflineRuntime, setViteNetworkOnline } from "@/lib/vite-offline-runtime";
+import { OfflineInteractionGuard } from "../../../../vite-poc/offline-interaction-guard";
 import type { ActiveCardLimitDetails } from "@/types/domain";
 
 const mockPush = vi.fn();
@@ -128,6 +130,7 @@ describe("UpgradeDialog", () => {
     renderDialog({ open: true, errorCode: "free_active_card_limit" });
 
     expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(screen.getByRole("dialog").parentElement).toHaveAttribute("data-vite-offline-allow-descendants", "true");
     expect(analyticsMocks.trackAnalyticsEvent).toHaveBeenCalledWith(
       "subscription_restriction_opened",
       { restriction_code: "free_active_card_limit" },
@@ -135,6 +138,29 @@ describe("UpgradeDialog", () => {
     expect(screen.getByRole("heading")).toHaveTextContent(/Aktif öğrenilecek kart kotan doldu/i);
     expect(screen.getByRole("button", { name: /ILK AY ÜCRETSIZ/i })).toHaveAttribute("data-restriction-subscription-details", "basic_monthly");
     expect(screen.getByRole("button", { name: /Kartları öğren/i })).toHaveClass("bg-action-learn");
+  });
+
+  it("allows secondary restriction actions offline but blocks only the subscription CTA", async () => {
+    activateViteOfflineRuntime();
+    setViteNetworkOnline(false);
+    const onOpenChange = vi.fn();
+    const user = userEvent.setup();
+    render(
+      <LocaleProvider initialLocale="tr">
+        <OfflineInteractionGuard />
+        <UpgradeDialog open errorCode="free_active_card_limit" onOpenChange={onOpenChange} />
+      </LocaleProvider>,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Belki sonra" }));
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+
+    await user.click(screen.getByRole("button", { name: /ILK AY/i }));
+    expect(subscriptionMocks.openSubscriptionDetails).not.toHaveBeenCalled();
+    expect(billingMocks.showMessage).toHaveBeenCalledWith(
+      "Çevrimdışıyken abone olamazsınız, lütfen internete bağlanın.",
+      "error",
+    );
   });
 
   it("shows the monthly price beside the first-month-free label", async () => {

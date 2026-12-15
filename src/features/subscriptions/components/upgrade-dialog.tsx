@@ -191,6 +191,7 @@ export function UpgradeDialog({
         overlayClassName,
         isVisible ? "opacity-100" : "pointer-events-none opacity-0",
       )}
+      data-vite-offline-allow-descendants={showsUpgradeCta ? "true" : undefined}
     >
       {isLanguageMatchDialog ? (
         <section

@@ -157,7 +157,7 @@ export function MobileMedalDetailsSheet({
           )}
           {renderContentItem(
             2,
-            <p className={cn("mt-4 w-full text-base font-semibold text-amber-300", useSuperWater && "font-super-water")}>
+            <p className={cn("mt-4 w-full text-2xl font-semibold leading-snug text-amber-300", useSuperWater && "font-super-water")}>
               {medalPositionLoading ? (
                 <span className="inline-flex items-center gap-2">
                   <Loader2 className="size-4 animate-spin" aria-hidden="true" />
@@ -183,7 +183,7 @@ export function MobileMedalDetailsSheet({
                   type="button"
                   onClick={onOpenLeaderboard}
                   className={cn(
-                    "mt-6 inline-flex min-h-14 w-full items-center justify-center rounded-full bg-brand px-5 py-3 text-base font-bold text-brand-foreground transition-transform active:translate-y-1",
+                    "mt-6 inline-flex min-h-14 w-full items-center justify-center rounded-full bg-brand px-5 py-3 text-xl font-bold text-brand-foreground transition-transform active:translate-y-1",
                     useSuperWater && "font-super-water",
                   )}
                 >

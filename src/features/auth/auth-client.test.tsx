@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   getSession: vi.fn(),
   from: vi.fn(),
   onAuthStateChange: vi.fn(),
+  createSupabaseBrowserClient: vi.fn(),
 }));
 
 vi.mock("next/navigation", () => ({
@@ -21,13 +22,16 @@ vi.mock("@/lib/supabase/config", () => ({
 }));
 
 vi.mock("@/lib/supabase/client", () => ({
-  createSupabaseBrowserClient: () => ({
-    auth: {
-      getSession: mocks.getSession,
-      onAuthStateChange: mocks.onAuthStateChange,
-    },
-    from: mocks.from,
-  }),
+  createSupabaseBrowserClient: (options?: unknown) => {
+    mocks.createSupabaseBrowserClient(options);
+    return {
+      auth: {
+        getSession: mocks.getSession,
+        onAuthStateChange: mocks.onAuthStateChange,
+      },
+      from: mocks.from,
+    };
+  },
 }));
 
 vi.mock("@/lib/twa-analytics", () => ({
@@ -103,6 +107,7 @@ function SessionStateProbe() {
 describe("AuthSessionProvider", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    window.history.replaceState({}, "", "/");
     window.localStorage.clear();
     mocks.onAuthStateChange.mockReturnValue({
       data: { subscription: { unsubscribe: vi.fn() } },
@@ -139,6 +144,22 @@ describe("AuthSessionProvider", () => {
 
     expect(mocks.from).not.toHaveBeenCalled();
     expect(screen.getByTestId("session-state")).toHaveTextContent("signed-out");
+  });
+
+  it("leaves a native Google callback code for the explicit callback handler to exchange", () => {
+    window.history.replaceState(
+      {},
+      "",
+      "/_vite-poc/auth/callback?native=1&code=opaque-code&next=%2F%3FmobileTutorial%3D1",
+    );
+
+    render(
+      <AuthSessionProvider user={null} initialSessionReady>
+        <SessionStateProbe />
+      </AuthSessionProvider>,
+    );
+
+    expect(mocks.createSupabaseBrowserClient).toHaveBeenCalledWith({ detectSessionInUrl: false });
   });
 
   it("keeps the browser session when a stale server refresh temporarily reports no user", async () => {

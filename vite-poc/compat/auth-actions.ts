@@ -1,7 +1,7 @@
 import type { AuthActionState } from "@/features/auth/auth-types";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { hasSupabaseBrowserConfig } from "@/lib/supabase/config";
-import { navigateWithinPoc, requestNativeApi } from "./http";
+import { navigateWithinPoc, reloadWithinPoc, requestNativeApi } from "./http";
 
 const MOBILE_LOGOUT_AUTH_KEY = "foxiesdeck:mobile-logout-auth";
 const MOBILE_LOGOUT_AUTH_EVENT = "foxiesdeck:mobile-logout-auth-requested";
@@ -39,7 +39,11 @@ async function submitCredentials(mode: "login" | "register", formData: FormData)
     }
 
     if (data.nextPath) {
-      navigateWithinPoc(data.nextPath);
+      // Password auth is completed by the server and delivered as Supabase
+      // cookies. A SPA-only navigation leaves the already-initialized browser
+      // client signed out; reload the local Vite document so it restores those
+      // cookies and emits the normal initial auth session.
+      reloadWithinPoc(data.nextPath);
     }
     return { status: "success", message: "" };
   } catch {

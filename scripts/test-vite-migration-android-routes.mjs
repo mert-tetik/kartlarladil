@@ -28,9 +28,13 @@ const guestGatedRoutes = new Set([
   "/my-cards",
   "/profile",
 ]);
-const paths = routeCatalog.routes
-  .filter((route) => route.status !== "excluded")
-  .map((route) => routeSamples[route.routerPath] ?? route.routerPath);
+const paths = [...new Set([
+  ...routeCatalog.routes
+    .filter((route) => route.status !== "excluded")
+    .map((route) => routeSamples[route.routerPath] ?? route.routerPath),
+  "/offline",
+  "/~offline",
+])];
 
 const browser = await chromium.connectOverCDP(debuggingUrl);
 try {
@@ -53,25 +57,15 @@ try {
     } catch (error) {
       if (!(error instanceof Error) || !/Execution context was destroyed|navigation/i.test(error.message)) throw error;
     }
-    const nativeOfflineShellRoute = path === "/~offline";
-    const expectedPath = nativeOfflineShellRoute
-      ? "/~offline"
-      : path === "/"
-        ? "/_vite-poc/"
-        : `/_vite-poc${path}`;
+    const offlineRoute = path === "/offline" || path === "/~offline";
+    const expectedPath = offlineRoute || path === "/"
+      ? "/_vite-poc/"
+      : `/_vite-poc${path}`;
     const guestRedirectPath = guestGatedRoutes.has(path) ? ["/_vite-poc/register", "/_vite-poc/login"] : null;
     await page.waitForFunction(({ expected, guestRedirect }) => (
       location.pathname === expected
       || (guestRedirect !== null && guestRedirect.includes(location.pathname))
     ), { expected: expectedPath, guestRedirect: guestRedirectPath }, { timeout: 20_000 });
-    if (path === "/offline") {
-      await page.waitForFunction(() => {
-        const frameDocument = document.querySelector('iframe[data-offline-shell-frame="true"]')?.contentDocument;
-        return Boolean(frameDocument?.body?.hasAttribute("data-offline-shell"));
-      }, undefined, { timeout: 15_000 });
-    } else if (nativeOfflineShellRoute) {
-      await page.waitForFunction(() => document.body?.hasAttribute("data-offline-shell"), undefined, { timeout: 15_000 });
-    }
     await page.waitForTimeout(150);
 
     const rendered = await page.evaluate(() => ({
@@ -88,12 +82,12 @@ try {
     const result = {
       requestedPath: path,
       ...rendered,
-      passed: (nativeOfflineShellRoute
-        ? rendered.pathname === expectedPath && rendered.nativeOfflineShell
-        : rendered.pathname.startsWith("/_vite-poc/"))
-        && (rendered.bodyHasContent || rendered.offlineShellLoaded)
-        && !rendered.migrationPlaceholder
-        && (path !== "/offline" || rendered.offlineShellLoaded),
+      passed: (rendered.pathname === expectedPath
+        || (guestRedirectPath !== null && guestRedirectPath.includes(rendered.pathname)))
+        && rendered.bodyHasContent
+        && !rendered.nativeOfflineShell
+        && !rendered.offlineShellLoaded
+        && !rendered.migrationPlaceholder,
     };
     results.push(result);
     console.log(`${result.passed ? "PASS" : "FAIL"} ${path} -> ${rendered.pathname}`);

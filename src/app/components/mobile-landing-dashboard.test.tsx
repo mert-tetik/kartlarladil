@@ -22,6 +22,7 @@ const {
   addCardsMock,
   inventoryCardsMock,
   inventoryCloudLoadingMock,
+  openLeaderboardMock,
   refreshEntitlementsMock,
   routerPushMock,
   searchParamsMock,
@@ -34,6 +35,7 @@ const {
   addCardsMock: vi.fn(),
   inventoryCardsMock: { value: [] as InventoryCard[] },
   inventoryCloudLoadingMock: { value: false },
+  openLeaderboardMock: vi.fn(),
   refreshEntitlementsMock: vi.fn(),
   routerPushMock: vi.fn(),
   searchParamsMock: { value: "" as string },
@@ -109,6 +111,10 @@ vi.mock("@/features/subscriptions/subscription-client", () => ({
 
 vi.mock("@/features/leaderboard/use-leaderboard", () => ({
   useLeaderboardData: useLeaderboardDataMock,
+}));
+
+vi.mock("@/features/leaderboard/components/leaderboard-overlay-provider", () => ({
+  useLeaderboardOverlay: () => ({ openLeaderboard: openLeaderboardMock }),
 }));
 
 vi.mock("@/app/components/mobile-day-streak-overlay-provider", () => ({
@@ -187,6 +193,7 @@ describe("MobileLandingDashboard language sync", () => {
       effectivePlan: subscriptionPlanMock.value,
     }));
     routerPushMock.mockReset();
+    openLeaderboardMock.mockReset();
     searchParamsMock.value = "";
     useLeaderboardDataMock.mockReturnValue({
       data: {
@@ -232,6 +239,32 @@ describe("MobileLandingDashboard language sync", () => {
       }));
     });
     expect(screen.getByRole("button", { name: /öğrenmeye başla/i })).toHaveAttribute("aria-disabled", "false");
+  });
+
+  it("keeps the start-learning CTA available to the Vite offline allowlist", () => {
+    render(
+      <LocaleProvider initialLocale="tr">
+        <MobileLandingDashboard />
+      </LocaleProvider>,
+    );
+
+    expect(document.querySelector('[data-tutorial-target="start-learning"]'))
+      .toHaveAttribute("data-vite-offline-allow", "true");
+  });
+
+  it("opens the points leaderboard only from the landing points control", () => {
+    render(
+      <LocaleProvider initialLocale="tr">
+        <MobileLandingDashboard />
+      </LocaleProvider>,
+    );
+
+    fireEvent.click(document.querySelector("[data-mobile-main-points]")!);
+    expect(openLeaderboardMock).toHaveBeenCalledExactlyOnceWith("points");
+
+    openLeaderboardMock.mockClear();
+    fireEvent.click(document.querySelector("[data-rank-icon-button]")!);
+    expect(openLeaderboardMock).not.toHaveBeenCalled();
   });
 
   it("counts only progressed learning cards and opens the active card center when clicked", () => {

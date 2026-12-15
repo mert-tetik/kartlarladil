@@ -5,6 +5,8 @@ import { constants as fsConstants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { auditStandaloneApkMedia } from "./prepare-hybrid-android.mjs";
+import { auditViteOfflinePackage } from "./vite-offline-package-policy.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const CANONICAL_KEYSTORE = path.resolve("C:/Users/CASPER/user.keystore");
@@ -144,8 +146,10 @@ async function main() {
   const javaPackagePath = path.join("app", "src", "main", "java", ...packageName.split("."));
   const viteOutput = path.join(ROOT, `.vite-release-${process.pid}-${Date.now()}`);
   const outputAab = path.join(outputDirectory, `FoxiesDeck-${releaseVersion.versionName}-vite.aab`);
+  const outputApk = path.join(outputDirectory, `FoxiesDeck-${releaseVersion.versionName}-vite.apk`);
   await ensureAbsent(viteOutput, "Vite staging directory");
   await ensureAbsent(outputAab, "Release AAB output");
+  await ensureAbsent(outputApk, "Standalone release APK output");
   let completed = false;
 
   try {
@@ -220,19 +224,54 @@ async function main() {
     });
 
     const signedAab = path.join(tempProject, "app-release-bundle.aab");
+    const signedApk = path.join(tempProject, "app-release-signed.apk");
     if (!(await isFileAvailable(signedAab))) throw new Error("The Android release builder did not produce its signed AAB.");
+    if (!(await isFileAvailable(signedApk))) throw new Error("The Android release builder did not produce its media-complete standalone APK.");
+    for (const [label, artifact] of [["APK", signedApk], ["AAB", signedAab]]) {
+      const entries = execFileSync("jar", ["tf", artifact], { encoding: "utf8" }).split(/\r?\n/u);
+      const offlinePackageAudit = auditViteOfflinePackage(entries);
+      if (offlinePackageAudit.forbiddenLegacyUiAssets.length > 0) {
+        throw new Error(
+          `The Vite ${label} contains legacy offline UI assets: ${offlinePackageAudit.forbiddenLegacyUiAssets.join(", ")}`,
+        );
+      }
+      if (!offlinePackageAudit.hasCardDesignStylesheet) {
+        throw new Error(`The Vite ${label} omitted the shared card-design stylesheet.`);
+      }
+      if (label === "APK") {
+        const mediaIndex = JSON.parse(await fs.readFile(
+          path.join(tempProject, "app", "src", "main", "assets", "ui-media-index.json"),
+          "utf8",
+        ));
+        const mediaAudit = auditStandaloneApkMedia(mediaIndex, entries);
+        if (mediaAudit.missing.length > 0 || mediaAudit.unexpected.length > 0
+            || mediaAudit.actualCount !== mediaAudit.expectedCount) {
+          throw new Error(
+            `Standalone APK media audit failed: expected ${mediaAudit.expectedCount}, found ${mediaAudit.actualCount}; ` +
+              `missing=${mediaAudit.missing.length}, unexpected=${mediaAudit.unexpected.length}`,
+          );
+        }
+      }
+    }
     await fs.mkdir(outputDirectory, { recursive: true });
     await fs.copyFile(signedAab, outputAab, fsConstants.COPYFILE_EXCL);
-    const bytes = await fs.readFile(outputAab);
-    const digest = crypto.createHash("sha256").update(bytes).digest("hex");
+    await fs.copyFile(signedApk, outputApk, fsConstants.COPYFILE_EXCL);
+    const [aabBytes, apkBytes] = await Promise.all([
+      fs.readFile(outputAab),
+      fs.readFile(outputApk),
+    ]);
     console.log(JSON.stringify({
       aabPath: outputAab,
-      bytes: bytes.byteLength,
-      sha256: digest,
+      bytes: aabBytes.byteLength,
+      sha256: crypto.createHash("sha256").update(aabBytes).digest("hex"),
+      apkPath: outputApk,
+      apkBytes: apkBytes.byteLength,
+      apkSha256: crypto.createHash("sha256").update(apkBytes).digest("hex"),
       applicationId: packageName,
       versionCode: releaseVersion.versionCode,
       versionName: releaseVersion.versionName,
       launchPath: "/_vite-poc/",
+      offlineUi: "legacy offline screen, note-conversion UI, and slow-connection UI excluded; shared card CSS retained",
       signing: "canonical FoxiesDeck signing key / yeiexl (credentials not displayed)",
       qaMock: "not included; production API configuration used",
     }, null, 2));

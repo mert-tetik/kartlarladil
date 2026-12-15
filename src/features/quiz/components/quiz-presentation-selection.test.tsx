@@ -117,6 +117,20 @@ describe("QuizPresentationSelection artwork", () => {
     expect(container.querySelectorAll("[data-quiz-presentation-artwork]")).toHaveLength(2);
   });
 
+  it("enters each button and its artwork together as one route-transition surface", () => {
+    const { container } = renderSelection();
+
+    for (const mode of ["easy", "classic"] as const) {
+      const option = container.querySelector(`[data-quiz-presentation-option="${mode}"]`);
+      const button = container.querySelector(`[data-quiz-presentation="${mode}"]`);
+      const artwork = container.querySelector(`[data-quiz-presentation-artwork="${mode}"]`);
+
+      expect(option).toHaveAttribute("data-route-transition-surface");
+      expect(option).toContainElement(button);
+      expect(option).toContainElement(artwork);
+    }
+  });
+
   it("moves the button and artwork as one synchronized hop on press", () => {
     const { container } = renderSelection();
     const easyButton = container.querySelector<HTMLButtonElement>("[data-quiz-presentation=\"easy\"]");

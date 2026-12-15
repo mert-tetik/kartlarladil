@@ -1,7 +1,9 @@
-import { fireEvent, render } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { MobileEmailAuthForm } from "@/features/auth/components/mobile-email-auth-form";
+import { AppMessageProvider } from "@/components/app-message-provider";
 import { LocaleProvider } from "@/i18n/locale-provider";
+import { loginAction } from "@/features/auth/actions";
 
 vi.mock("@/features/auth/actions", () => ({
   loginAction: vi.fn(async () => ({ status: "idle", message: "" })),
@@ -9,6 +11,28 @@ vi.mock("@/features/auth/actions", () => ({
 }));
 
 describe("MobileEmailAuthForm", () => {
+  it("shows invalid-credentials responses as a visible global alert", async () => {
+    vi.mocked(loginAction).mockResolvedValueOnce({ status: "error", message: "Invalid credentials." });
+
+    render(
+      <AppMessageProvider>
+        <LocaleProvider initialLocale="en">
+          <MobileEmailAuthForm authType="login" onBack={vi.fn()} onToggleAuthType={vi.fn()} />
+        </LocaleProvider>
+      </AppMessageProvider>,
+    );
+
+    fireEvent.change(document.querySelector<HTMLInputElement>('input[name="email"]')!, {
+      target: { value: "learner@example.test" },
+    });
+    fireEvent.change(document.querySelector<HTMLInputElement>('input[name="password"]')!, {
+      target: { value: "synthetic-wrong-password" },
+    });
+    fireEvent.submit(document.querySelector("form")!);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Invalid credentials.");
+  });
+
   it("uses the same onboarding-aware tutorial return URL for sign-in and registration", () => {
     const { rerender } = render(
       <LocaleProvider initialLocale="tr">

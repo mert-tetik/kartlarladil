@@ -182,6 +182,17 @@ describe("reproducible Android Firebase bootstrap", () => {
     expect(webViewClientSource).toContain("isViteServerAuthCallback(uri)");
     expect(webViewClientSource).toContain("OAuth/email verification must execute the existing server-side");
     expect(webViewClientSource).toContain("if (isViteServerAuthCallback(uri)) return false;");
+    expect(webViewClientSource).toContain("resolveVitePocMediaPath(uri)");
+    expect(webViewClientSource).toContain("return openBundledMedia(view, uri, vitePocMediaPath, requestHeaders);");
+    expect(webViewClientSource).toContain('String prefix = "/_vite-poc/";');
+    expect(webViewClientSource).toContain('return mediaStore.contains(localPath) ? localPath : null;');
+    expect(webViewClientSource.indexOf("resolveVitePocMediaPath(uri)"))
+      .toBeLessThan(webViewClientSource.indexOf("WebResourceResponse vitePocResponse = openVitePocAsset(uri, requestMethod, isMainFrame);"));
+    const offlineShellHandlerStart = webViewClientSource.indexOf("private WebResourceResponse openOfflineShellAsset(String path)");
+    const offlineShellHandlerEnd = webViewClientSource.indexOf("String assetPath;", offlineShellHandlerStart);
+    const offlineShellGuard = webViewClientSource.slice(offlineShellHandlerStart, offlineShellHandlerEnd);
+    expect(offlineShellGuard).toContain("isOfflineShellPath(path)");
+    expect(offlineShellGuard).toContain('!"/offline-shell/card-design.css".equals(path)');
 
     const mediaStoreSource = fs.readFileSync(
       path.join(PROJECT_ROOT, "scripts", "android-template", "NativeMediaStore.java"),

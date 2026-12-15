@@ -57,6 +57,18 @@ export function assertRequiredOfflineMedia(availableUrls) {
   }
 }
 
+export function auditStandaloneApkMedia(index, archiveEntries) {
+  const expected = new Set((index?.assets ?? []).map(({ relativePath }) => `assets/ui-media/${relativePath}`));
+  const actual = new Set(
+    archiveEntries
+      .map((entry) => String(entry).trim())
+      .filter((entry) => entry.startsWith("assets/ui-media/") && !entry.endsWith("/")),
+  );
+  const missing = [...expected].filter((entry) => !actual.has(entry));
+  const unexpected = [...actual].filter((entry) => !expected.has(entry));
+  return { expectedCount: expected.size, actualCount: actual.size, missing, unexpected };
+}
+
 const MIME_TYPES = new Map([
   [".avif", "image/avif"],
   [".gif", "image/gif"],

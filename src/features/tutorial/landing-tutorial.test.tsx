@@ -231,8 +231,24 @@ describe("LandingTutorial", () => {
     vi.useRealTimers();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+    window.history.replaceState({}, "", "/");
     Object.defineProperty(HTMLElement.prototype, "getBoundingClientRect", { configurable: true, value: originalRect });
     useTutorialStore.setState({ active: false, completed: false, introSeen: false, step: 0, testMode: false });
+  });
+
+  it.each([
+    { step: 1, message: "tutorial.landingCardsAction" },
+    { step: 3, message: "tutorial.landingStartLearningAction" },
+  ])("shows the step $step target callout when Vite's basename is present in the browser URL", async ({ step, message }) => {
+    window.history.replaceState({}, "", "/_vite-poc/");
+    useTutorialStore.setState({ active: true, completed: false, introSeen: true, step, testMode: false });
+
+    render(<TutorialFixture />);
+
+    await waitFor(() => {
+      expect(document.querySelector("[data-landing-tutorial-spotlight]")).toBeInTheDocument();
+      expect(screen.getByText(message)).toBeInTheDocument();
+    }, { timeout: 1_500 });
   });
 
   it("lets users skip the first welcome phase and records the skip", async () => {

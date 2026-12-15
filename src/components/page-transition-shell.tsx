@@ -10,7 +10,6 @@ import {
   subscribeRouteTransition,
 } from "@/lib/route-transition";
 import { cn } from "@/lib/utils";
-import { RouteLoadingState } from "@/components/route-loading-state";
 
 const COVER_DURATION_MS = ROUTE_TRANSITION_COVER_DURATION_MS;
 const ENTER_DURATION_MS = 480;
@@ -212,9 +211,9 @@ export function PageTransitionShell({ children }: { children: ReactNode }) {
       }
 
       // Do not hold the curtain open for server/client content to settle. The
-      // route's loading UI and the first committed target elements are enough
-      // to start the same entrance animation immediately. Late-mounted
-      // elements are picked up by the observer without blocking navigation.
+      // first committed target elements are enough to start the entrance
+      // animation immediately. Late-mounted elements are picked up by the
+      // observer without blocking navigation.
       prepareRouteTransitionItems();
       startEntrance();
 
@@ -257,13 +256,7 @@ export function PageTransitionShell({ children }: { children: ReactNode }) {
       <div
         aria-hidden={transitionPhase !== "covering"}
         className="route-transition-curtain"
-      >
-        {transitionPhase === "covering" ? (
-          <div className="route-transition-loading">
-            <RouteLoadingState idPrefix="route-transition-loading" />
-          </div>
-        ) : null}
-      </div>
+      />
       <main
         ref={mainRef}
         key={pathname}

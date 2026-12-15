@@ -67,7 +67,8 @@ const GAMES: GameEntry[] = [
   },
 ];
 
-const GAME_SELECTION_BACKGROUND_SOURCES: Partial<Record<GameName, string>> = {
+const GAME_SELECTION_BACKGROUND_SOURCES: Record<GameName, string> = {
+  memory: "/game-backgrounds/games-page-colorful-shapes.webp",
   wordChallenge: "/game-backgrounds/dogru-yanlis.webp",
   wordMatch: "/game-backgrounds/kelime-eslestirme.webp",
 };

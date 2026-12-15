@@ -9,7 +9,6 @@ import { ThemeProvider } from "@/components/theme-provider";
 import { AuthSessionProvider } from "@/features/auth/auth-client";
 import { MobileAuthGateway } from "@/features/auth/components/mobile-auth-gateway";
 import { NativeGoogleAuthCallback } from "@/features/auth/components/native-google-auth-callback";
-import { OfflineRouteOverlay } from "@/app/offline/offline-route-overlay";
 import { SubscriptionProvider } from "@/features/subscriptions/subscription-client";
 import { LocaleProvider } from "@/i18n/locale-provider";
 import { AnalyticsSessionTracker } from "@/components/analytics-session-tracker";
@@ -17,6 +16,7 @@ import { TwaAnalyticsProvider } from "@/components/twa-analytics-provider";
 import type { LocaleCode } from "@/types/domain";
 import { recordVitePocReactProfile, VitePocReadinessProbe } from "./readiness-probe";
 import { ClientUpdateRequiredGate } from "./client-update-required-gate";
+import { OfflineInteractionGuard } from "./offline-interaction-guard";
 
 export function VitePocAppShell({
   children,
@@ -37,6 +37,7 @@ export function VitePocAppShell({
     <LocaleProvider initialLocale={locale}>
       <ClientUpdateRequiredGate />
       <AppMessageProvider>
+        <OfflineInteractionGuard />
         <BodyScrollLock />
         <MobileBackNavigation />
         <MobileViewportController />
@@ -55,7 +56,6 @@ export function VitePocAppShell({
                             {showAuthGateway ? <MobileAuthGateway countryCode={onboardingCountryCode} /> : null}
                           </Profiler>
                           <NativeGoogleAuthCallback />
-                          <OfflineRouteOverlay />
                           <VitePocReadinessProbe />
                           {children}
                         </RouteTransitionProvider>

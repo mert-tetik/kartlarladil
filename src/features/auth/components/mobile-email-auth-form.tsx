@@ -73,6 +73,7 @@ export function MobileEmailAuthForm({
     <form
       ref={formRef}
       action={formAction}
+      data-vite-offline-message="auth"
       className="flex w-full flex-col"
       onInput={updateRegisterFormReady}
       onChange={updateRegisterFormReady}
@@ -158,6 +159,7 @@ export function MobileEmailAuthForm({
 
         <SubmitButton
           disabled={registerSubmitLocked}
+          data-vite-offline-message="auth"
           className={cn(
             "mt-2 h-14 w-full text-base font-bold",
             !isRegister && "bg-white text-black hover:bg-white/90",

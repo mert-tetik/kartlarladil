@@ -19,6 +19,7 @@ import { useLocale, useT } from "@/i18n/locale-provider";
 import { canUseSuperWater, formatSuperWaterUppercaseText } from "@/lib/super-water";
 import { cn } from "@/lib/utils";
 import { trackAnalyticsEvent } from "@/lib/analytics-events";
+import { isViteOffline } from "@/lib/vite-offline-runtime";
 
 const RESTRICTION_PLAN_IMAGE = {
   basic: { src: "/subscriptions/plan-premium-v1.webp", width: 1489, height: 496 },
@@ -93,7 +94,8 @@ export function SubscriptionDetailsRestrictionCta({
       />
       <Button
         type="button"
-        disabled={isLoading}
+        disabled={isLoading && !isViteOffline()}
+        data-vite-offline-message="subscription"
         data-tutorial-pricing-link
         data-restriction-subscription-details={`${plan}_monthly`}
         className={buttonClassName(

@@ -1340,8 +1340,17 @@ export function MobileLandingDashboard() {
             <h1 className={cn("mt-1 text-center text-lg font-bold text-white", canUseSuperWater(locale) && "font-super-water")}>
               {formatSuperWaterText(locale, getRankLabel(stats.rank, locale))}
             </h1>
-            <div
-              className="mt-0.5 flex items-center justify-center gap-1.5 text-[1.45rem] font-bold leading-none text-white"
+            <button
+              type="button"
+              onClick={() => {
+                vibrate("tap");
+                const navigationIntent = beginNavigationIntent();
+                requireAuthAction(() => {
+                  if (!isActiveNavigationIntent(navigationIntent)) return;
+                  openLeaderboard("points");
+                }, { nextPath: "/leaderboard" });
+              }}
+              className="mt-0.5 flex cursor-pointer appearance-none items-center justify-center gap-1.5 border-0 bg-transparent p-0 text-[1.45rem] font-bold leading-none text-white focus-visible:rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand"
               aria-label={`${formatNumber(locale, displayedMainPoints)} ${t("home.mobile.pointsLabel")}`}
               data-mobile-main-points
             >
@@ -1351,7 +1360,7 @@ export function MobileLandingDashboard() {
                 </span>
                 <ScoreIcon size={28} className="h-7 w-auto drop-shadow-[0_6px_16px_rgba(0,0,0,0.22)]" />
               </ScorePulse>
-            </div>
+            </button>
           </div>
         </div>
       </div>
@@ -1378,7 +1387,7 @@ export function MobileLandingDashboard() {
       </button>
 
       {/* Inventory progress row */}
-      <div className="mt-2 grid shrink-0 grid-cols-3 overflow-hidden rounded-lg border border-border" data-route-transition-surface data-landing-inventory-status-row>
+      <div className="mt-2 grid shrink-0 grid-cols-3 overflow-hidden rounded-lg border border-border" data-route-transition-surface data-landing-inventory-status-row data-vite-offline-allow-descendants="true">
         <StatusBlock
           title={t("home.mobile.activeCards")}
           count={inventoryCountsPending ? null : activeCount}
@@ -1413,6 +1422,7 @@ export function MobileLandingDashboard() {
           }}
           variant="active"
           dataTutorialTarget="start-learning"
+          offlineAllowed
         />
         <ActionButton
           icon={RotateCcw}
@@ -1943,6 +1953,7 @@ function ActionButton({
   onClick,
   variant,
   dataTutorialTarget,
+  offlineAllowed = false,
 }: {
   icon: typeof GraduationCap;
   label: string;
@@ -1950,6 +1961,7 @@ function ActionButton({
   onClick: () => void;
   variant: "active" | "learned";
   dataTutorialTarget?: string;
+  offlineAllowed?: boolean;
 }) {
   return (
     <div className={cn(
@@ -1962,6 +1974,7 @@ function ActionButton({
         onClick={onClick}
         aria-disabled={locked}
         data-tutorial-target={dataTutorialTarget}
+        data-vite-offline-allow={offlineAllowed ? "true" : undefined}
         className={cn(
           "flex h-14 w-full items-center justify-center gap-2 rounded-xl border-0 text-base font-bold text-white transition-colors active:scale-[0.98]",
           variant === "active"

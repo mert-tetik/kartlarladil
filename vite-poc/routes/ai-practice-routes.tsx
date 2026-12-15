@@ -1,6 +1,5 @@
 import { useMemo } from "react";
 import { Navigate, useParams, useSearchParams } from "react-router";
-import { RouteLoadingState } from "@/components/route-loading-state";
 import { isLanguageCode } from "@/data/languages";
 import { TIERS } from "@/data/tiers";
 import { useAuthSession } from "@/features/auth/auth-client";
@@ -44,8 +43,11 @@ export function AiPracticeCharacterRoute() {
       <section className="animate-screen-pop mx-auto flex min-h-[calc(100dvh-8rem)] w-full max-w-7xl flex-col px-4 py-6 max-lg:h-full max-lg:min-h-0 max-lg:flex-1 max-lg:overflow-hidden max-lg:px-0 max-lg:py-4 sm:px-6 lg:px-8">
         <div className="flex w-full flex-1 min-h-0 flex-col">
           <div className="flex min-h-[4.75rem] shrink-0 flex-col items-center justify-center gap-0.5 px-4 py-2 text-center">
-            <p className="font-display text-lg font-semibold leading-6 text-yellow-400 sm:text-xl sm:leading-7">
-              {t("page.aiPractice.conversationPointsPrompt")}
+            <p className={cn(
+              "font-display text-lg font-semibold leading-6 text-yellow-400 sm:text-xl sm:leading-7",
+              canUseSuperWater(locale) && "font-super-water",
+            )}>
+              {formatSuperWaterText(locale, t("page.aiPractice.conversationPointsPrompt"))}
             </p>
             <h1 className={cn("font-display text-2xl font-semibold text-foreground sm:text-3xl", canUseSuperWater(locale) && "font-super-water")}>
               {formatSuperWaterText(locale, t("page.aiPractice.charactersTitle"))}
@@ -75,7 +77,7 @@ export function AiPracticeTierRoute() {
     return <Navigate replace to={`/ai-practice/${rawLanguage}/character`} />;
   }
   if (scenario) {
-    if (isLoading) return <RouteLoadingState idPrefix="vite-ai-practice-entitlement" />;
+    if (isLoading) return null;
     if (entitlements?.effectivePlan !== "basic" && entitlements?.effectivePlan !== "pro") {
       return <Navigate replace to={`/ai-practice/${rawLanguage}/character?mode=scenario`} />;
     }
@@ -111,7 +113,7 @@ export function AiPracticeChatRoute() {
   if (scenarioMode && !scenario) return <Navigate replace to={`/ai-practice/${rawLanguage}`} />;
   if (!character) return <Navigate replace to={`/ai-practice/${rawLanguage}`} />;
   if (scenario) {
-    if (isLoading) return <RouteLoadingState idPrefix="vite-ai-practice-chat-entitlement" />;
+    if (isLoading) return null;
     if (entitlements?.effectivePlan !== "basic" && entitlements?.effectivePlan !== "pro") {
       return <Navigate replace to={`/ai-practice/${rawLanguage}/character?mode=scenario`} />;
     }

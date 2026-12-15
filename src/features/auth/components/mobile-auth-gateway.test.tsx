@@ -679,6 +679,29 @@ describe("MobileAuthGateway login and onboarding flow", () => {
     expect(screen.queryByTestId("mobile-auth-screen")).not.toBeInTheDocument();
   });
 
+  it("keeps the verification screen's own backdrop orange until the screen is removed", async () => {
+    mocks.authUser = null;
+    mocks.isSessionReady = false;
+    window.history.replaceState({}, "", "/");
+    window.sessionStorage.setItem("foxiesdeck:google-auth-pending", String(Date.now()));
+
+    const view = render(<MobileAuthGateway countryCode="US" />);
+    const verificationScreen = await screen.findByTestId("mobile-google-auth-loading");
+    const verificationBackdrop = verificationScreen
+      .closest("[data-mobile-auth-gateway]")
+      ?.querySelector<HTMLElement>("[data-gateway-shell-backdrop]");
+
+    expect(verificationBackdrop).toHaveAttribute("data-gateway-shell-backdrop-color", "brand");
+    expect(verificationBackdrop).toHaveClass("bg-[#f76808]");
+
+    mocks.authUser = { profile: { onboardingCompleted: true } };
+    mocks.isSessionReady = true;
+    view.rerender(<MobileAuthGateway countryCode="US" />);
+
+    await waitFor(() => expect(verificationScreen).not.toBeInTheDocument());
+    expect(document.querySelector('[data-gateway-shell-backdrop-color="brand"]')).not.toBeInTheDocument();
+  });
+
   it("waits for session restoration before showing login over a stale logout marker", async () => {
     window.history.replaceState({}, "", "/?mobile-gateway-login=1");
     mocks.authUser = null;

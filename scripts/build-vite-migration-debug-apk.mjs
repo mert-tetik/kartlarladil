@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { gunzipSync } from "node:zlib";
+import { auditViteOfflinePackage } from "./vite-offline-package-policy.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const SOURCE_REPO = path.resolve(process.env.FOXIESDECK_SOURCE_REPO ?? path.join(ROOT, "..", "kartlarladil"));
@@ -385,6 +386,15 @@ async function main() {
       }
     }
     const apkEntries = execFileSync("jar", ["tf", builtApk], { encoding: "utf8" }).split(/\r?\n/u);
+    const offlinePackageAudit = auditViteOfflinePackage(apkEntries);
+    if (offlinePackageAudit.forbiddenLegacyUiAssets.length > 0) {
+      throw new Error(
+        `The Vite APK contains legacy offline UI assets: ${offlinePackageAudit.forbiddenLegacyUiAssets.join(", ")}`,
+      );
+    }
+    if (!offlinePackageAudit.hasCardDesignStylesheet) {
+      throw new Error("The Vite APK omitted the shared card-design stylesheet.");
+    }
     const expectedApkAssets = [
       `assets/foxiesdeck-vite/assets/${viteCatalogValidation.manifest}`,
       ...viteCatalogValidation.assetFiles.map((assetFile) => `assets/foxiesdeck-vite/${assetFile}`),
@@ -407,6 +417,7 @@ async function main() {
       versionCode: Number(VERSION_CODE),
       versionName: VERSION_NAME,
       launchPath: "/_vite-poc/",
+      offlineUi: "legacy offline screen, note-conversion UI, and slow-connection UI excluded; shared card CSS retained",
       signing: "isolated Gradle debug key; production keystore not accessed",
       nativeAnalytics: "disabled for the isolated migration build",
       networkIsolation: ISOLATED_QA_BUILD

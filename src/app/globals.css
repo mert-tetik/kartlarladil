@@ -156,8 +156,8 @@
   --theme-dark-indicator: #090909;
   --app-header-height: 4rem;
   --mobile-nav-bar-height: 3.5rem;
-  /* Shared inset keeps fixed chat composers above the floating tab bar. */
-  --mobile-nav-bottom-offset: 14px;
+  /* The mobile navigation sits flush with the bottom edge of the viewport. */
+  --mobile-nav-bottom-offset: 0px;
   --mobile-keyboard-offset: 0px;
   --pricing-mobile-surface: #36363b;
   --pricing-mobile-button-surface: #242428;

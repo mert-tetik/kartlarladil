@@ -13,7 +13,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { patchGeneratedAndroidProject } from "./patch-generated-android.mjs";
-import { prepareHybridMedia } from "./prepare-hybrid-android.mjs";
+import { auditStandaloneApkMedia, prepareHybridMedia } from "./prepare-hybrid-android.mjs";
 import { generateLauncherIcons } from "./generate-launcher-icons.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -150,71 +150,8 @@ function findBundletoolJar() {
     .map((candidate) => path.resolve(candidate))
     .find((candidate) => fileExists(candidate));
 
-  if (!resolved) {
-    throw new Error(
-      "bundletool-all-1.18.3.jar is required to produce the full-media universal APK. " +
-        "Set BUNDLETOOL_JAR to its path or place it in the system temp directory."
-    );
-  }
+  if (!resolved) throw new Error("bundletool-all-1.18.3.jar is required to validate the signed App Bundle.");
   return resolved;
-}
-
-async function buildUniversalApk({
-  jdkPath,
-  bundletoolJar,
-  signedAab,
-  targetApk,
-  keystorePath,
-  keystoreAlias,
-  keystorePassword,
-  keyPassword,
-  env,
-}) {
-  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "foxiesdeck-universal-"));
-  const apksPath = path.join(tempDir, "universal.apks");
-  const extractDir = path.join(tempDir, "extract");
-  fs.mkdirSync(extractDir, { recursive: true });
-
-  const javaExecutable = path.join(
-    jdkPath,
-    "bin",
-    process.platform === "win32" ? "java.exe" : "java",
-  );
-  const jarExecutable = path.join(
-    jdkPath,
-    "bin",
-    process.platform === "win32" ? "jar.exe" : "jar",
-  );
-
-  try {
-    console.log("Building full-media universal APK...");
-    await run(javaExecutable, [
-      "-jar",
-      bundletoolJar,
-      "build-apks",
-      `--bundle=${signedAab}`,
-      `--output=${apksPath}`,
-      "--mode=universal",
-      `--ks=${keystorePath}`,
-      `--ks-key-alias=${keystoreAlias}`,
-      `--ks-pass=pass:${keystorePassword}`,
-      `--key-pass=pass:${keyPassword}`,
-      "--overwrite",
-    ], { env });
-
-    await run(jarExecutable, ["xf", apksPath, "universal.apk"], {
-      cwd: extractDir,
-      env,
-    });
-
-    const universalPath = path.join(extractDir, "universal.apk");
-    if (!fileExists(universalPath)) {
-      throw new Error("bundletool did not produce universal.apk.");
-    }
-    fs.copyFileSync(universalPath, targetApk);
-  } finally {
-    fs.rmSync(tempDir, { recursive: true, force: true });
-  }
 }
 
 async function validateReleaseArtifacts({
@@ -266,6 +203,23 @@ export function validateAssetPack({ jarExecutable, signedAab, indexPath, env }) 
   }
 
   console.log(`Media pack validation passed: ${actual.size} indexed assets are in ui_media.`);
+}
+
+export function validateStandaloneApkMedia({ jarExecutable, signedApk, indexPath, env }) {
+  const index = readJson(indexPath);
+  const listing = execFileSync(jarExecutable, ["tf", signedApk], {
+    cwd: PROJECT_DIR,
+    env,
+    encoding: "utf8",
+  }).split(/\r?\n/u);
+  const audit = auditStandaloneApkMedia(index, listing);
+  if (audit.missing.length > 0 || audit.unexpected.length > 0 || audit.actualCount !== audit.expectedCount) {
+    throw new Error(
+      `Standalone APK media mismatch: expected ${audit.expectedCount} indexed files, found ${audit.actualCount}; ` +
+        `missing=${audit.missing.length}, unexpected=${audit.unexpected.length}`,
+    );
+  }
+  console.log(`Standalone APK media validation passed: ${audit.actualCount} indexed files are embedded in the APK.`);
 }
 
 async function main() {
@@ -424,7 +378,7 @@ async function main() {
     alignedApk,
   ], { env });
 
-  console.log("Building App Bundle...");
+  console.log("Building App Bundle (install-time media remains in the PAD module)...");
   await run(gradlew, ["bundleRelease", "--stacktrace"], { env });
 
   console.log("Signing App Bundle...");
@@ -446,17 +400,37 @@ async function main() {
 
   fs.copyFileSync(path.join(PROJECT_DIR, unsignedAab), path.join(PROJECT_DIR, signedAab));
 
-  await buildUniversalApk({
-    jdkPath,
-    bundletoolJar,
-    signedAab: path.join(PROJECT_DIR, signedAab),
-    targetApk: path.join(PROJECT_DIR, signedApk),
-    keystorePath,
-    keystoreAlias,
-    keystorePassword,
-    keyPassword,
-    env,
-  });
+  // A bundletool universal APK does not contain install-time Play Asset Packs.
+  // Produce a true standalone APK by embedding the same media files in the APK
+  // base module, only after the AAB is built so the Play upload keeps PAD-only
+  // delivery and does not duplicate the media in its base module.
+  const mediaPackAssets = path.join(PROJECT_DIR, "ui-media", "src", "main", "assets");
+  const standaloneMediaAssets = path.join(PROJECT_DIR, "app", "src", "main", "assets", "ui-media");
+  if (!fileExists(mediaPackAssets)) throw new Error("Prepared install-time media assets are missing.");
+  if (fileExists(standaloneMediaAssets)) {
+    throw new Error("Refusing to overwrite pre-existing standalone APK media assets.");
+  }
+  fs.cpSync(mediaPackAssets, standaloneMediaAssets, { recursive: true, errorOnExist: true });
+  try {
+    console.log("Building standalone APK with all indexed media embedded in its base assets...");
+    await run(gradlew, ["assembleRelease", "--stacktrace"], { env });
+
+    const standaloneUnsignedApk = path.join(PROJECT_DIR, unsignedApk);
+    const standaloneAlignedApk = path.join(PROJECT_DIR, alignedApk);
+    const standaloneSignedApk = path.join(PROJECT_DIR, signedApk);
+    if (fileExists(standaloneAlignedApk)) fs.unlinkSync(standaloneAlignedApk);
+    if (fileExists(standaloneSignedApk)) fs.unlinkSync(standaloneSignedApk);
+    console.log("Aligning media-complete standalone APK...");
+    await run(path.join(buildTools, "zipalign.exe"), ["-v", "-f", "4", standaloneUnsignedApk, standaloneAlignedApk], { env });
+    console.log("Signing media-complete standalone APK...");
+    await run(path.join(buildTools, "apksigner.bat"), [
+      "sign", "--ks", keystorePath, "--ks-key-alias", keystoreAlias,
+      `--ks-pass=pass:${keystorePassword}`, `--key-pass=pass:${keyPassword}`,
+      "--out", standaloneSignedApk, standaloneAlignedApk,
+    ], { env });
+  } finally {
+    fs.rmSync(standaloneMediaAssets, { recursive: true, force: true, maxRetries: 5 });
+  }
 
   await validateReleaseArtifacts({
     javaExecutable: path.join(
@@ -481,9 +455,15 @@ async function main() {
     indexPath: path.join(PROJECT_DIR, "app", "src", "main", "assets", "ui-media-index.json"),
     env,
   });
+  validateStandaloneApkMedia({
+    jarExecutable: path.join(jdkPath, "bin", process.platform === "win32" ? "jar.exe" : "jar"),
+    signedApk: path.join(PROJECT_DIR, signedApk),
+    indexPath: path.join(PROJECT_DIR, "app", "src", "main", "assets", "ui-media-index.json"),
+    env,
+  });
 
   console.log("\n✅ Build complete.");
-  console.log(`Signed APK:  ${path.join(PROJECT_DIR, signedApk)} (universal, includes install-time media)`);
+  console.log(`Signed APK:  ${path.join(PROJECT_DIR, signedApk)} (standalone, includes all indexed media)`);
   console.log(`Base APK:    ${path.join(PROJECT_DIR, baseSignedApk)} (shell only)`);
   console.log(`Signed AAB:  ${path.join(PROJECT_DIR, signedAab)}`);
   console.log("The website distributes the app through Google Play; the APK remains a local release artifact.");

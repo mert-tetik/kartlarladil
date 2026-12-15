@@ -724,6 +724,7 @@ export function MobileCardPodiumOverlay({
       data-rank-details-overlay
       data-rank-details-phase={phase}
       data-mobile-card-podium-overlay
+      data-vite-offline-review={isReviewMode ? "true" : undefined}
       style={{
         backgroundColor: statusBackdrop,
         transition: isReviewMode ? "none" : "background-color 420ms cubic-bezier(0.22, 0.7, 0.24, 1)",
@@ -982,6 +983,7 @@ export function MobileCardPodiumOverlay({
               <button
                 type="button"
                 onClick={() => move(-1)}
+                data-vite-offline-allow="true"
                 disabled={currentIndex === 0}
                 aria-label={t("cards.previousCard")}
                 className="absolute left-0 top-1/2 z-20 inline-flex size-11 -translate-y-1/2 items-center justify-center rounded-full bg-transparent text-white transition disabled:opacity-20"
@@ -993,6 +995,7 @@ export function MobileCardPodiumOverlay({
               <button
                 type="button"
                 onClick={() => move(1)}
+                data-vite-offline-allow="true"
                 disabled={currentIndex === items.length - 1}
                 aria-label={t("cards.nextCard")}
                 className="absolute right-0 top-1/2 z-20 inline-flex size-11 -translate-y-1/2 items-center justify-center rounded-full bg-transparent text-white transition disabled:opacity-20"

@@ -11,8 +11,10 @@ import { RouterProvider } from "react-router";
 import { createVitePocRouter } from "./router";
 import { installVersionedMobileFetch } from "./compat/versioned-fetch";
 import { retireLegacyServiceWorkers } from "./compat/legacy-service-worker";
+import { activateViteOfflineRuntime } from "@/lib/vite-offline-runtime";
 
 const nativeBridgeIsolationReady = captureNativeBridgeChannels();
+activateViteOfflineRuntime();
 if (!nativeBridgeIsolationReady) {
   const startupError = document.createElement("main");
   startupError.setAttribute("role", "alert");

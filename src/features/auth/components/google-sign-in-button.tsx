@@ -104,6 +104,7 @@ export function GoogleSignInButton({
   return (
     <form
       className="w-full"
+      data-vite-offline-message="auth"
       onSubmit={handleSubmit}
     >
       <input type="hidden" name="next" value={nextPath} />
@@ -113,6 +114,7 @@ export function GoogleSignInButton({
       />
       <Button
         type="submit"
+        data-vite-offline-message="auth"
         className={cn("flex w-full items-center justify-center gap-2 bg-foreground text-background hover:opacity-90", className)}
         disabled={isPending}
       >

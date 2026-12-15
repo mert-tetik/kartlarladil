@@ -152,6 +152,7 @@ public class LauncherActivity extends Activity {
     private long vitePocFirstContentfulPaintAtMs;
     private long vitePocReactDomCommittedAtMs;
     private long vitePocScreenFirstDrawAtMs;
+    private long vitePocScreenVisibleAtMs;
     private long vitePocScreenInteractiveAtMs;
     private long vitePocOverlayHideRequestedAtMs;
     private long nativeWebViewInitStartedAtMs;
@@ -2680,11 +2681,12 @@ public class LauncherActivity extends Activity {
                 + " " + startupSpan("bundle_to_first_contentful_paint", vitePocBundleEntryAtMs, vitePocFirstContentfulPaintAtMs)
                 + " " + startupSpan("first_contentful_paint_to_react_commit", vitePocFirstContentfulPaintAtMs, vitePocReactDomCommittedAtMs)
                 + " " + startupSpan("react_dom_commit_to_screen_draw", vitePocReactDomCommittedAtMs, vitePocScreenFirstDrawAtMs)
+                + " " + startupSpan("screen_draw_to_visible", vitePocScreenFirstDrawAtMs, vitePocScreenVisibleAtMs)
                 + " " + startupSpan("screen_draw_to_interactive", vitePocScreenFirstDrawAtMs, vitePocScreenInteractiveAtMs)
                 + " " + startupSpan("activity_to_react_first_draw", nativeLaunchStartedAtMs, firstContentFrameAtMs)
                 + " " + startupSpan("activity_to_react_interactive", nativeLaunchStartedAtMs, vitePocScreenInteractiveAtMs)
                 + " " + startupSpan("process_to_react_interactive", processStartedAtMs, vitePocScreenInteractiveAtMs)
-                + " " + startupSpan("interactive_to_loader_handoff", vitePocScreenInteractiveAtMs, vitePocOverlayHideRequestedAtMs)
+                + " " + startupSpan("screen_visible_to_loader_handoff", vitePocScreenVisibleAtMs, vitePocOverlayHideRequestedAtMs)
                 + " " + startupSpan("loader_handoff_fade", vitePocOverlayHideRequestedAtMs, nativeStartupCompletedAtMs)
                 + " " + startupSpan("activity_to_react_visible", nativeLaunchStartedAtMs, nativeStartupCompletedAtMs);
         Log.i(NATIVE_STARTUP_LOG_TAG, profile);
@@ -2694,8 +2696,9 @@ public class LauncherActivity extends Activity {
         if (!vitePocMode || vitePocHandoffCompleted || webView == null
                 || nativeLaunchOverlay == null || nativeLoadingView == null || isFinishing()) return;
 
-        // The React interactive milestone is the PoC handoff condition.
-        // Do not gate the native loader on a later WebView compositor callback.
+        // A visibly painted React surface is sufficient for handoff. Do not
+        // require an enabled control: offline mode intentionally blocks actions.
+        // Also do not gate on a later WebView compositor callback.
         vitePocHandoffCompleted = true;
         logNativeStartupStage("vite_poc_react_ready_handoff");
         setNativeLoadingState("Cards are ready to play!", 100);
@@ -2778,6 +2781,14 @@ public class LauncherActivity extends Activity {
             else if ("screen_first_draw".equals(name)) {
                 vitePocScreenFirstDrawAtMs = nativeLaunchStartedAtMs + elapsed;
                 runOnUiThread(() -> setNativeLoadingState("Opening the welcome gate!", 88));
+            } else if ("screen_visible".equals(name)) {
+                vitePocScreenVisibleAtMs = nativeLaunchStartedAtMs + elapsed;
+                runOnUiThread(() -> {
+                    if (nativeLoadingView != null) {
+                        nativeLoadingView.setLoadingDetail("React screen is visible.\nClosing the native loader.");
+                    }
+                    finishVitePocHandoffOnReactReady();
+                });
             } else if ("screen_interactive".equals(name)) {
                 vitePocScreenInteractiveAtMs = nativeLaunchStartedAtMs + elapsed;
                 runOnUiThread(() -> {
@@ -3081,6 +3092,12 @@ public class LauncherActivity extends Activity {
                     case "onNativeMutation": requireArgCount(args, 1); nativeEntryBridge.onNativeMutation(stringArg(args, 0, 16_000)); return null;
                     default: throw new IllegalArgumentException("Unsupported entry method.");
                 }
+            case "network":
+                if ("hasValidatedInternet".equals(method)) {
+                    requireArgCount(args, 0);
+                    return hasValidatedInternet();
+                }
+                throw new IllegalArgumentException("Unsupported network method.");
             case "speech":
                 if (textToSpeechBridge == null) throw new IllegalStateException("Speech is unavailable.");
                 switch (method) {
@@ -3835,7 +3852,9 @@ public class LauncherActivity extends Activity {
                 : Uri.parse(getString(R.string.launchUrl));
         if (vitePocMode && base != null && isAppUrl(base)) {
             String path = base.getPath();
-            if (path == null || path.isEmpty() || "/".equals(path)) {
+            if ("/~offline".equals(path) || "/~offline/".equals(path)) {
+                path = "/_vite-poc/";
+            } else if (path == null || path.isEmpty() || "/".equals(path)) {
                 path = "/_vite-poc/";
             } else if (!path.startsWith("/_vite-poc/")) {
                 path = "/_vite-poc" + path;
@@ -3987,16 +4006,21 @@ public class LauncherActivity extends Activity {
     }
 
     private boolean hasValidatedInternet() {
-        ConnectivityManager manager = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
-        if (manager == null) return false;
+        try {
+            ConnectivityManager manager = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+            if (manager == null) return false;
 
-        Network activeNetwork = manager.getActiveNetwork();
-        if (activeNetwork == null) return false;
+            Network activeNetwork = manager.getActiveNetwork();
+            if (activeNetwork == null) return false;
 
-        NetworkCapabilities capabilities = manager.getNetworkCapabilities(activeNetwork);
-        return capabilities != null
-                && capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                && capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED);
+            NetworkCapabilities capabilities = manager.getNetworkCapabilities(activeNetwork);
+            return capabilities != null
+                    && capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    && capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED);
+        } catch (SecurityException ignored) {
+            // Network state permission is intentionally removed from isolated QA builds.
+            return false;
+        }
     }
 
     private boolean isAppUrl(Uri uri) {

@@ -45,12 +45,14 @@ export function CardGrammarDetailsButton({
   className,
   disabled = false,
   showIcon = true,
+  offlineMessage,
   style,
 }: {
   onClick: () => void;
   className?: string;
   disabled?: boolean;
   showIcon?: boolean;
+  offlineMessage?: "auth" | "translation" | "subscription" | "feature";
   style?: CSSProperties;
 }) {
   const { locale } = useLocale();
@@ -61,6 +63,7 @@ export function CardGrammarDetailsButton({
     <button
       type="button"
       data-card-grammar-details-button
+      data-vite-offline-message={offlineMessage}
       aria-label={label}
       title={label}
       disabled={disabled}

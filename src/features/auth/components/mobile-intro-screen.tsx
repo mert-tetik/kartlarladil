@@ -130,6 +130,7 @@ export function MobileIntroScreen({
     <main
       data-gateway-flow-screen
       data-mobile-intro-screen
+      data-vite-offline-allow-descendants="true"
       className="relative flex min-h-[100dvh] w-full flex-col overflow-x-hidden overflow-y-auto bg-[#FCF3DD] px-6 pb-[max(1.25rem,env(safe-area-inset-bottom))] pt-[max(1.25rem,env(safe-area-inset-top))] text-[#f76808]"
     >
       <div className="absolute inset-x-6 bottom-0 z-10 flex h-[max(716px,calc(100dvh-128px))] flex-col">

@@ -25,6 +25,7 @@ import { cn, normalizeSearch } from "@/lib/utils";
 import { getLanguageDisplayName } from "@/i18n/labels";
 import { useAppMessage } from "@/components/app-message-provider";
 import { dispatchTutorialCardLayerAddAttempted } from "@/features/tutorial/tutorial-card-session";
+import { isViteOffline } from "@/lib/vite-offline-runtime";
 import { useTutorialCardCloseGuidance } from "@/features/tutorial/use-tutorial-card-close-guidance";
 import type { CreateCardDirection, GeneratedCardResponse } from "@/features/cards/create-card-schema";
 import type { LanguageCode, LimitErrorCode, VocabularyCard } from "@/types/domain";
@@ -151,6 +152,10 @@ export function MobileCustomCardSheet({
         direction,
       });
       if (match) { showPreview(match); setTerm(""); return; }
+      if (isViteOffline()) {
+        showMessage(t("offline.translationRequired"), "error");
+        return;
+      }
       const result = await generateCardRequest({ locale, term: term.trim(), targetLanguage, direction });
       setAiResponse(result); showPreview(buildPreviewVocabularyCard(result)); setTerm("");
     } catch (error) {
@@ -158,7 +163,7 @@ export function MobileCustomCardSheet({
       if (limitError) {
         onSubscriptionLimitReached?.(limitError);
       } else {
-        showMessage(t("createCard.error.unknown"), "error");
+        showMessage(isViteOffline() ? t("offline.translationRequired") : t("createCard.error.unknown"), "error");
       }
     } finally { setLoading(false); }
   }
@@ -252,7 +257,7 @@ export function MobileCustomCardSheet({
           <MobileCustomCardLanguagePicker value={targetLanguage} onChange={setTargetLanguage} />
         </div>
         <input id="mobile-custom-term" value={term} onChange={(event) => setTerm(event.target.value)} placeholder={termPlaceholder} className="control-gradient-outline mt-3 h-12 w-full rounded-full px-3 text-black outline-none placeholder:text-black/50" />
-        <button type="button" disabled={!term.trim() || loading} onClick={generate} className={cn("control-gradient-outline mt-4 inline-flex h-11 w-full items-center justify-center gap-2 rounded-full text-lg font-semibold text-black disabled:opacity-50", canUseSuperWater(locale) && "font-super-water")}>
+        <button type="button" disabled={!term.trim() || loading} onClick={generate} data-vite-offline-allow="true" className={cn("control-gradient-outline mt-4 inline-flex h-11 w-full items-center justify-center gap-2 rounded-full text-lg font-semibold text-black disabled:opacity-50", canUseSuperWater(locale) && "font-super-water")}>
           {loading ? <Loader2 className="size-4 animate-spin" /> : null}
           {formatSuperWaterText(locale, createCardButtonText)}
         </button>

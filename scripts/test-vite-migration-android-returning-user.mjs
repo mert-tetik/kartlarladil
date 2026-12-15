@@ -855,7 +855,7 @@ try {
       } else if (url.pathname.endsWith("/inventory")) {
         body = { status: "success", message: "", data: { cards: syntheticInventory, attempts: syntheticAttempts } };
       } else if (url.pathname.endsWith("/offline/reachability")) {
-        body = { available: true };
+        body = { reachable: true };
       } else if (url.pathname.endsWith("/custom-card-limit") && route.request().method() === "POST") {
         body = { status: "success", message: "", data: null };
       } else if (url.pathname.endsWith("/cards/normalize-image") && route.request().method() === "POST") {

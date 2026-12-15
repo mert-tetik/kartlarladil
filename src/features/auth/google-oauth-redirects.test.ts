@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   getGoogleOAuthRedirectTo,
   getNativeGoogleAuthHandoffUrl,
+  isNativeGoogleOAuthCallbackUrl,
   isPkceCodeVerifierError,
 } from "@/features/auth/google-oauth-redirects";
 
@@ -39,6 +40,18 @@ describe("Google OAuth redirects", () => {
     expect(handoff.pathname).toBe("/callback");
     expect(handoff.searchParams.get("code")).toBe("oauth-code");
     expect(handoff.searchParams.get("next")).toBe("/?showOffer=1");
+  });
+
+  it("recognizes only the native HTTPS callback routes that must be exchanged by the app", () => {
+    expect(isNativeGoogleOAuthCallbackUrl(new URL(
+      "https://www.foxiesdeck.com/_vite-poc/auth/callback?native=1&code=opaque",
+    ))).toBe(true);
+    expect(isNativeGoogleOAuthCallbackUrl(new URL(
+      "https://www.foxiesdeck.com/auth/callback?code=opaque",
+    ))).toBe(false);
+    expect(isNativeGoogleOAuthCallbackUrl(new URL(
+      "https://www.foxiesdeck.com/_vite-poc/auth/callback?native=0&code=opaque",
+    ))).toBe(false);
   });
 
   it("recognizes PKCE verifier errors without treating unrelated auth errors as handoff candidates", () => {

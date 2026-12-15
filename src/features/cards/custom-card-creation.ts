@@ -4,6 +4,7 @@ import { buildPreviewVocabularyCard } from "@/features/cards/custom-card-preview
 import type { GeneratedCardResponse } from "@/features/cards/create-card-schema";
 import type { GeneratedCardDraft } from "@/features/cards/custom-card-types";
 import type { LanguageCode, TermKind, Tier, VocabularyCard } from "@/types/domain";
+import { isViteOffline } from "@/lib/vite-offline-runtime";
 
 export interface CreateCustomCardInput {
   language: LanguageCode;
@@ -11,6 +12,7 @@ export interface CreateCustomCardInput {
   termKind: TermKind;
   draft: GeneratedCardDraft;
   optimisticCard: VocabularyCard;
+  idempotencyKey?: string;
 }
 
 type CreateCustomCard = (input: CreateCustomCardInput) => Promise<void>;
@@ -25,6 +27,7 @@ export function createCustomCardFromGenerated(
     id: optimisticSourceKey,
     sourceKey: optimisticSourceKey,
   };
+  const idempotencyKey = isViteOffline() ? createOfflineIdempotencyKey() : undefined;
 
   return createCustomCard({
     language: generated.language,
@@ -32,6 +35,7 @@ export function createCustomCardFromGenerated(
     termKind: generated.termKind,
     draft: toGeneratedCardDraft(generated),
     optimisticCard,
+    ...(idempotencyKey ? { idempotencyKey } : {}),
   });
 }
 
@@ -53,4 +57,11 @@ function toGeneratedCardDraft(generated: GeneratedCardResponse): GeneratedCardDr
 
 function createPendingCustomCardSourceKey() {
   return `pending-custom:${Date.now()}:${Math.random().toString(36).slice(2)}`;
+}
+
+function createOfflineIdempotencyKey() {
+  const randomId = typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+    ? crypto.randomUUID()
+    : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  return `vite-offline-${randomId}`;
 }

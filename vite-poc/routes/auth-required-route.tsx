@@ -1,6 +1,5 @@
 import type { ReactNode } from "react";
 import { Navigate, useLocation } from "react-router";
-import { RouteLoadingState } from "@/components/route-loading-state";
 import { useAuthSession } from "@/features/auth/auth-client";
 import { DEFAULT_AUTH_REDIRECT, getSafeNextPath } from "@/features/auth/auth-redirects";
 
@@ -9,7 +8,7 @@ export function AuthRequiredRoute({ children }: { children: ReactNode }) {
   const location = useLocation();
 
   if (!isSessionReady) {
-    return <RouteLoadingState idPrefix="vite-auth-route-loading" />;
+    return null;
   }
 
   if (!user) {

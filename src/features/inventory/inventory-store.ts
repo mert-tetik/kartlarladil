@@ -36,6 +36,7 @@ import { syncMissionsFromClientState } from "@/features/missions/mission-sync";
 import { refreshLeaderboardPositions } from "@/features/leaderboard/leaderboard-refresh";
 import { INVENTORY_BACKGROUND_ERROR_EVENT, type InventoryBackgroundErrorDetail } from "@/features/inventory/inventory-events";
 import { recordLocalCardPractice, useLocalCardStudyStore } from "@/features/inventory/local-card-study";
+import { isViteNetworkOnline, isViteOffline, isViteOfflineRuntimeActive } from "@/lib/vite-offline-runtime";
 
 interface RecordAnswerResult {
   attempt: PracticeAttempt;
@@ -58,6 +59,23 @@ interface InventoryCloudActionResult<T> {
   message: string;
   errorCode?: LimitErrorCode;
   data?: T;
+}
+
+interface OfflinePendingCardAdd {
+  ownerUserId: string;
+  cardIds: string[];
+}
+
+interface OfflinePendingCustomCard {
+  ownerUserId: string;
+  idempotencyKey: string;
+  optimisticCard: VocabularyCard;
+  input: {
+    language: LanguageCode;
+    tier: Tier;
+    termKind: TermKind;
+    draft: GeneratedCardDraft;
+  };
 }
 
 export type OptimisticCardMutationKind = "remove" | "mark-learned";
@@ -87,6 +105,8 @@ interface InventoryState {
   cards: InventoryCard[];
   attempts: PracticeAttempt[];
   ownerUserId: string | null;
+  offlinePendingCardAdds: OfflinePendingCardAdd[];
+  offlinePendingCustomCards: OfflinePendingCustomCard[];
   hydrated: boolean;
   cloudEnabled: boolean;
   cloudLoading: boolean;
@@ -107,6 +127,7 @@ interface InventoryState {
   clearLocalInventory: () => void;
   loadCloudInventory: () => Promise<void>;
   migrateLocalInventoryToCloud: () => Promise<void>;
+  syncOfflinePendingCards: () => Promise<void>;
   addCard: (cardId: string) => Promise<AddCardResult>;
   addCards: (cardIds: string[]) => Promise<AddCardsResult>;
   removeCard: (cardId: string) => Promise<void>;
@@ -134,6 +155,7 @@ interface InventoryState {
 
 const OFFLINE_PENDING_CARD_PREFIX = "offline-pending:";
 const PERSISTED_CARD_TIERS: Tier[] = ["A1", "A2", "B1", "B2", "C1"];
+let offlinePendingInventorySyncInFlight = false;
 
 /**
  * Offline-note previews are reconstructible from their durable IndexedDB draft.
@@ -161,6 +183,108 @@ export function sanitizePersistedInventoryCards(value: unknown): InventoryCard[]
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function sanitizeOfflinePendingCardAdds(value: unknown): OfflinePendingCardAdd[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((entry) => {
+    if (!isRecord(entry) || typeof entry.ownerUserId !== "string" || !Array.isArray(entry.cardIds)) return [];
+    const cardIds = [...new Set(entry.cardIds.filter((cardId): cardId is string =>
+      typeof cardId === "string" && cardId.length > 0 && cardId.length <= 512,
+    ))];
+    return cardIds.length > 0 ? [{ ownerUserId: entry.ownerUserId.slice(0, 256), cardIds }] : [];
+  });
+}
+
+function isGeneratedCardDraft(value: unknown): value is GeneratedCardDraft {
+  if (
+    !isRecord(value) ||
+    typeof value.term !== "string" ||
+    typeof value.partOfSpeech !== "string" ||
+    typeof value.pronunciation !== "string" ||
+    !isLocalizedStringRecord(value.translations) ||
+    !isLocalizedStringRecord(value.definitions) ||
+    !isStringArray(value.grammar) ||
+    (value.termKind !== "word" && value.termKind !== "fixed_phrase") ||
+    !Array.isArray(value.examples)
+  ) return false;
+
+  return value.examples.length === 2 && value.examples.every((example) =>
+    isRecord(example) && typeof example.example === "string" && typeof example.translation === "string",
+  );
+}
+
+function sanitizeOfflinePendingCustomCards(value: unknown): OfflinePendingCustomCard[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((entry) => {
+    if (
+      !isRecord(entry) ||
+      typeof entry.ownerUserId !== "string" ||
+      typeof entry.idempotencyKey !== "string" ||
+      !/^[a-zA-Z0-9._-]{8,100}$/.test(entry.idempotencyKey) ||
+      !isPersistedCustomVocabularyCard(entry.optimisticCard) ||
+      !isRecord(entry.input) ||
+      !isLanguageCodeValue(entry.input.language) ||
+      !PERSISTED_CARD_TIERS.includes(entry.input.tier as Tier) ||
+      (entry.input.termKind !== "word" && entry.input.termKind !== "fixed_phrase") ||
+      !isGeneratedCardDraft(entry.input.draft)
+    ) return [];
+
+    return [{
+      ownerUserId: entry.ownerUserId.slice(0, 256),
+      idempotencyKey: entry.idempotencyKey,
+      optimisticCard: entry.optimisticCard,
+      input: {
+        language: entry.input.language,
+        tier: entry.input.tier as Tier,
+        termKind: entry.input.termKind as TermKind,
+        draft: entry.input.draft,
+      },
+    }];
+  });
+}
+
+function isLanguageCodeValue(value: unknown): value is LanguageCode {
+  return typeof value === "string" && LOCALE_CODES.includes(value as LanguageCode);
+}
+
+function upsertOfflinePendingCustomCard(
+  pending: OfflinePendingCustomCard[],
+  next: OfflinePendingCustomCard,
+) {
+  return [...pending.filter((entry) => entry.idempotencyKey !== next.idempotencyKey), next];
+}
+
+function enqueueOfflineCardAdd(
+  pending: OfflinePendingCardAdd[],
+  ownerUserId: string,
+  cardIds: string[],
+): OfflinePendingCardAdd[] {
+  const byOwner = new Map<string, Set<string>>();
+  for (const entry of pending) {
+    const ownerIds = byOwner.get(entry.ownerUserId) ?? new Set<string>();
+    entry.cardIds.forEach((cardId) => ownerIds.add(cardId));
+    byOwner.set(entry.ownerUserId, ownerIds);
+  }
+  const ownerIds = byOwner.get(ownerUserId) ?? new Set<string>();
+  cardIds.forEach((cardId) => ownerIds.add(cardId));
+  byOwner.set(ownerUserId, ownerIds);
+  return [...byOwner.entries()].map(([owner, ids]) => ({
+    ownerUserId: owner,
+    cardIds: [...ids],
+  }));
+}
+
+function removeOfflineCardAdds(
+  pending: OfflinePendingCardAdd[],
+  ownerUserId: string,
+  confirmedIds: ReadonlySet<string>,
+): OfflinePendingCardAdd[] {
+  return pending.flatMap((entry) => {
+    if (entry.ownerUserId !== ownerUserId) return [entry];
+    const cardIds = entry.cardIds.filter((cardId) => !confirmedIds.has(cardId));
+    return cardIds.length > 0 ? [{ ...entry, cardIds }] : [];
+  });
 }
 
 function isStringArray(value: unknown): value is string[] {
@@ -246,6 +370,8 @@ export const useInventoryStore = create<InventoryState>()(
       cards: [],
       attempts: [],
       ownerUserId: null,
+      offlinePendingCardAdds: [],
+      offlinePendingCustomCards: [],
       hydrated: false,
       cloudEnabled: false,
       cloudLoading: false,
@@ -354,6 +480,11 @@ export const useInventoryStore = create<InventoryState>()(
             customCardRegistry.clear();
             for (const card of customCardsResult.data) {
               customCardRegistry.register(card);
+            }
+            for (const pending of get().offlinePendingCustomCards) {
+              if (pending.ownerUserId === get().ownerUserId) {
+                customCardRegistry.register(pending.optimisticCard);
+              }
             }
           }
 
@@ -530,6 +661,86 @@ export const useInventoryStore = create<InventoryState>()(
         await syncMissionsFromClientState();
       },
 
+      async syncOfflinePendingCards() {
+        if (!isViteNetworkOnline() || offlinePendingInventorySyncInFlight) return;
+        const initial = get();
+        const ownerUserId = initial.ownerUserId;
+        if (!initial.cloudEnabled || !ownerUserId || initial.cloudLoading) return;
+
+        const queuedIds = initial.offlinePendingCardAdds
+          .filter((entry) => entry.ownerUserId === ownerUserId)
+          .flatMap((entry) => entry.cardIds);
+        const cardIds = [...new Set(queuedIds)].slice(0, 100);
+        const pendingCustomCards = initial.offlinePendingCustomCards
+          .filter((entry) => entry.ownerUserId === ownerUserId)
+          .slice(0, 20);
+        if (cardIds.length === 0 && pendingCustomCards.length === 0) return;
+
+        offlinePendingInventorySyncInFlight = true;
+        try {
+          if (cardIds.length > 0 && isViteNetworkOnline()) {
+            const result = await runInventoryCloudAction(
+              "sync offline card additions",
+              () => addCloudInventoryCardsAction(cardIds),
+            );
+            if (result.status === "success" && result.data) {
+              const cloudCardsById = new Map(result.data.cards.map((card) => [card.cardId, card]));
+              const confirmedIds = new Set(cardIds.filter((cardId) => cloudCardsById.has(cardId)));
+              set((state) => ({
+                ...state,
+                cards: state.cards.map((card) => cloudCardsById.get(card.cardId) ?? card),
+                pendingCardIds: new Set([...state.pendingCardIds].filter((cardId) => !confirmedIds.has(cardId))),
+                offlinePendingCardAdds: removeOfflineCardAdds(state.offlinePendingCardAdds, ownerUserId, confirmedIds),
+                cloudError: "",
+              }));
+
+              if (result.data.remainingCardIds.length > 0) {
+                dispatchInventoryBackgroundError("sync offline card additions", {
+                  status: "error",
+                  message: getBackgroundCardLimitMessage(),
+                  errorCode: "free_active_card_limit",
+                });
+              }
+            }
+          }
+
+          for (const pending of pendingCustomCards) {
+            if (!isViteNetworkOnline() || get().ownerUserId !== ownerUserId) break;
+            const result = await runInventoryCloudAction(
+              "sync offline custom card",
+              () => createCustomCardThroughOfflineRoute({
+                ...pending.input,
+                idempotencyKey: pending.idempotencyKey,
+              }),
+            );
+            if (result.status !== "success" || !result.data) {
+              if (result.errorCode === "free_active_card_limit") {
+                dispatchInventoryBackgroundError("sync offline custom card", result);
+              }
+              break;
+            }
+
+            const created = result.data;
+            customCardRegistry.unregister(pending.optimisticCard.sourceKey);
+            customCardRegistry.register(created.vocabularyCard);
+            set((state) => ({
+              ...state,
+              cards: [
+                created.card,
+                ...state.cards.filter((card) =>
+                  card.cardId !== created.card.cardId && card.cardId !== pending.optimisticCard.sourceKey,
+                ),
+              ],
+              pendingCardIds: new Set([...state.pendingCardIds].filter((cardId) => cardId !== pending.optimisticCard.sourceKey)),
+              offlinePendingCustomCards: state.offlinePendingCustomCards.filter((entry) => entry.idempotencyKey !== pending.idempotencyKey),
+              cloudError: "",
+            }));
+          }
+        } finally {
+          offlinePendingInventorySyncInFlight = false;
+        }
+      },
+
       async addCard(cardId) {
         const currentCards = get().cards;
         const previousCount = currentCards.length;
@@ -549,6 +760,8 @@ export const useInventoryStore = create<InventoryState>()(
         }
 
         if (get().cloudEnabled) {
+          const offlineOwnerUserId = get().ownerUserId;
+          const queueOffline = isViteOffline() && Boolean(offlineOwnerUserId);
           // Local inventory is authoritative for the user-facing add. The
           // cloud write starts below and can reconcile or roll back later.
           const optimisticCards = [...currentCards, createInventoryCard(cardId)];
@@ -556,6 +769,9 @@ export const useInventoryStore = create<InventoryState>()(
             ...state,
             cards: optimisticCards,
             pendingCardIds: new Set(state.pendingCardIds).add(cardId),
+            ...(queueOffline && offlineOwnerUserId
+              ? { offlinePendingCardAdds: enqueueOfflineCardAdd(state.offlinePendingCardAdds, offlineOwnerUserId, [cardId]) }
+              : {}),
           }));
           const addedCard = getRegisteredVocabularyCard(cardId) ?? customCardRegistry.findBySourceKey(cardId);
 
@@ -580,14 +796,23 @@ export const useInventoryStore = create<InventoryState>()(
 
           scheduleMissionSyncFromClientState();
 
+          if (queueOffline) return { ok: true, firstCardAdded };
+
           void (async () => {
             const result = await runInventoryCloudAction(
               "add card",
               () => enqueueCloudCardAddition(get().ownerUserId, () => addCloudInventoryCardAction(cardId)),
             );
-            removePendingCardId(set, cardId);
-
             if (result.status === "error" || !result.data) {
+              if (isViteOffline() && get().ownerUserId) {
+                const ownerUserId = get().ownerUserId!;
+                set((state) => ({
+                  ...state,
+                  offlinePendingCardAdds: enqueueOfflineCardAdd(state.offlinePendingCardAdds, ownerUserId, [cardId]),
+                }));
+                return;
+              }
+              removePendingCardId(set, cardId);
               const currentState = get();
               set({
                 cards: currentState.cards.filter((card) => card.cardId !== cardId),
@@ -597,6 +822,8 @@ export const useInventoryStore = create<InventoryState>()(
               void syncMissionsFromClientState();
               return;
             }
+
+            removePendingCardId(set, cardId);
 
             const currentState = get();
             if (currentState.cards.some((card) => card.cardId === cardId)) {
@@ -625,7 +852,18 @@ export const useInventoryStore = create<InventoryState>()(
         }
 
         const nextCards = [...currentCards, createInventoryCard(cardId)];
-        set({ cards: nextCards });
+        const localOwnerUserId = get().ownerUserId;
+        const queueForViteOwner = isViteOfflineRuntimeActive() && Boolean(localOwnerUserId);
+        set((state) => ({
+          ...state,
+          cards: nextCards,
+          ...(queueForViteOwner && localOwnerUserId
+            ? {
+                pendingCardIds: new Set(state.pendingCardIds).add(cardId),
+                offlinePendingCardAdds: enqueueOfflineCardAdd(state.offlinePendingCardAdds, localOwnerUserId, [cardId]),
+              }
+            : {}),
+        }));
         const firstCardAdded = previousCount === 0 && nextCards.length > 0;
         const addedCard = getRegisteredVocabularyCard(cardId) ?? customCardRegistry.findBySourceKey(cardId);
 
@@ -674,6 +912,8 @@ export const useInventoryStore = create<InventoryState>()(
         }
 
         if (get().cloudEnabled) {
+          const offlineOwnerUserId = get().ownerUserId;
+          const queueOffline = isViteOffline() && Boolean(offlineOwnerUserId);
           // Batch adds follow the same local-first contract as single adds.
           const existingIds = new Set(get().cards.map((card) => card.cardId));
           const newCardIds = requestedCardIds.filter((cardId) => !existingIds.has(cardId));
@@ -692,6 +932,9 @@ export const useInventoryStore = create<InventoryState>()(
                 state.cards,
               ),
               pendingCardIds: new Set([...state.pendingCardIds, ...optimisticCardIds]),
+              ...(queueOffline && offlineOwnerUserId
+                ? { offlinePendingCardAdds: enqueueOfflineCardAdd(state.offlinePendingCardAdds, offlineOwnerUserId, optimisticCardIds) }
+                : {}),
               cloudError: "",
             }));
           }
@@ -721,6 +964,16 @@ export const useInventoryStore = create<InventoryState>()(
 
           void syncMissionsFromClientState();
 
+          if (queueOffline) {
+            return {
+              ok: true,
+              firstCardAdded,
+              addedCardIds: optimisticCardIds,
+              remainingCardIds,
+              limitReached: remainingCardIds.length > 0,
+            };
+          }
+
           if (optimisticCardIds.length > 0) {
             void (async () => {
               const result = await runInventoryCloudAction(
@@ -732,6 +985,14 @@ export const useInventoryStore = create<InventoryState>()(
               );
 
               if (result.status === "error" || !result.data) {
+                if (isViteOffline() && get().ownerUserId) {
+                  const ownerUserId = get().ownerUserId!;
+                  set((state) => ({
+                    ...state,
+                    offlinePendingCardAdds: enqueueOfflineCardAdd(state.offlinePendingCardAdds, ownerUserId, optimisticCardIds),
+                  }));
+                  return;
+                }
                 set((state) => {
                   const optimisticCardIdSet = new Set(optimisticCardIds);
                   const pendingCardIds = new Set(state.pendingCardIds);
@@ -813,8 +1074,18 @@ export const useInventoryStore = create<InventoryState>()(
           (cards, cardId) => addCardToInventory(cards, cardId),
           get().cards,
         );
-
-          set({ cards: nextCards });
+        const localOwnerUserId = get().ownerUserId;
+        const queueForViteOwner = isViteOfflineRuntimeActive() && Boolean(localOwnerUserId);
+        set((state) => ({
+          ...state,
+          cards: nextCards,
+          ...(queueForViteOwner && localOwnerUserId
+            ? {
+                pendingCardIds: new Set([...state.pendingCardIds, ...addedCardIds]),
+                offlinePendingCardAdds: enqueueOfflineCardAdd(state.offlinePendingCardAdds, localOwnerUserId, addedCardIds),
+              }
+            : {}),
+        }));
 
           for (const cardId of addedCardIds) {
             const addedCard = getRegisteredVocabularyCard(cardId) ?? customCardRegistry.findBySourceKey(cardId);
@@ -1150,6 +1421,41 @@ export const useInventoryStore = create<InventoryState>()(
           draft: input.draft,
         };
 
+        const offlineOwnerUserId = get().ownerUserId;
+        if (
+          isViteOffline() &&
+          isViteOfflineRuntimeActive() &&
+          offlineOwnerUserId &&
+          optimisticCard &&
+          optimisticCardId &&
+          input.idempotencyKey
+        ) {
+          customCardRegistry.register(optimisticCard);
+          set((state) => ({
+            ...state,
+            cards: addCardToInventory(state.cards, optimisticCardId),
+            pendingCardIds: new Set(state.pendingCardIds).add(optimisticCardId),
+            offlinePendingCustomCards: upsertOfflinePendingCustomCard(state.offlinePendingCustomCards, {
+              ownerUserId: offlineOwnerUserId,
+              idempotencyKey: input.idempotencyKey!,
+              optimisticCard,
+              input: request,
+            }),
+            cloudError: "",
+          }));
+          sendTwaAnalyticsEvent("fd_custom_card_added", {
+            params: {
+              card_id: optimisticCard.id,
+              card_language: optimisticCard.language,
+              card_tier: optimisticCard.tier,
+              term_kind: optimisticCard.termKind,
+            },
+          });
+          if (wasEmptyBeforeCreate) dispatchFirstCardAddedEvent();
+          void syncMissionsFromClientState();
+          return;
+        }
+
         if (optimisticCard && optimisticCardId) {
           // The preview card is usable immediately; persistence is background
           // work and reports failures through the global inventory event.
@@ -1253,6 +1559,8 @@ export const useInventoryStore = create<InventoryState>()(
         cards: sanitizePersistedInventoryCards(state.cards),
         attempts: state.attempts,
         ownerUserId: state.ownerUserId,
+        offlinePendingCardAdds: state.offlinePendingCardAdds,
+        offlinePendingCustomCards: state.offlinePendingCustomCards,
         customCards: (() => {
           const inventoryIds = new Set(state.cards.map((card) => card.cardId));
           return customCardRegistry.list().filter((card) =>
@@ -1267,6 +1575,19 @@ export const useInventoryStore = create<InventoryState>()(
           ? sanitizePersistedInventoryCards(persisted.cards)
           : currentState.cards;
         const inventoryIds = new Set(cards.map((card) => card.cardId));
+        const ownerUserId = typeof persisted.ownerUserId === "string" ? persisted.ownerUserId : null;
+        const offlinePendingCardAdds = sanitizeOfflinePendingCardAdds(persisted.offlinePendingCardAdds);
+        const offlinePendingCustomCards = sanitizeOfflinePendingCustomCards(persisted.offlinePendingCustomCards);
+        const persistedPendingCardIds = new Set(
+          [
+            ...offlinePendingCardAdds
+              .filter((entry) => entry.ownerUserId === ownerUserId)
+              .flatMap((entry) => entry.cardIds),
+            ...offlinePendingCustomCards
+              .filter((entry) => entry.ownerUserId === ownerUserId)
+              .map((entry) => entry.optimisticCard.sourceKey),
+          ],
+        );
         customCardRegistry.clear();
         for (const card of sanitizePersistedCustomCards(persisted.customCards)) {
           if (inventoryIds.has(card.id) || inventoryIds.has(card.sourceKey)) {
@@ -1278,7 +1599,10 @@ export const useInventoryStore = create<InventoryState>()(
           ...currentState,
           cards,
           attempts: Array.isArray(persisted.attempts) ? persisted.attempts : currentState.attempts,
-          ownerUserId: typeof persisted.ownerUserId === "string" ? persisted.ownerUserId : null,
+          ownerUserId,
+          offlinePendingCardAdds,
+          offlinePendingCustomCards,
+          pendingCardIds: persistedPendingCardIds,
         };
       },
       onRehydrateStorage: () => (state) => {

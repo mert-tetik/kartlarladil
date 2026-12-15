@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { navigateWithinPoc, registerLocalNavigator, requestNativeApi } from "./http";
+import { getVitePocReloadUrl, navigateWithinPoc, registerLocalNavigator, requestNativeApi } from "./http";
 
 describe("requestNativeApi", () => {
   afterEach(() => {
@@ -77,5 +77,37 @@ describe("navigateWithinPoc", () => {
 
   it("fails closed if navigation is requested before the router is registered", () => {
     expect(() => navigateWithinPoc("/card-draw")).toThrow("Local app router is not ready to navigate.");
+  });
+});
+
+describe("getVitePocReloadUrl", () => {
+  it("reloads the local Vite route and preserves native shell markers", () => {
+    const destination = new URL(getVitePocReloadUrl(
+      "/?mobileTutorial=1&onboardingLanguage=es",
+      "https://www.foxiesdeck.com/_vite-poc/?twa=1&native=1",
+    ));
+
+    expect(destination.origin).toBe("https://www.foxiesdeck.com");
+    expect(destination.pathname).toBe("/_vite-poc/");
+    expect(destination.searchParams.get("mobileTutorial")).toBe("1");
+    expect(destination.searchParams.get("onboardingLanguage")).toBe("es");
+    expect(destination.searchParams.get("native")).toBe("1");
+    expect(destination.searchParams.get("twa")).toBe("1");
+  });
+
+  it("maps the legacy native-launch destination to the local Vite root", () => {
+    const destination = new URL(getVitePocReloadUrl(
+      "/native-launch?mobileTutorial=1",
+      "https://www.foxiesdeck.com/_vite-poc/login?native=1",
+    ));
+
+    expect(destination.pathname).toBe("/_vite-poc/");
+    expect(destination.searchParams.get("mobileTutorial")).toBe("1");
+    expect(destination.searchParams.get("native")).toBe("1");
+  });
+
+  it("fails closed for cross-origin reload destinations", () => {
+    expect(() => getVitePocReloadUrl("https://attacker.example/", "https://www.foxiesdeck.com/_vite-poc/"))
+      .toThrow("Local app navigation cannot leave the current origin.");
   });
 });

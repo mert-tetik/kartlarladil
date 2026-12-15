@@ -131,6 +131,7 @@ type GatewayShellProps = {
   showBackground?: boolean;
   fullBleed?: boolean;
   transparentBackground?: boolean;
+  backdropColor?: "brand";
   flowButtonSound?: "auth";
   transitionDirection?: GatewayFlowDirection;
   onTransitionCommit?: () => void;
@@ -146,6 +147,7 @@ function GatewayShell({
   showBackground = true,
   fullBleed = false,
   transparentBackground = false,
+  backdropColor,
   flowButtonSound,
   transitionDirection = "forward",
   onTransitionCommit,
@@ -230,7 +232,13 @@ function GatewayShell({
       <div
         aria-hidden="true"
         data-gateway-shell-backdrop
-        className={cn("pointer-events-none absolute inset-0 z-0", !transparentBackground && "bg-background")}
+        data-gateway-shell-backdrop-color={backdropColor}
+        className={cn(
+          "pointer-events-none absolute inset-0 z-0",
+          backdropColor === "brand"
+            ? "bg-[#f76808]"
+            : !transparentBackground && "bg-background",
+        )}
       />
       {showMascotHeader ? <GatewayMascotHeader /> : null}
       {(displayedLayout.centered || displayedLayout.fullBleed) && displayedLayout.showBackground ? (
@@ -1099,6 +1107,7 @@ export function MobileAuthGateway({ countryCode }: { countryCode: string | null 
           isTestMode={isTestMode}
           showBackground={false}
           transparentBackground
+          backdropColor="brand"
           transitionKey="google-auth-completing"
         >
           <MobileGoogleAuthLoading />
@@ -1112,6 +1121,7 @@ export function MobileAuthGateway({ countryCode }: { countryCode: string | null 
           isTestMode={isTestMode}
           showBackground={false}
           transparentBackground
+          backdropColor="brand"
           transitionKey="tutorial-profile-save"
         >
           <MobileGoogleAuthLoading />

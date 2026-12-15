@@ -17,6 +17,7 @@ import type { AuthProfile, AuthShellUser } from "@/features/auth/auth-types";
 import { GemOptimisticLedger, type GemSpendReservation } from "@/features/gems/gem-optimistic-ledger";
 import type { GemBalances, GemType } from "@/features/gems/gem-types";
 import { DEFAULT_AUTH_REDIRECT, getSafeNextPath } from "@/features/auth/auth-redirects";
+import { isNativeGoogleOAuthCallbackUrl } from "@/features/auth/google-oauth-redirects";
 import type { LanguageCode, LocaleCode } from "@/types/domain";
 
 interface AuthSessionContextValue {
@@ -195,16 +196,21 @@ export function AuthSessionProvider({
   );
   const pathname = usePathname();
   const isRecoveryPath = pathname === "/auth/recovery";
+  const isNativeGoogleCallback = typeof window !== "undefined" &&
+    isNativeGoogleOAuthCallbackUrl(new URL(window.location.href));
   const client = useMemo(() => {
     if (!hasSupabaseBrowserConfig()) return null;
     reportVitePocAuthMilestone("client_create_begin");
     const created = createSupabaseBrowserClient({
-      detectSessionInUrl: !isRecoveryPath,
+      // The Vite callback component owns native Google PKCE exchange. Letting
+      // Supabase auto-consume `?code=` first removes it before that component
+      // can route away from Vite's intentionally empty callback route.
+      detectSessionInUrl: !isRecoveryPath && !isNativeGoogleCallback,
       ...(isRecoveryPath ? { isSingleton: false } : {}),
     });
     reportVitePocAuthMilestone("client_create_end");
     return created;
-  }, [isRecoveryPath]);
+  }, [isNativeGoogleCallback, isRecoveryPath]);
   const activeUserIdRef = useRef<string | null>(initialUser?.id ?? null);
   const sessionSyncGenerationRef = useRef(0);
   const profileSyncPromiseRef = useRef<{

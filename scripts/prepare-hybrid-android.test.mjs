@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  auditStandaloneApkMedia,
   assertRequiredOfflineMedia,
   REQUIRED_OFFLINE_MEDIA_URLS,
 } from "./prepare-hybrid-android.mjs";
@@ -42,5 +43,34 @@ describe("offline Android media requirements", () => {
 
     expect(() => assertRequiredOfflineMedia(incompleteMedia))
       .toThrow("/chests/opening-frames/wood-frames/frame-001.webp");
+  });
+});
+
+describe("standalone Android APK media packaging", () => {
+  it("requires every indexed media file in the APK base assets", () => {
+    const index = {
+      assets: [
+        { relativePath: "flags/language/en.png" },
+        { relativePath: "mascots/tutorial/frame-001.webp" },
+      ],
+    };
+    const archive = [
+      "assets/ui-media/flags/language/en.png",
+      "assets/ui-media/mascots/tutorial/frame-001.webp",
+    ];
+
+    expect(auditStandaloneApkMedia(index, archive)).toEqual({
+      expectedCount: 2,
+      actualCount: 2,
+      missing: [],
+      unexpected: [],
+    });
+  });
+
+  it("fails the audit when an index exists but APK files are absent", () => {
+    const index = { assets: [{ relativePath: "flags/language/en.png" }] };
+
+    expect(auditStandaloneApkMedia(index, ["assets/ui-media-index.json"]).missing)
+      .toEqual(["assets/ui-media/flags/language/en.png"]);
   });
 });

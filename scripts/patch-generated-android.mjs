@@ -19,6 +19,7 @@ import {
   META_ANDROID_SDK_VERSION,
 } from "./meta-android-config.mjs";
 import { generateNativeEntryCopy } from "./generate-native-entry-copy.mjs";
+import { copyOfflineShellAssets } from "./android-offline-assets.mjs";
 
 export { validateGoogleServicesConfig } from "./google-services-config.mjs";
 
@@ -55,7 +56,6 @@ export const ANDROID_JAVA_TEMPLATE_FILES = [
   "EventReceiverActivity.java",
 ];
 
-const OFFLINE_SHELL_SOURCE = path.join(ROOT, "public", "offline-shell");
 const NATIVE_ENTRY_ASSET_SOURCES = [
   [path.join(ROOT, "public", "intro-eyes.png"), "native_intro_eyes.png"],
   [path.join(ROOT, "public", "intro-eyes_closed.png"), "native_intro_eyes_closed.png"],
@@ -526,20 +526,6 @@ async function patchJavaTemplates(projectDir, packageName) {
       path.join(javaDir, templateName),
       template.replaceAll("__PACKAGE__", packageName),
     );
-  }
-}
-
-async function copyOfflineShellAssets(projectDir) {
-  const destination = path.join(projectDir, "app", "src", "main", "assets", "foxiesdeck-offline");
-  await fs.mkdir(destination, { recursive: true });
-  await fs.cp(OFFLINE_SHELL_SOURCE, destination, { recursive: true, force: true });
-
-  for (const requiredFile of ["index.html", "offline-shell.js", "card-renderer.js", "card-design.css", "super-water.ttf"]) {
-    const source = await fs.readFile(path.join(OFFLINE_SHELL_SOURCE, requiredFile));
-    const packaged = await fs.readFile(path.join(destination, requiredFile));
-    if (!source.equals(packaged)) {
-      throw new Error(`The packaged offline shell is stale or incomplete: ${requiredFile}`);
-    }
   }
 }
 
@@ -1055,7 +1041,7 @@ export async function patchGeneratedAndroidProject(
     ),
     buildNativeLoadingCatalogSource().replaceAll("__PACKAGE__", packageName),
   );
-  await copyOfflineShellAssets(projectDir);
+  await copyOfflineShellAssets(projectDir, { vitePocMode });
 
   const proguardPath = path.join(projectDir, "app", "proguard-rules.pro");
   let proguard = "";

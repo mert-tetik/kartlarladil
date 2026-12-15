@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   exchangeCodeForSession: vi.fn(),
   createSupabaseClient: vi.fn(),
   replace: vi.fn(),
+  authSession: null as null | { user: { id: string } | null; isSessionReady: boolean },
 }));
 
 vi.mock("next/navigation", () => ({
@@ -17,6 +18,10 @@ vi.mock("@/i18n/locale-provider", () => ({
   useT: () => (key: string) => key,
 }));
 
+vi.mock("@/features/auth/auth-client", () => ({
+  useOptionalAuthSession: () => mocks.authSession,
+}));
+
 vi.mock("@/lib/supabase/client", () => ({
   createSupabaseBrowserClient: () => mocks.createSupabaseClient(),
 }));
@@ -24,11 +29,12 @@ vi.mock("@/lib/supabase/client", () => ({
 describe("NativeGoogleAuthCallback", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.authSession = null;
     mocks.createSupabaseClient.mockReturnValue({
       auth: { exchangeCodeForSession: mocks.exchangeCodeForSession },
     });
     window.sessionStorage.clear();
-    window.history.replaceState({}, "", "/?nativeAuthCode=oauth-code&nativeAuthNext=%2F%3FshowOffer%3D1");
+    window.history.replaceState({}, "", "/?nativeAuthCode=initial-callback-code&nativeAuthNext=%2F%3FshowOffer%3D1");
   });
 
   afterEach(() => {
@@ -51,7 +57,7 @@ describe("NativeGoogleAuthCallback", () => {
       await Promise.resolve();
     });
 
-    expect(mocks.exchangeCodeForSession).toHaveBeenCalledWith("oauth-code");
+    expect(mocks.exchangeCodeForSession).toHaveBeenCalledWith("initial-callback-code");
     expect(window.location.search).toBe("?showOffer=1");
     expect(mocks.replace).not.toHaveBeenCalled();
   });
@@ -64,7 +70,7 @@ describe("NativeGoogleAuthCallback", () => {
     await act(async () => {
       window.__foxiesdeckNativeGoogleAuthQueue = [
         { code: "deep-link-code", next: "/my-cards" },
-        { code: "deep-link-code", next: "/my-cards" },
+        { code: "deep-link-code", next: "/?mobileTutorial=1" },
       ];
       window.FoxiesDeckNativeGoogleAuthCallback?.();
       await Promise.resolve();
@@ -73,6 +79,65 @@ describe("NativeGoogleAuthCallback", () => {
     await waitFor(() => expect(mocks.replace).toHaveBeenCalledWith("/my-cards"));
     expect(mocks.exchangeCodeForSession).toHaveBeenCalledTimes(1);
     expect(window.__foxiesdeckNativeGoogleAuthQueue).toEqual([]);
+  });
+
+  it("exchanges a callback code only once across remounted callback components", async () => {
+    window.history.replaceState(
+      {},
+      "",
+      "/?nativeAuthCode=multi-mount-code&nativeAuthNext=%2F%3FmobileTutorial%3D1",
+    );
+    mocks.exchangeCodeForSession.mockResolvedValue({ error: null });
+
+    render(
+      <>
+        <NativeGoogleAuthCallback />
+        <NativeGoogleAuthCallback />
+      </>,
+    );
+
+    await waitFor(() => expect(mocks.exchangeCodeForSession).toHaveBeenCalledTimes(1));
+    expect(mocks.exchangeCodeForSession).toHaveBeenCalledTimes(1);
+    expect(window.location.search).toBe("?mobileTutorial=1");
+    expect(mocks.replace).not.toHaveBeenCalled();
+  });
+
+  it("explicitly exchanges a native HTTPS callback code and navigates to its tutorial destination", async () => {
+    window.history.replaceState(
+      {},
+      "",
+      "/_vite-poc/auth/callback?native=1&code=https-callback-code&next=%2F%3FmobileTutorial%3D1",
+    );
+    mocks.exchangeCodeForSession.mockResolvedValue({ error: null });
+
+    render(<NativeGoogleAuthCallback />);
+
+    await waitFor(() => expect(mocks.exchangeCodeForSession).toHaveBeenCalledWith("https-callback-code"));
+    await waitFor(() => expect(mocks.replace).toHaveBeenCalledWith("/?mobileTutorial=1"));
+  });
+
+  it("leaves the empty callback route when Supabase already restored the user by routing to next", async () => {
+    window.history.replaceState(
+      {},
+      "",
+      "/_vite-poc/auth/callback?native=1&next=%2F%3FmobileTutorial%3D1",
+    );
+    mocks.authSession = { user: { id: "signed-in" }, isSessionReady: true };
+
+    render(<NativeGoogleAuthCallback />);
+
+    await waitFor(() => expect(mocks.replace).toHaveBeenCalledWith("/?mobileTutorial=1"));
+  });
+
+  it("shows the login gateway instead of leaving a signed-out user on an empty callback route", async () => {
+    window.history.replaceState({}, "", "/_vite-poc/auth/callback?native=1&next=%2F");
+    mocks.authSession = { user: null, isSessionReady: true };
+
+    render(<NativeGoogleAuthCallback />);
+
+    await waitFor(() => expect(mocks.replace).toHaveBeenCalledWith(
+      expect.stringContaining("mobile-gateway-login=1"),
+    ));
   });
 
   it("exchanges a native deep-link code with the real Supabase PKCE client and its stored verifier", async () => {

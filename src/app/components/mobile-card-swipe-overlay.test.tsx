@@ -10,9 +10,11 @@ import {
 import { useTutorialStore } from "@/features/tutorial/tutorial-store";
 import type { InventoryCard, VocabularyCard } from "@/types/domain";
 
-const { cancelCardPronunciationMock, enqueueCardPronunciationMock } = vi.hoisted(() => ({
+const { cancelCardPronunciationMock, enqueueCardPronunciationMock, openAskMock, requireAuthActionMock } = vi.hoisted(() => ({
   cancelCardPronunciationMock: vi.fn(),
   enqueueCardPronunciationMock: vi.fn(),
+  openAskMock: vi.fn(),
+  requireAuthActionMock: vi.fn(),
 }));
 
 const addCardMock = vi.fn();
@@ -44,6 +46,25 @@ vi.mock("@/features/cards/components/vocabulary-card-view", () => ({
   VocabularyCardView: ({ card }: { card: VocabularyCard }) => <div data-vocabulary-card={card.id} />,
 }));
 
+vi.mock("@/features/cards/components/card-grammar-details-overlay", () => ({
+  CardGrammarDetailsButton: ({ onClick, className, style }: { onClick: () => void; className?: string; style?: React.CSSProperties }) => (
+    <button type="button" data-card-grammar-details-button className={className} style={style} onClick={onClick}>cards.grammarDetails</button>
+  ),
+  CardGrammarDetailsOverlay: ({ open }: { open: boolean }) => <div data-card-grammar-details-open={open} />,
+}));
+
+vi.mock("@/features/ask/components/ask-overlay-provider", () => ({
+  useAskOverlay: () => ({ openAsk: openAskMock }),
+}));
+
+vi.mock("@/data/card-definitions", () => ({
+  getCardDefinition: () => "native definition",
+}));
+
+vi.mock("@/features/cards/card-localization", () => ({
+  getStudyLocale: () => "tr",
+}));
+
 vi.mock("@/features/cards/card-pronunciation-client", () => ({
   cancelCardPronunciation: cancelCardPronunciationMock,
   enqueueCardPronunciation: enqueueCardPronunciationMock,
@@ -51,6 +72,7 @@ vi.mock("@/features/cards/card-pronunciation-client", () => ({
 
 vi.mock("@/features/auth/auth-client", () => ({
   useAuthSession: () => ({ user: { id: "user-1" } }),
+  useRequireAuthAction: () => requireAuthActionMock,
 }));
 
 vi.mock("@/i18n/locale-provider", () => ({
@@ -94,6 +116,8 @@ describe("MobileCardSwipeOverlay", () => {
     vi.spyOn(Math, "random").mockReturnValue(0);
     cancelCardPronunciationMock.mockReset();
     enqueueCardPronunciationMock.mockReset();
+    openAskMock.mockReset();
+    requireAuthActionMock.mockReset().mockImplementation((action: () => unknown) => action());
     inventoryState.cards = [];
     inventoryState.activeCardLimit = null;
     inventoryState.ownerUserId = "user-1";
@@ -113,6 +137,45 @@ describe("MobileCardSwipeOverlay", () => {
     expect(document.querySelector("[data-mobile-hide-bottom-nav='true']")).toHaveAttribute(
       "data-card-swipe-incoming-state",
     );
+  });
+
+  it("allows swiped cards to travel past the card stage to the viewport edges", () => {
+    render(<MobileCardSwipeOverlay open language="en" onClose={vi.fn()} />);
+
+    const swipeStage = document.querySelector("[data-card-swipe-stage]");
+    expect(swipeStage).toHaveClass("overflow-visible");
+    expect(swipeStage).not.toHaveClass("overflow-hidden");
+  });
+
+  it("keeps the grammar, Ask, and native-language definition attached to the swipe card", async () => {
+    render(<MobileCardSwipeOverlay open language="en" onClose={vi.fn()} />);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    const swipeCard = document.querySelector("[data-card-swipe-card]") as HTMLElement;
+    const grammarButton = swipeCard.querySelector("[data-card-grammar-details-button]") as HTMLButtonElement;
+    const askButton = swipeCard.querySelector("[data-card-swipe-ask]") as HTMLButtonElement;
+    const definition = swipeCard.querySelector("[data-card-swipe-definition]");
+
+    expect(grammarButton).toHaveClass("rounded-full", "border-0", "text-white");
+    expect(grammarButton).toHaveStyle({ backgroundColor: "var(--tier-a1)", color: "rgb(255, 255, 255)" });
+    expect(definition).toHaveTextContent("native definition");
+    expect(definition).toHaveStyle({ color: "var(--tier-a1)" });
+    expect(swipeCard.contains(grammarButton)).toBe(true);
+    expect(swipeCard.contains(askButton)).toBe(true);
+
+    fireEvent.pointerDown(grammarButton, { pointerId: 2, clientX: 150, clientY: 400 });
+    fireEvent.pointerUp(grammarButton, { pointerId: 2, clientX: 150, clientY: 400 });
+    expect(document.querySelector("[data-card-swipe-outgoing]")).not.toBeInTheDocument();
+
+    fireEvent.click(grammarButton);
+    expect(document.querySelector("[data-card-grammar-details-open='true']")).toBeInTheDocument();
+
+    fireEvent.click(askButton);
+    expect(requireAuthActionMock).toHaveBeenCalledWith(expect.any(Function), { nextPath: "/ask/en?term=A1" });
+    expect(openAskMock).toHaveBeenCalledWith({ contextLanguage: "en", initialTerm: "A1" });
   });
 
   it("renders a larger, heavier close icon in the overlay header", () => {
@@ -272,6 +335,7 @@ describe("MobileCardSwipeOverlay", () => {
     expect(addAttempted).toHaveBeenCalledOnce();
     expect((addAttempted.mock.calls[0]?.[0] as CustomEvent).detail).toEqual({ layer: "draw-cards", count: 1 });
     expect(document.querySelector("[data-card-swipe-outgoing]")).toBeInTheDocument();
+    expect(document.querySelector("[data-card-swipe-outgoing] [data-card-swipe-supporting-content]")).toBeInTheDocument();
     expect(addCardMock).not.toHaveBeenCalled();
     expect(document.querySelector("[data-card-swipe-outgoing]")).toHaveStyle({ transform: "translate3d(150px, 0, 0) rotate(8.333333333333334deg)" });
     expect(document.querySelector('[data-card-swipe-outgoing-state="add"]')).toHaveClass("bg-emerald-500/85");

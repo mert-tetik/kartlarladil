@@ -47,7 +47,7 @@ export function MobileAuthScreen({
 
   if (mode !== "google") {
     return (
-      <div data-gateway-flow-screen className="mx-auto flex max-h-full min-h-0 w-full max-w-sm flex-col overflow-y-auto">
+      <div data-gateway-flow-screen data-vite-offline-allow-descendants="true" className="mx-auto flex max-h-full min-h-0 w-full max-w-sm flex-col overflow-y-auto">
         {mode === "email-reset" ? (
           <MobileResetPasswordForm
             onBack={() => changeMode("email-login")}
@@ -74,7 +74,7 @@ export function MobileAuthScreen({
   }
 
   return (
-    <div data-gateway-flow-screen className="mx-auto flex max-h-full min-h-0 w-full max-w-sm flex-col items-center overflow-y-auto text-center">
+    <div data-gateway-flow-screen data-vite-offline-allow-descendants="true" className="mx-auto flex max-h-full min-h-0 w-full max-w-sm flex-col items-center overflow-y-auto text-center">
       {onBack ? <MobileAuthBackButton onClick={onBack} /> : null}
       <div data-gateway-flow-visual className="h-11 w-72 max-w-full overflow-hidden sm:w-80">
         <Image

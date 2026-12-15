@@ -151,6 +151,55 @@ export function recordVitePocReactProfile(
   performance.mark(`foxies:react:${id}:${phase}`);
 }
 
+type VitePocReadySurface = {
+  element: HTMLElement;
+  surface: "auth_gateway" | "landing" | "route";
+};
+
+function isPainted(documentRef: Document, element: HTMLElement) {
+  const view = documentRef.defaultView;
+  if (!view) return false;
+  const rect = element.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0 || rect.bottom <= 0 || rect.top >= view.innerHeight) return false;
+
+  for (let current: HTMLElement | null = element; current; current = current.parentElement) {
+    const style = view.getComputedStyle(current);
+    if (
+      style.display === "none" ||
+      style.visibility === "hidden" ||
+      style.contentVisibility === "hidden" ||
+      Number.parseFloat(style.opacity || "1") <= 0.01 ||
+      current.getAttribute("aria-hidden") === "true" ||
+      current.hasAttribute("inert")
+    ) return false;
+  }
+
+  return true;
+}
+
+/**
+ * Find a visible React screen without requiring an enabled control. Offline
+ * mode intentionally blocks actions, but that must not leave the native
+ * startup loader covering the already-rendered local application.
+ */
+export function findVitePocReadySurface(
+  documentRef: Document = document,
+  landingReady = window.__foxiesDeckNativeLandingReady === true,
+): VitePocReadySurface | null {
+  const gateway = documentRef.querySelector<HTMLElement>("[data-mobile-auth-gateway]");
+  if (gateway && isPainted(documentRef, gateway)) return { element: gateway, surface: "auth_gateway" };
+
+  if (landingReady) {
+    const dashboard = documentRef.querySelector<HTMLElement>("[data-mobile-landing-dashboard]");
+    if (dashboard && isPainted(documentRef, dashboard)) return { element: dashboard, surface: "landing" };
+  }
+
+  const routeSurface = documentRef.querySelector<HTMLElement>("[data-route-transition-surface]");
+  return routeSurface && isPainted(documentRef, routeSurface)
+    ? { element: routeSurface, surface: "route" }
+    : null;
+}
+
 export function VitePocReadinessProbe() {
   useLayoutEffect(() => {
     reportPocMilestone("react_dom_committed");
@@ -181,61 +230,52 @@ export function VitePocReadinessProbe() {
 
     let disposed = false;
     let firstDrawReported = false;
+    let visibleReported = false;
     let interactiveReported = false;
     let firstFrame = 0;
     let secondFrame = 0;
     let retryTimer = 0;
 
-    const isPainted = (element: HTMLElement) => {
-      const rect = element.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0 || rect.bottom <= 0 || rect.top >= window.innerHeight) return false;
-
-      for (let current: HTMLElement | null = element; current; current = current.parentElement) {
-        const style = getComputedStyle(current);
-        if (
-          style.display === "none" ||
-          style.visibility === "hidden" ||
-          style.contentVisibility === "hidden" ||
-          Number.parseFloat(style.opacity || "1") <= 0.01 ||
-          current.getAttribute("aria-hidden") === "true" ||
-          current.hasAttribute("inert")
-        ) return false;
-      }
-
-      return true;
-    };
-
     const findInteractiveTarget = () => {
       const gateway = document.querySelector<HTMLElement>("[data-mobile-auth-gateway]");
       const gatewayAction = gateway?.querySelector<HTMLElement>("button:not(:disabled),a[href],input:not(:disabled)");
-      if (gatewayAction && isPainted(gatewayAction)) return { element: gatewayAction, surface: "auth_gateway" as const };
+      if (gatewayAction && isPainted(document, gatewayAction)) return { element: gatewayAction, surface: "auth_gateway" as const };
 
       if (!window.__foxiesDeckNativeLandingReady) return null;
       const dashboard = document.querySelector<HTMLElement>("[data-mobile-landing-dashboard]");
       const dashboardAction = dashboard?.querySelector<HTMLElement>("button:not(:disabled),a[href],input:not(:disabled)");
-      return dashboardAction && isPainted(dashboardAction)
+      return dashboardAction && isPainted(document, dashboardAction)
         ? { element: dashboardAction, surface: "landing" as const }
         : null;
     };
 
     const schedulePaintConfirmation = () => {
-      if (disposed || interactiveReported || firstFrame !== 0 || !findInteractiveTarget()) return;
+      if (disposed || (visibleReported && interactiveReported) || firstFrame !== 0) return;
+      if (!findVitePocReadySurface() && !findInteractiveTarget()) return;
 
       firstFrame = window.requestAnimationFrame(() => {
         firstFrame = 0;
-        if (disposed || !findInteractiveTarget()) return;
+        if (disposed || (!findVitePocReadySurface() && !findInteractiveTarget())) return;
 
         secondFrame = window.requestAnimationFrame(() => {
           secondFrame = 0;
-          if (disposed || !findInteractiveTarget()) return;
+          if (disposed) return;
+          const readySurface = findVitePocReadySurface();
+          const interactiveTarget = findInteractiveTarget();
+          if (!readySurface && !interactiveTarget) return;
 
           if (!firstDrawReported) {
             firstDrawReported = true;
             reportPocMilestone("screen_first_draw");
-            const drawnTarget = findInteractiveTarget();
+            const drawnTarget = readySurface ?? interactiveTarget;
             if (drawnTarget) reportPocMilestone(`screen_first_draw_target_${drawnTarget.surface}`);
           }
-          const interactiveTarget = findInteractiveTarget();
+          if (readySurface && !visibleReported) {
+            visibleReported = true;
+            reportPocMilestone(`screen_visible_target_${readySurface.surface}`);
+            reportPocMilestone("screen_visible");
+          }
+
           if (!disposed && interactiveTarget && !interactiveReported) {
             interactiveReported = true;
             reportPocMilestone(`screen_interactive_target_${interactiveTarget.surface}`);

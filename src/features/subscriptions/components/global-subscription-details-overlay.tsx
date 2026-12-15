@@ -306,6 +306,7 @@ export function GlobalSubscriptionDetailsOverlay({
             <Button
               type="button"
               disabled={purchaseLoading || !purchaseSupported || isClosing}
+              data-vite-offline-message="subscription"
               className={cn("relative isolate h-16 w-full overflow-hidden rounded-full border-0 !bg-white !text-2xl hover:brightness-105", usesSuperWater && "font-super-water")}
               onClick={() => void handlePurchase()}
             >

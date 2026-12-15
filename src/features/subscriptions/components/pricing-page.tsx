@@ -1082,6 +1082,7 @@ function GooglePlayCheckoutButton({
       <Button
         type="button"
         variant="primary"
+        data-vite-offline-message="subscription"
         className={cn(
           "h-12 w-full border-0 whitespace-nowrap text-sm",
           summaryCta

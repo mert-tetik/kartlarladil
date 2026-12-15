@@ -1,6 +1,6 @@
 import { getNativeCapabilityChannel, type NativeBridgeMessageChannel } from "@/lib/native-bridge-channels";
 
-export type NativeCapability = "entry" | "loading" | "speech" | "vibration";
+export type NativeCapability = "entry" | "loading" | "network" | "speech" | "vibration";
 
 type NativeCapabilityChannel = NativeBridgeMessageChannel;
 
@@ -20,7 +20,7 @@ declare global {
   }
 }
 
-const LEGACY_BRIDGE_BY_CAPABILITY: Record<NativeCapability, string> = {
+const LEGACY_BRIDGE_BY_CAPABILITY: Partial<Record<NativeCapability, string>> = {
   entry: "FoxiesDeckNativeEntry",
   loading: "FoxiesDeckNativeLoading",
   speech: "FoxiesDeckNativeSpeech",
@@ -40,8 +40,10 @@ function getChannel() {
 
 function getLegacyBridge(capability: NativeCapability) {
   if (typeof window === "undefined") return undefined;
+  const bridgeName = LEGACY_BRIDGE_BY_CAPABILITY[capability];
+  if (!bridgeName) return undefined;
   const bridges = window as unknown as Record<string, unknown>;
-  return bridges[LEGACY_BRIDGE_BY_CAPABILITY[capability]] as
+  return bridges[bridgeName] as
     | Record<string, (...args: unknown[]) => unknown>
     | undefined;
 }
