@@ -26,6 +26,7 @@ import { getUserEntitlementsOrNull } from "@/features/subscriptions/subscription
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+export const maxDuration = 30;
 
 const MAX_OUTPUT_TOKENS = 420;
 

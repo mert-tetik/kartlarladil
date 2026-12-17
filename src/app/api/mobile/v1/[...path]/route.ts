@@ -8,6 +8,7 @@ import { TWA_PLAY_STORE_URL } from "@/features/install-app/android-app-links";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+export const maxDuration = 30;
 
 type MobileMethod = "GET" | "POST" | "PATCH" | "DELETE";
 type MobileHandler = (request: NextRequest) => Promise<Response>;
