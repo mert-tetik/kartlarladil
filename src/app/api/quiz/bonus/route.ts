@@ -82,7 +82,7 @@ export async function POST(request: Request) {
         instructions,
         input: "Return only the requested JSON object.",
         max_output_tokens: 260,
-        reasoning: { effort: "minimal" },
+        reasoning: { effort: "low" },
         store: false,
         text: { format: CATEGORY_FORMAT, verbosity: "low" },
         safety_identifier: createAiPracticeSafetyIdentifier(user.id),

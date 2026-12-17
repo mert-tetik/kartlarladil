@@ -8,13 +8,13 @@ AI Practice lets a logged-in user choose a practice language, choose a character
 - Conversations are kept only in React client state. Refreshing the chat page clears the history.
 - The API route is `POST /api/ai-practice/chat`.
 - The route calls OpenAI Responses API with `stream: true` and `store: false`.
-- The default model is `gpt-5-nano`; override it with `OPENAI_AI_PRACTICE_MODEL`.
+- The default model is `gpt-6-luna`; override it with `OPENAI_AI_PRACTICE_MODEL`.
 
 ## Environment
 
 ```env
 OPENAI_API_KEY=
-OPENAI_AI_PRACTICE_MODEL=gpt-5-nano
+OPENAI_AI_PRACTICE_MODEL=gpt-6-luna
 ```
 
 `OPENAI_API_KEY` must stay server-only. Do not expose it through `NEXT_PUBLIC_` variables.

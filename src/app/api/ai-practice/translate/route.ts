@@ -69,7 +69,7 @@ export async function POST(request: Request) {
       ].join("\n"),
       input: parsed.data.text,
       max_output_tokens: MAX_OUTPUT_TOKENS,
-      reasoning: { effort: "minimal" },
+      reasoning: { effort: "low" },
       store: false,
       text: { format: { type: "text" }, verbosity: "low" },
       truncation: "auto",

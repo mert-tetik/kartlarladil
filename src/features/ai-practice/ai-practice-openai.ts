@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { Response as OpenAIResponse } from "openai/resources/responses/responses";
 
-export const AI_PRACTICE_DEFAULT_MODEL = "gpt-5-nano";
+export const AI_PRACTICE_DEFAULT_MODEL = "gpt-6-luna";
 
 export function createAiPracticeSafetyIdentifier(userId: string) {
   return createHash("sha256").update(userId).digest("hex").slice(0, 64);

@@ -186,7 +186,7 @@ export async function POST(request: Request) {
           { role: "user", content: userContent },
         ],
         max_output_tokens: MAX_OUTPUT_TOKENS,
-        reasoning: { effort: "minimal" },
+        reasoning: { effort: "low" },
         text: { format: ANSWER_VALIDATION_FORMAT, verbosity: "low" },
         store: false,
       },

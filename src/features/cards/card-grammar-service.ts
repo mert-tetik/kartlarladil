@@ -526,7 +526,7 @@ async function generateGrammar(identity: GrammarCacheIdentity, userId: string) {
       instructions: buildCardGrammarInstructions(identity),
       input: JSON.stringify(identity),
       max_output_tokens: MAX_OUTPUT_TOKENS,
-      reasoning: { effort: "minimal" },
+      reasoning: { effort: "low" },
       stream: false,
       store: false,
       text: {

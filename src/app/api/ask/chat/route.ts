@@ -72,7 +72,7 @@ export async function POST(request: Request) {
       instructions,
       input,
       max_output_tokens: MAX_OUTPUT_TOKENS,
-      reasoning: { effort: "minimal" },
+      reasoning: { effort: "low" },
       store: false,
       text: { format: ASK_RESPONSE_FORMAT, verbosity: "low" },
       truncation: "auto",

@@ -293,7 +293,7 @@ async function generatePronunciation(input: {
         ].join("\n"),
         input: JSON.stringify({ term: input.term, language: input.language, termKind: input.termKind }),
         max_output_tokens: MAX_OUTPUT_TOKENS,
-        reasoning: { effort: "minimal" },
+        reasoning: { effort: "low" },
         store: false,
         text: { format: { type: "text" }, verbosity: "low" },
         safety_identifier: createAiPracticeSafetyIdentifier(input.userId),
